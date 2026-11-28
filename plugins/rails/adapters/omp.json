@@ -1,0 +1,21 @@
+{
+  "schema": "rails-omp-adapter/v1",
+  "source": {
+    "repository": "dotfiles-core",
+    "commit": "dd21c8f51d5ff54d9658323ccceca5ecd1289a57"
+  },
+  "modules": {
+    "destructive": {
+      "module": "hooks/destructive-command-guard.omp-hook.mjs",
+      "policy": "hooks/destructive-command-guard.sh",
+      "source_path": "dot_claude/hooks/destructive-command-guard.omp-hook.mjs",
+      "sha256": "e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb"
+    },
+    "git": {
+      "module": "hooks/git-guard.omp-hook.mjs",
+      "policy": "hooks/git-guard.sh",
+      "source_path": "dot_claude/hooks/git-guard.omp-hook.mjs",
+      "sha256": "abff49dd006cdb67222176417425a618bf3785da1e57038af96836d054e5bd57"
+    }
+  }
+}
