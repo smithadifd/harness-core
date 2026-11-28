@@ -1,7 +1,7 @@
 {
   "schema": "rails-omp-adapter/v1",
   "source": {
-    "repository": "dotfiles-core",
+    "repository": "private-config",
     "commit": "dd21c8f51d5ff54d9658323ccceca5ecd1289a57"
   },
   "modules": {

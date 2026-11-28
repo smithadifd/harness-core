@@ -1,22 +1,25 @@
 # OMP guard copies
 
-`omp.json` declares two byte-exact OMP hook modules, their dotfiles-core source
-commit and SHA-256 digests, and the colocated rails shell policies. Module and
-policy paths are relative to the installed rails root, not this folder.
+`omp.json` declares two byte-exact OMP hook modules, their source commit in the
+private configuration repository and SHA-256 digests, and the colocated rails
+shell policies. Module and policy paths are relative to the installed rails
+root, not this folder.
 
 These are inert copies. Nothing loads them until a later, separately approved
 change switches a caller. `hooks/hooks.json` stays Claude-only: OMP loads hook
 modules through argv, not Claude's PreToolUse registration. Copying the git
 module does not enable it for callers that only load the destructive guard.
 
-Dotfiles-core keeps its copies and delivery until their consumers retire.
+The private configuration repository keeps its copies and delivery until
+their consumers retire.
 An intentional update changes both copies and both pins together; never edit
 a copied module alone. A partial update fails the drift check. The source
 revision and digests are pinned in `tests/test_omp_adapter.py` too. A concurrent
 update must recheck the final bytes; a stopped update reruns the same checks.
 No caller switch, remote write or branch deletion is part of this copy.
 
-From a dotfiles-core clone, recompute the source pins with these exact commands:
+From a clone of the private configuration repository, recompute the source
+pins with these exact commands:
 
 ```sh
 git show dd21c8f51d5ff54d9658323ccceca5ecd1289a57:dot_claude/hooks/destructive-command-guard.omp-hook.mjs | shasum -a 256
@@ -33,7 +36,8 @@ python3 -I -m pytest -q -ra -p no:cacheprovider plugins/rails/tests/test_omp_ada
 
 The pytest wrapper runs the Node callback and failure suites in fresh homes;
 Node must be available, and absence fails rather than omitting those checks.
-The shell policies are not presumed identical to dotfiles-core's. The suites
+The shell policies are not presumed identical to those in the private
+configuration repository. The suites
 print `PARITY-GAP` records for verdicts that differ from the source fixtures;
 they do not adopt a differing verdict as a new expected result. Recorded gaps
 block a later caller switch, not this inert copy. Review the parity output

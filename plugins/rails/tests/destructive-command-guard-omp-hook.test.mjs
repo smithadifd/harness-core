@@ -1,4 +1,4 @@
-// Callback and failure cases ported from the pinned dotfiles-core suite.
+// Callback and failure cases ported from the pinned suite in the private configuration repository.
 // Commands are data, never executed. Real-policy verdict differences are
 // reported, not adopted as expectations. Stand-ins test adapter semantics.
 import assert from "node:assert/strict";

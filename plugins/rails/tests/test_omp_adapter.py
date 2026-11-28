@@ -44,7 +44,7 @@ def check_declaration(root):
     assert declaration["schema"] == "rails-omp-adapter/v1", "wrong schema"
     source = declaration["source"]
     exact_keys(source, ("repository", "commit"), "source")
-    assert source["repository"] == "dotfiles-core", "wrong source repository"
+    assert source["repository"] == "private-config", "wrong source repository"
     assert type(source["commit"]) is str and re.fullmatch(r"[0-9a-f]{40}", source["commit"]), "malformed source commit"
     assert source["commit"] == SOURCE_COMMIT, "wrong immutable source commit"
     exact_keys(declaration["modules"], NAMES, "modules")
