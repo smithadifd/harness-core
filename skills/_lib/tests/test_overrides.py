@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 LIB_DIR = Path(__file__).resolve().parents[1]
 OVERRIDES_PATH = LIB_DIR / "overrides.py"
 POOL_CONFIG_PATH = LIB_DIR / "pool_config.py"
@@ -311,6 +313,29 @@ def test_malformed_new_file_never_falls_through_to_a_valid_previous_file(
         assert str(new) in str(exc)
     else:
         raise AssertionError("a bad new-folder file silently fell back to the old one")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="mode 000 does not block root")
+def test_unsearchable_new_folder_never_falls_through_to_a_valid_previous_file(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    new = _put(home / ".config" / NEW_DIR / "pool-config.json", {"new": True})
+    _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {"previous": True})
+    original_mode = new.parent.stat().st_mode
+    try:
+        new.parent.chmod(0o000)
+        try:
+            overrides.load_toolkit_overrides("pool-config", {})
+        except overrides.OverrideError as exc:
+            assert str(new) in str(exc)
+        else:
+            raise AssertionError(
+                "an unsearchable new folder silently fell back to the old one"
+            )
+    finally:
+        new.parent.chmod(original_mode)
 
 
 def test_xdg_base_is_used_for_both_folders(tmp_path, monkeypatch):
