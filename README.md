@@ -10,6 +10,8 @@ on the commands you cannot take back.
 together](#how-it-fits-together) shows the pieces on one diagram. [Install the
 default tier](#install-the-default-tier-alpha) is a few commands and one setup
 skill. This is an alpha, so read [Status](#status-alpha) before you install.
+[The parts, bottom to top](#the-parts-bottom-to-top) lists every public part
+with what it needs and how to install it.
 
 ## Why
 
@@ -149,6 +151,28 @@ Two sibling repositories are published separately, and both are public:
   `skills/` folder has only shared library files and standards.
 
 This repository is what ties them into one install.
+
+## The parts, bottom to top
+
+Seven public parts, each in its own repository, listed from the bottom rung up.
+A part needs only what is beneath it, and the table says what that is. The
+install line in each row is the one that part's own README gives, which is the
+source if this page has fallen behind. `vX.Y.Z` stands for the latest release
+tag of that part's repository: read it on the repository's Tags page, and do not
+copy a version from this page, because a version written here would age.
+
+| Part | Rung | Needs beneath it | Install line | Its README's install heading |
+|---|---|---|---|---|
+| [ledger](https://github.com/smithadifd/ledger) | Foundations | `git`, Python 3.11 or newer and `pipx` | `pipx install git+https://github.com/smithadifd/ledger@vX.Y.Z`. In a session, the `ledger-hooks` plugin: `claude plugin marketplace add https://github.com/smithadifd/ledger.git#vX.Y.Z`, then `claude plugin install ledger-hooks@ledger-plugins` | [Install](https://github.com/smithadifd/ledger#install) |
+| [skills](https://github.com/smithadifd/skills) | Foundations | The `ledger` command, for the `ticket` skill; the GitHub CLI (`gh`), for the `pr` skill; PyYAML, to run its own checks | `claude plugin marketplace add https://github.com/smithadifd/skills.git#vX.Y.Z`, then `claude plugin install sdlc@skills` | [Install](https://github.com/smithadifd/skills#install) |
+| [job-host](https://github.com/smithadifd/job-host) | Foundations | `bash` | `bash install.sh DEST` from a checkout of the tag. Its README has no `pipx` or plugin line | [Use](https://github.com/smithadifd/job-host#use) (it has no Install heading) |
+| harness-core, this repository | Default | Sits on ledger and skills, and brings both | `claude plugin marketplace add https://github.com/smithadifd/harness-core.git#vX.Y.Z`, then `claude plugin install harness@harness-core`. The guards are a separate plugin: `claude plugin install rails@harness-core` | [Install the default tier](#install-the-default-tier-alpha) |
+| [review-gate](https://github.com/smithadifd/review-gate) | Default | The `ledger-hooks` plugin's root on `PYTHONPATH` (the accepted versions are listed in its README), `LEDGER_DB`, `gh` and PyYAML | `python3 -m pip install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'` | [Install](https://github.com/smithadifd/review-gate#install) |
+| [workspace](https://github.com/smithadifd/workspace) | Default | Python 3.11 or newer and PyYAML | `pipx install git+https://github.com/smithadifd/workspace`. Its README line names no tag, which is a gap in that README: this line follows the default branch | [Install](https://github.com/smithadifd/workspace#install) |
+| [mods](https://github.com/smithadifd/mods) | Default | The `ledger` command, 0.1.5 or newer | `claude plugin marketplace add https://github.com/smithadifd/mods.git#ledger--vX.Y.Z`, then `claude plugin install ledger@mods`. Its tags are per mod, and this one is the ledger mod's | [Install](https://github.com/smithadifd/mods#install) |
+
+Lanes, loop, seats, adapters and jobs are not public parts yet and have no
+install line.
 
 ## Who it is for
 
