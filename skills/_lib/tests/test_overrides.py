@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -11,6 +12,19 @@ from pathlib import Path
 LIB_DIR = Path(__file__).resolve().parents[1]
 OVERRIDES_PATH = LIB_DIR / "overrides.py"
 POOL_CONFIG_PATH = LIB_DIR / "pool_config.py"
+NEW_DIR = "harness-core"
+
+
+def _load_overrides():
+    spec = importlib.util.spec_from_file_location("overrides_under_test", OVERRIDES_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+overrides = _load_overrides()
+# The previous folder name is read from the module so no test spells it out.
+PREVIOUS_DIR = overrides.PREVIOUS_TOOLKIT_CONFIG_DIRNAME
 
 
 def _env(home: Path, *, xdg: Path | None = None) -> dict[str, str]:
@@ -64,7 +78,7 @@ def test_missing_well_known_pool_override_uses_shipped_default(tmp_path):
 def test_well_known_pool_override_is_read_at_run_time(tmp_path):
     home = tmp_path / "home"
     before = _run_pool(home)
-    config_dir = home / ".config" / "claude-toolkit"
+    config_dir = home / ".config" / NEW_DIR
     config_dir.mkdir(parents=True)
     (config_dir / "pool-config.json").write_text(
         json.dumps({"disabled_pools": ["xai-grok"]}), encoding="utf-8"
@@ -81,8 +95,8 @@ def test_well_known_pool_override_is_read_at_run_time(tmp_path):
 def test_xdg_pool_override_takes_precedence_over_home_fallback(tmp_path):
     home = tmp_path / "home"
     xdg = tmp_path / "xdg"
-    home_config = home / ".config" / "claude-toolkit"
-    xdg_config = xdg / "claude-toolkit"
+    home_config = home / ".config" / NEW_DIR
+    xdg_config = xdg / NEW_DIR
     home_config.mkdir(parents=True)
     xdg_config.mkdir(parents=True)
     (home_config / "pool-config.json").write_text(
@@ -101,7 +115,7 @@ def test_xdg_pool_override_takes_precedence_over_home_fallback(tmp_path):
 
 def test_relative_xdg_config_home_is_ignored_from_any_directory(tmp_path):
     home = tmp_path / "home"
-    config_dir = home / ".config" / "claude-toolkit"
+    config_dir = home / ".config" / NEW_DIR
     config_dir.mkdir(parents=True)
     (config_dir / "pool-config.json").write_text(
         json.dumps({"disabled_pools": ["xai-grok"]}), encoding="utf-8"
@@ -139,7 +153,7 @@ def test_nested_skill_override_keeps_default_sibling(tmp_path):
 
 def test_malformed_well_known_override_fails_loudly(tmp_path):
     home = tmp_path / "home"
-    path = home / ".config" / "claude-toolkit" / "pool-config.json"
+    path = home / ".config" / NEW_DIR / "pool-config.json"
     path.parent.mkdir(parents=True)
     path.write_text('{"disabled_pools": [', encoding="utf-8")
 
@@ -149,3 +163,207 @@ def test_malformed_well_known_override_fails_loudly(tmp_path):
         "a malformed override did not fail with a named path and parse error"
     )
     assert result.stdout == ""
+
+
+# --- previous-folder fallback -------------------------------------------------
+
+
+def _point(monkeypatch, home: Path, xdg: Path | None = None) -> None:
+    monkeypatch.setenv("HOME", str(home))
+    if xdg is None:
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+
+
+def _put(path: Path, document: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def test_new_folder_is_named_for_the_repository_and_previous_sits_beside_it(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    assert overrides.toolkit_config_dir() == home / ".config" / NEW_DIR
+    assert overrides.previous_toolkit_config_dir() == home / ".config" / PREVIOUS_DIR
+    assert PREVIOUS_DIR != NEW_DIR
+
+
+def test_file_only_in_new_folder_resolves_there(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    new = _put(home / ".config" / NEW_DIR / "pool-config.json", {})
+    assert overrides.pool_override_path() == new
+
+
+def test_file_only_in_previous_folder_falls_back_to_it(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    old = _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {})
+    assert overrides.pool_override_path() == old, (
+        "a file present only in the previous folder was not found"
+    )
+
+
+def test_previous_folder_pool_override_is_applied_end_to_end(tmp_path):
+    home = tmp_path / "home"
+    _put(
+        home / ".config" / PREVIOUS_DIR / "pool-config.json",
+        {"disabled_pools": ["xai-grok"]},
+    )
+    result = _run_pool(home)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == "openai-codex/gpt-6.1-sol", (
+        "the previous-folder override was not applied"
+    )
+
+
+def test_new_folder_wins_when_both_hold_the_file(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    new = _put(home / ".config" / NEW_DIR / "pool-config.json", {})
+    _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {})
+    assert overrides.pool_override_path() == new, (
+        "the previous folder won although the new folder held the file"
+    )
+
+
+def test_new_folder_wins_end_to_end_when_both_hold_the_file(tmp_path):
+    home = tmp_path / "home"
+    _put(
+        home / ".config" / NEW_DIR / "pool-config.json",
+        {"disabled_pools": ["google-antigravity-gemini"]},
+    )
+    _put(
+        home / ".config" / PREVIOUS_DIR / "pool-config.json",
+        {"disabled_pools": ["xai-grok"]},
+    )
+    result = _run_pool(home)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == "xai-oauth/grok-4.7", (
+        "the previous-folder override beat the new-folder override"
+    )
+
+
+def test_file_in_neither_folder_resolves_to_new_folder_and_creates_nothing(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    expected = home / ".config" / NEW_DIR / "pool-config.json"
+    assert overrides.pool_override_path() == expected
+    assert overrides.toolkit_override_path("anything") == (
+        home / ".config" / NEW_DIR / "anything.json"
+    )
+    assert not (home / ".config").exists(), "the lookup created a directory"
+
+
+def test_choice_is_made_per_file_so_a_partial_move_works(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    new_pool = _put(home / ".config" / NEW_DIR / "pool-config.json", {})
+    old_registry = _put(home / ".config" / PREVIOUS_DIR / "model-registry.json", {})
+    assert overrides.pool_override_path() == new_pool
+    assert overrides.model_registry_override_path() == old_registry
+    assert overrides.toolkit_override_path("model-registry") == old_registry
+
+
+def test_malformed_previous_file_with_new_absent_raises_naming_the_previous_path(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    old = home / ".config" / PREVIOUS_DIR / "pool-config.json"
+    old.parent.mkdir(parents=True)
+    old.write_text('{"disabled_pools": [', encoding="utf-8")
+
+    try:
+        overrides.load_toolkit_overrides("pool-config", {})
+    except overrides.OverrideError as exc:
+        assert str(old) in str(exc) and "not valid JSON" in str(exc)
+    else:
+        raise AssertionError("a malformed previous-folder override was accepted")
+
+    result = _run_pool(home)
+    assert result.returncode == 2
+    assert str(old) in result.stderr and "not valid JSON" in result.stderr, (
+        "a malformed previous-folder override did not fail with its named path"
+    )
+    assert result.stdout == ""
+
+
+def test_malformed_new_file_never_falls_through_to_a_valid_previous_file(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    new = home / ".config" / NEW_DIR / "pool-config.json"
+    new.parent.mkdir(parents=True)
+    new.write_text("[]", encoding="utf-8")
+    _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {"ok": True})
+
+    try:
+        overrides.load_toolkit_overrides("pool-config", {})
+    except overrides.OverrideError as exc:
+        assert str(new) in str(exc)
+    else:
+        raise AssertionError("a bad new-folder file silently fell back to the old one")
+
+
+def test_xdg_base_is_used_for_both_folders(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    xdg = tmp_path / "xdg"
+    _point(monkeypatch, home, xdg)
+    # A decoy under HOME must not be seen while XDG_CONFIG_HOME is set.
+    _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {})
+    xdg_old = _put(xdg / PREVIOUS_DIR / "pool-config.json", {})
+
+    assert overrides.previous_toolkit_config_dir() == xdg / PREVIOUS_DIR
+    assert overrides.pool_override_path() == xdg_old, (
+        "the previous folder was looked up under HOME although XDG_CONFIG_HOME was set"
+    )
+
+    xdg_old.unlink()
+    assert overrides.pool_override_path() == xdg / NEW_DIR / "pool-config.json", (
+        "a previous-folder file under HOME was used while XDG_CONFIG_HOME was set"
+    )
+
+
+def test_relative_xdg_falls_back_to_home_for_both_folders(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative-config")
+    old = _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {})
+    assert overrides.pool_override_path() == old
+
+
+def test_lookup_is_silent_and_leaves_user_files_untouched(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {"a": 1})
+    _put(home / ".config" / NEW_DIR / "model-registry.json", {"b": 2})
+    before = sorted(
+        (str(p.relative_to(home)), p.read_bytes() if p.is_file() else None)
+        for p in home.rglob("*")
+    )
+    overrides.pool_override_path()
+    overrides.model_registry_override_path()
+    overrides.toolkit_override_path("other")
+    after = sorted(
+        (str(p.relative_to(home)), p.read_bytes() if p.is_file() else None)
+        for p in home.rglob("*")
+    )
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+    assert before == after, "the lookup wrote, moved or deleted a user file"
+
+
+def test_per_skill_path_is_unchanged(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    assert overrides.skill_override_path("example") == (
+        home / ".claude" / "skill-config" / "example.json"
+    )
