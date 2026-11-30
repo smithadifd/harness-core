@@ -3,6 +3,35 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.7
+
+The model window table changes, and five changes that were already on main
+since v0.3.6 ride in this tag:
+
+- `skills/_lib/model-windows.tsv` now lists `claude-sonnet-5-5` and
+  `claude-sonnet-5` at their native 1,000,000-token windows (they were
+  200,000), and carries 18 rows for the Gemini 4 models (`gemini-4-neon`,
+  `gemini-4-carbon`, `gemini-4-argon` and `gemini-4-hydrogen`, each at its
+  effort levels) and the Gemini 3.8 Flash model, all at 1,000,000. A consumer
+  that vendors the file re-copies it at this tag; the toolkit had edited its
+  copy past the pinned one, so its drift check failed until now.
+- Shared overrides are read from the `harness-core` folder under the config
+  base, where they were read from `claude-toolkit` (#51). The commit is marked
+  breaking. For this release only, the old folder is still read file by file:
+  a file in `harness-core` always wins, and nothing moves, copies or deletes a
+  user file. The code says the fallback is removed in the release after this
+  one, so move your override files before then.
+- The recall guard fixtures name a neutral project and one allowance row goes
+  (#50).
+- The README lists the seven public parts by rung with what each needs and its
+  install line (#52).
+- Public-terms wording passes over the docs, comments and standards text
+  (#47, #49). #49 restores the trust-ladder meaning the first pass had lost.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
+The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
+named current tag moves to `v0.3.7`.
+
 ## v0.3.6
 
 Three changes to the files this repository ships:
