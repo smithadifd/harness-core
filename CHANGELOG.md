@@ -5,7 +5,7 @@ and any pin move of the vendored ledger.
 
 ## v0.3.8
 
-Wording only in the recall package; nothing runs differently:
+Wording only in the recall package, plus one test file; nothing runs differently:
 
 - Docstrings and comments in `skills/_lib/recall/__init__.py`, `classify.py`,
   `extract.py`, `guard.py`, `index.py` and `ledger_verb.py` describe the
@@ -13,6 +13,12 @@ Wording only in the recall package; nothing runs differently:
   No identifier, string value, regular expression, default or message changes.
   A consumer that vendors the recall folder re-copies it at this tag; the
   vendored ledger pin does not move.
+- The window-table tests in `scripts/tests/test_core_model_registry.py` now
+  also check the Sonnet and Gemini rows that v0.3.7 added (#55).
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
+The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
+named current tag moves to `v0.3.8`.
 
 ## v0.3.7
 
