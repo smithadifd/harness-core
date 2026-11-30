@@ -2,7 +2,7 @@
 
 ``discover`` lists the transcript files recall may consider. It visits each
 project or session directory by name and asks the guard about the name
-first: a refused name (``~/rooms``, a ``room`` word, another system's
+first: a refused name (the rooms folder under the home folder, a ``room`` word, another system's
 workspace) is reported by name and reason and is never listed or opened.
 The name check is a first deny, never an allow. Symlinks are never followed.
 
@@ -18,14 +18,14 @@ indexed (``admit``):
 
 An admitted file is read in full from the same open handle and its rows
 replaced, in one transaction. While it is read, every record's ``cwd`` is
-checked too: a session can move into ``~/rooms`` part way through, and one
+checked too: a session can move into the rooms folder under the home folder part way through, and one
 refused ``cwd`` rolls the whole file back, so none of it is indexed. Rows of
 a file that is gone, or that the guard now refuses (by name, by every stored
 ``cwd`` resolved again, or by option B again), are deleted, so the index
 never holds more than the transcripts it mirrors. A directory that cannot be listed (permission, I/O) is not a
 deletion: rows beneath it are kept until a later run can list it.
 
-Trade-off of option A: a session reached through a link into ``~/rooms``
+Trade-off of option A: a session reached through a link into the rooms folder under the home folder
 whose folder name does not say so is opened so that its ``cwd`` can be read
 before it is refused. For that case the promise is "never indexed", not
 "never read".
@@ -487,7 +487,7 @@ def _index_file(conn: sqlite3.Connection, guard: Guard, tf: TranscriptFile,
     """Replace ``tf``'s rows with the records read from ``handle``, in one transaction.
 
     Every record's ``cwd`` is checked as it is read, not just the first: a
-    session can move into ``~/rooms`` part way through. One refused ``cwd``
+    session can move into the rooms folder under the home folder part way through. One refused ``cwd``
     raises ``CwdRefused`` and rolls the whole file back, so none of it is
     indexed. The distinct ``cwd`` values are stored so that later runs can
     check them again without opening the file.
