@@ -3,6 +3,17 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.8
+
+Wording only in the recall package; nothing runs differently:
+
+- Docstrings and comments in `skills/_lib/recall/__init__.py`, `classify.py`,
+  `extract.py`, `guard.py`, `index.py` and `ledger_verb.py` describe the
+  transcript sources without naming one person's tools or home-folder paths.
+  No identifier, string value, regular expression, default or message changes.
+  A consumer that vendors the recall folder re-copies it at this tag; the
+  vendored ledger pin does not move.
+
 ## v0.3.7
 
 The model window table changes, and five changes that were already on main
