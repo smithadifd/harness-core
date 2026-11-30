@@ -8,11 +8,11 @@ trigger to confirm with the person, never a standing decision.
 The index lives at ``recall-<system>.db`` in the ``harness`` folder of the
 user's cache folder (``.cache`` under the home folder), where
 ``<system>`` is the system the ledger database is claimed for; an unclaimed
-ledger is refused. Room instances (``~/rooms/**``), any transcript folder
+ledger is refused. Room instances (under the home folder's rooms folder), any transcript folder
 whose name contains ``room``, and other systems' workspaces are never
 indexed: a folder refused by name is never listed, and a session whose
 recorded working folder resolves into one is refused before any of it is
-indexed. An ``--index`` or ``--project`` path under ``~/rooms`` or another
+indexed. An ``--index`` or ``--project`` path under the home folder's rooms folder or another
 system's workspace is refused.
 Without WORDS the verb only refreshes the index and prints its numbers.
 The guard, the speaker classifier and the index are this package's other

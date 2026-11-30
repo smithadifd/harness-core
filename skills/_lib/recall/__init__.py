@@ -12,9 +12,9 @@ size and modification time are compared with what the index recorded, and
 only new or changed files are read again. There is no background job and no
 hook.
 
-The guard in ``recall.guard`` keeps room instances (``~/rooms/**``) and
-other systems' workspaces (``~/workspaces/<other>``) out of the index. A
-Claude Code project directory or OMP session directory whose name says so
+The guard in ``recall.guard`` keeps room instances (under the home folder's
+rooms folder) and other systems' workspaces (under its workspaces folder) out of the index. A
+Claude Code project directory or second-family session directory whose name says so
 is refused before anything in it is listed or opened. Every other transcript
 is judged, before any of it is indexed, by the working folder its session
 recorded (``cwd``, with links resolved), or, when it recorded none, by every

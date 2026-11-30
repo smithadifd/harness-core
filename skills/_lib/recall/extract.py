@@ -8,7 +8,7 @@ kind. Record kinds:
 - ``assistant``: a model reply's text blocks (thinking and tool calls are
   not indexed).
 - ``tool_result``: the text a tool returned.
-- ``custom``: an OMP injected message (async results, peer messages).
+- ``custom``: a second-family injected message (async results, peer messages).
 
 Each record's text is capped at ``MAX_TEXT`` characters, which bounds the
 index on very large tool outputs. Lines that are not JSON objects (a line
@@ -89,7 +89,7 @@ def _ts_value(value: Any) -> str | None:
 
 
 def _ts(record: Mapping[str, Any], message: Any = None) -> str:
-    """A record's timestamp; OMP may put it inside ``message``, and may write it
+    """A record's timestamp; the second-family harness may put it inside ``message``, and may write it
     as epoch seconds or milliseconds (the forms the mix report
     also reads)."""
     value = _ts_value(record.get("timestamp"))
@@ -151,7 +151,7 @@ def omp_records(record: Mapping[str, Any], *, agent_file: bool) -> Iterator[Reco
 def first_cwd(handle: IO[str]) -> str | None:
     """The ``cwd`` of the first record that carries one, or ``None``.
 
-    Claude Code writes ``cwd`` on its message and attachment records, and OMP
+    Claude Code writes ``cwd`` on its message and attachment records, and the second-family harness
     on the ``session`` record near the top of the file, so this normally
     stops within the first few lines. Only a record's top-level ``cwd`` field
     counts; the word inside message text does not. A first ``cwd`` that is

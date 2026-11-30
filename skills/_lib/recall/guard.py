@@ -3,8 +3,8 @@
 Claude Code stores a session under ``.claude/projects/<encoded>/`` in the
 home folder, where
 ``<encoded>`` is the launch folder with every character other than an ASCII
-letter or digit replaced by ``-``. OMP stores one under
-``.omp/agent/sessions/<encoded>/`` in the home folder: a folder under the
+letter or digit replaced by ``-``. The second-family harness stores one under
+its agent sessions folder in the home folder: a folder under the
 home directory is
 written relative to it with ``/`` replaced by ``-``, and any other folder is
 written absolute and wrapped in ``--``. Both encodings lose information, so
@@ -14,13 +14,13 @@ forbidden roots the same way and refuses a directory name that contains one.
 What is refused:
 
 - Any transcript directory whose encoded name contains ``room`` (any case).
-  This is deliberately wider than ``~/rooms``: it also covers room spikes and
+  This is deliberately wider than the rooms folder under the home folder: it also covers room spikes and
   scratch folders named for a room, matching the recall spike's exclusion.
   The same rule applies to a session's project path (its recorded ``cwd``,
   or a folder option B reached), as given and with links resolved.
-- ``~/rooms`` and everything under it, for any path (index, project filter,
+- The rooms folder under the home folder and everything under it, for any path (index, project filter,
   transcript root): room instances are off-limits to harness readers.
-- ``~/workspaces/<name>`` for any ``<name>`` that is not this system's: the
+- A named folder under the home folder's workspaces folder whose name is not this system's:
   two systems never share data. A workspace name the guard cannot match to a
   known workspace is refused, and so is one whose encoding is shared by
   another workspace's name (``home`` and ``home-lab`` overlap by prefix;
@@ -32,7 +32,7 @@ Links are resolved strictly: a path whose existing part cannot be resolved
 
 Matching is case-insensitive, because the default macOS file system is.
 The guard refuses more than it must when an encoding is ambiguous
-(``~/rooms.old`` encodes like ``~/rooms/old``); it never refuses less.
+(the home folder's ``rooms.old`` encodes like its ``rooms/old``); it never refuses less.
 
 The name check is a first deny, never an allow. A transcript in a folder
 that passes it is judged by where its session actually ran:
@@ -40,7 +40,7 @@ that passes it is judged by where its session actually ran:
 - **Option A, the recorded ``cwd``** (``recall.index`` reads it). Each
   transcript records its session's working folder. ``refusal_for_project``
   checks that path as given and with every link resolved, so a session that
-  ran in ``~/rooms`` through a link is refused even when its folder name does
+  ran in the rooms folder under the home folder through a link is refused even when its folder name does
   not say so. ``recall.index`` checks every record's ``cwd`` the same way
   while it reads the file.
 - **Option B, every reading of the folder name** (``Decoder``), only for a
@@ -76,7 +76,7 @@ def encode(path: str) -> str:
 
 
 def omp_absolute_encoding(name: str, home: Path) -> str:
-    """Normalize an OMP session-directory name to ``encode(<absolute path>)``."""
+    """Normalize a second-family session-directory name to ``encode(<absolute path>)``."""
     if name.startswith("--"):
         return encode(name[1:].rstrip("-"))
     return encode(str(home)) + encode(name)
@@ -95,7 +95,7 @@ def _occurrences(haystack: str, needle: str) -> list[int]:
 
 
 def list_workspace_names(home: Path) -> list[str]:
-    """Names of the folders in ``~/workspaces`` (names only; nothing is opened)."""
+    """Names in the home folder's workspaces folder (names only; nothing is opened)."""
     root = home / "workspaces"
     try:
         with os.scandir(root) as entries:
@@ -119,7 +119,7 @@ def _strict_realpath(path: str) -> str | None:
 
     ``os.path.realpath`` gives up silently when an existing folder cannot be
     read (mode ``000``) and returns the path as spelled, which would hide a
-    link into ``~/rooms`` behind it. This resolves strictly instead. A path
+    link into the rooms folder under the home folder behind it. This resolves strictly instead. A path
     that no longer exists (a project folder deleted since, ``ENOENT``) is
     resolved as far as it exists, and the missing rest is appended as
     spelled. Any other failure (permission, I/O, a link loop) on a part that
