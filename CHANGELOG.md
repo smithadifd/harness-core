@@ -26,8 +26,9 @@ since v0.3.6 ride in this tag:
   (#50).
 - The README lists the seven public parts by rung with what each needs and its
   install line (#52).
-- Public-terms wording passes over the docs, comments and standards text
-  (#47, #49). #49 restores the trust-ladder meaning the first pass had lost.
+- Public-terms wording passes over docs, comments, standards text and a few
+  strings in scripts, CI and tests (#47, #49). #49 restores the trust-ladder
+  meaning the first pass had lost.
 
 The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
 The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
