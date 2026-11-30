@@ -16,8 +16,9 @@ since v0.3.6 ride in this tag:
   that vendors the file re-copies it at this tag; the toolkit had edited its
   copy past the pinned one, so its drift check failed until now.
 - Shared overrides are read from the `harness-core` folder under the config
-  base, where they were read from `claude-toolkit` (#51). The commit is marked
-  breaking. For this release only, the old folder is still read file by file:
+  base, where they were read from the folder the unpublished source repository
+  used (#51). The commit is marked breaking. For this release only, the old
+  folder is still read file by file:
   a file in `harness-core` always wins, and nothing moves, copies or deletes a
   user file. The code says the fallback is removed in the release after this
   one, so move your override files before then.
