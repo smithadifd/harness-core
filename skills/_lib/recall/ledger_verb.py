@@ -54,7 +54,9 @@ from recall.index import (
     purge_refused,
     refresh,
     search,
+    unknown_source_count,
 )
+from recall.sources import TranscriptSourceError, load_sources
 
 DEFAULT_HITS = 10
 
@@ -160,6 +162,10 @@ def run(args, ctx: Context) -> Result:
         raise _refuse(str(exc)) from exc
     index_path = resolve_db_path(index_path)
     try:
+        load_sources()
+    except TranscriptSourceError as exc:
+        raise _refuse(exc.code) from exc
+    try:
         conn = open_index(index_path, system)
     except RecallIndexError as exc:
         raise _refuse(str(exc)) from exc
@@ -169,7 +175,8 @@ def run(args, ctx: Context) -> Result:
     try:
         if args.no_refresh:
             removed = purge_refused(conn, guard)
-            scan = {"refreshed": False, "files_removed": removed}
+            scan = {"refreshed": False, "files_removed": removed,
+                    "unknown_sources": unknown_source_count(conn)}
         else:
             stats = refresh(conn, guard, default_sources(home))
             scan = {
@@ -182,6 +189,7 @@ def run(args, ctx: Context) -> Result:
                 "dirs_refused": _count_reasons(stats.refused),
                 "files_refused": _count_reasons(stats.files_refused),
                 "dirs_unlisted": stats.incomplete,
+                "unknown_sources": stats.unknown_sources,
                 "seconds": round(stats.seconds, 3),
             }
         hits, truncated = [], False
@@ -201,7 +209,7 @@ def run(args, ctx: Context) -> Result:
     index = {"path": str(index_path), "bytes": index_bytes(index_path)}
     summary = (
         f"# recall index ({system}): " + ", ".join(f"{k}={v}" for k, v in scan.items())
-        + f", index_bytes={index['bytes']}"
+        + f", unknown source={scan['unknown_sources']}, index_bytes={index['bytes']}"
     )
     data = {
         "system": system,
