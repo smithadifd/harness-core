@@ -3,6 +3,37 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.9
+
+One change to the recall package, plus one test file:
+
+- The recall package now reads its transcript sources from one table instead of
+  from constants in code (#59). `skills/_lib/recall/transcript-sources.json`
+  (version 1) declares each source's tag, reader, session folder under the home
+  folder and folder layout, and the new `skills/_lib/recall/sources.py` loads
+  it. The table is loaded lazily, validated without following symlinks and
+  cached for the process. A missing or invalid table refuses refresh and search
+  before the index is opened. Readers stay in code, and sources may share a
+  reader. The shipped table declares the same two sources as before, with the
+  same tags (`claude` and `omp`), so a fresh index looks the same and the index
+  schema version stays `3`. `extract.CLAUDE` and `extract.OMP` still resolve, to
+  the tag of the first declared source for that reader.
+- Removing a declaration from the table keeps that source's clean indexed files
+  and their text, and still rechecks their stored working folders on every run.
+  They are counted as `scan.unknown_sources` (`unknown source=N` in the text
+  summary), never served by search and never counted toward search truncation.
+  Rebuild the index on purpose to discard them.
+- `.core-manifest` lists the three new files: `sources.py`,
+  `transcript-sources.json` and `tests/test_transcript_sources.py`. A consumer
+  that vendors the recall folder re-copies it at this tag; the vendored ledger
+  pin does not move.
+- A new test in `scripts/tests/test_harness_install.py` covers the changelog
+  entries for v0.3.6 through v0.3.8 (#58).
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
+The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
+named current tag moves to `v0.3.9`.
+
 ## v0.3.8
 
 Wording only in the recall package, plus one test file; nothing runs differently:
