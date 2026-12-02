@@ -101,6 +101,23 @@ def test_index_lands_in_cache_named_for_the_system(monkeypatch, corpus, ledger_d
     assert json.loads(out)["data"]["scan"]["files_read"] == 0
 
 
+@pytest.mark.parametrize("refresh_args", [[], ["--no-refresh"]])
+def test_summary_names_unknown_source_count_once(monkeypatch, corpus, ledger_db, refresh_args):
+    code, out, err = invoke(monkeypatch, corpus, ["--db", ledger_db, "--json", "recall"])
+    assert code == EXIT_OK, err
+    data = json.loads(out)["data"]
+    conn = ledger_verb.open_index(Path(data["index"]["path"]), "home")
+    try:
+        conn.execute("UPDATE files SET source = 'retired' WHERE path LIKE '%/s1.jsonl'")
+    finally:
+        conn.close()
+
+    code, out, err = invoke(monkeypatch, corpus, ["--db", ledger_db, "recall", *refresh_args])
+    assert code == EXIT_OK, err
+    assert out.count("unknown source=1") == 1
+    assert "unknown_sources=" not in out, "unknown-source count must appear only as unknown source=N"
+
+
 def test_rooms_index_or_project_path_refused(monkeypatch, corpus, ledger_db):
     (corpus / "rooms" / "x").mkdir(parents=True)
     code, _, err = invoke(monkeypatch, corpus, ["--db", ledger_db, "recall", "zebra",
