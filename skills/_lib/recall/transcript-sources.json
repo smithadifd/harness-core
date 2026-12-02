@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "tag": "claude",
+      "reader": "claude-jsonl",
+      "home_parts": [".claude", "projects"],
+      "layout": {"discover": "subagents-only", "folder_name": "as-is"},
+      "label": "Claude"
+    },
+    {
+      "tag": "omp",
+      "reader": "omp-jsonl",
+      "home_parts": [".omp", "agent", "sessions"],
+      "layout": {"discover": "any-jsonl", "folder_name": "absolute-encoded"},
+      "label": "OMP"
+    }
+  ]
+}

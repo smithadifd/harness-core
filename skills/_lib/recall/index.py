@@ -2,7 +2,7 @@
 
 ``discover`` lists the transcript files recall may consider. It visits each
 project or session directory by name and asks the guard about the name
-first: a refused name (``~/rooms``, a ``room`` word, another system's
+first: a refused name (the rooms folder under the home folder, a ``room`` word, another system's
 workspace) is reported by name and reason and is never listed or opened.
 The name check is a first deny, never an allow. Symlinks are never followed.
 
@@ -18,14 +18,14 @@ indexed (``admit``):
 
 An admitted file is read in full from the same open handle and its rows
 replaced, in one transaction. While it is read, every record's ``cwd`` is
-checked too: a session can move into ``~/rooms`` part way through, and one
+checked too: a session can move into the rooms folder under the home folder part way through, and one
 refused ``cwd`` rolls the whole file back, so none of it is indexed. Rows of
 a file that is gone, or that the guard now refuses (by name, by every stored
 ``cwd`` resolved again, or by option B again), are deleted, so the index
 never holds more than the transcripts it mirrors. A directory that cannot be listed (permission, I/O) is not a
 deletion: rows beneath it are kept until a later run can list it.
 
-Trade-off of option A: a session reached through a link into ``~/rooms``
+Trade-off of option A: a session reached through a link into the rooms folder under the home folder
 whose folder name does not say so is opened so that its ``cwd`` can be read
 before it is refused. For that case the promise is "never indexed", not
 "never read".
@@ -52,8 +52,9 @@ from pathlib import Path
 from typing import IO, Iterator
 
 from recall.classify import is_agent_file
-from recall.extract import CLAUDE, OMP, first_cwd, read_records, usable_cwd
+from recall.extract import first_cwd, read_records, usable_cwd
 from recall.guard import Decoder, Guard, encode, omp_absolute_encoding
+from recall.sources import load_sources, source_for_tag
 
 # 2: timestamps stored in one fixed-width UTC form. An index from version 1
 # is refused with "delete it and run again to rebuild".
@@ -75,10 +76,7 @@ def default_index_path(home: Path, system: str) -> Path:
 
 
 def default_sources(home: Path) -> dict[str, Path]:
-    return {
-        CLAUDE: home / ".claude" / "projects",
-        OMP: home / ".omp" / "agent" / "sessions",
-    }
+    return {source.tag: home.joinpath(*getattr(source, "home_parts")) for source in load_sources()}
 
 
 # Seams the tests wrap to record every directory listed and file opened.
@@ -132,15 +130,19 @@ def _jsonl_files(directory: str, parts: tuple[str, ...],
 
 
 def _refusal(guard: Guard, source: str, name: str) -> str | None:
-    if source == CLAUDE:
-        return guard.refusal_for_claude_dir(name)
-    return guard.refusal_for_omp_dir(name)
+    descriptor = next((item for item in load_sources() if item.tag == source), None)
+    if descriptor is None:
+        # Retired tags retain the strictest check, not a permissive fallback.
+        return guard.refusal_for_claude_dir(name) or guard.refusal_for_omp_dir(name)
+    return guard.refusal_for_transcript_name(_encoded(guard, source, name))
 
 
 def _encoded(guard: Guard, source: str, name: str) -> str:
     # The guard's home folder, read by name so no line holds the attribute
     # access a private-hostname scan reads as a host.
-    return name if source == CLAUDE else omp_absolute_encoding(name, getattr(guard, "home"))
+    descriptor = source_for_tag(source)
+    return (name if descriptor.folder_name == "as-is"
+            else omp_absolute_encoding(name, getattr(guard, "home")))
 
 
 def discover(guard: Guard, sources: dict[str, Path]) -> Discovery:
@@ -148,6 +150,7 @@ def discover(guard: Guard, sources: dict[str, Path]) -> Discovery:
 
     Nothing here opens a transcript; ``admit`` decides each file.
     """
+    load_sources()
     found = Discovery()
     for source, root in sources.items():
         root_refusal = guard.refusal_for_path(root)
@@ -169,7 +172,7 @@ def discover(guard: Guard, sources: dict[str, Path]) -> Discovery:
                     found.files.append(TranscriptFile(
                         top.path, source, name, top.name[:-6], is_agent_file((), top.name)))
                 elif top.is_dir(follow_symlinks=False):
-                    if source == CLAUDE:
+                    if source_for_tag(source).discover == "subagents-only":
                         sub = os.path.join(top.path, "subagents")
                         if not os.path.isdir(sub) or os.path.islink(sub):
                             continue
@@ -460,6 +463,7 @@ class ScanStats:
     refused: list[tuple[str, str, str]] = field(default_factory=list)  # folders, by name
     files_refused: list[tuple[str, str, str]] = field(default_factory=list)  # files, admitted no
     incomplete: int = 0
+    unknown_sources: int = 0
     seconds: float = 0.0
 
 
@@ -487,7 +491,7 @@ def _index_file(conn: sqlite3.Connection, guard: Guard, tf: TranscriptFile,
     """Replace ``tf``'s rows with the records read from ``handle``, in one transaction.
 
     Every record's ``cwd`` is checked as it is read, not just the first: a
-    session can move into ``~/rooms`` part way through. One refused ``cwd``
+    session can move into the rooms folder under the home folder part way through. One refused ``cwd``
     raises ``CwdRefused`` and rolls the whole file back, so none of it is
     indexed. The distinct ``cwd`` values are stored so that later runs can
     check them again without opening the file.
@@ -551,7 +555,13 @@ def _stored_refusal(guard: Guard, decoder: Decoder, source: str, dir_name: str,
     the transcript's own path."""
     reason = _refusal(guard, source, dir_name)
     if reason is None and basis == BASIS_NAME:
-        reason = decoder.decide(_encoded(guard, source, dir_name)).reason
+        descriptor = next((item for item in load_sources() if item.tag == source), None)
+        encodings = ((_encoded(guard, source, dir_name),) if descriptor is not None else
+                     (dir_name, omp_absolute_encoding(dir_name, getattr(guard, "home"))))
+        for encoded in encodings:
+            reason = decoder.decide(encoded).reason
+            if reason is not None:
+                break
     # Every cwd the file recorded; for basis cwd this includes ``project``.
     for cwd in [project, *_stored_cwds(cwds)] if basis == BASIS_CWD else _stored_cwds(cwds):
         if reason is not None:
@@ -564,6 +574,7 @@ def _stored_refusal(guard: Guard, decoder: Decoder, source: str, dir_name: str,
 
 def purge_refused(conn: sqlite3.Connection, guard: Guard, decoder: Decoder | None = None) -> int:
     """Delete rows of files the guard now refuses. Reads no transcript."""
+    load_sources()
     decoder = decoder or Decoder(guard)
     removed = 0
     for file_id, source, dir_name, project, basis, cwds, path in conn.execute(
@@ -579,14 +590,16 @@ def purge_refused(conn: sqlite3.Connection, guard: Guard, decoder: Decoder | Non
 
 def refresh(conn: sqlite3.Connection, guard: Guard, sources: dict[str, Path],
             decoder: Decoder | None = None) -> ScanStats:
+    declared = {source.tag for source in load_sources()}
     started = time.monotonic()
     decoder = decoder or Decoder(guard)
     stats = ScanStats()
     stats.files_removed += purge_refused(conn, guard, decoder)
     found = discover(guard, sources)
     stats.refused = found.refused
-    known = {path: (file_id, size, mtime_ns) for file_id, path, size, mtime_ns in
-             conn.execute("SELECT id, path, size, mtime_ns FROM files").fetchall()}
+    known = {path: (file_id, size, mtime_ns, source)
+             for file_id, path, size, mtime_ns, source in conn.execute(
+                 "SELECT id, path, size, mtime_ns, source FROM files").fetchall()}
     current = set()
     for tf in found.files:
         try:
@@ -601,6 +614,9 @@ def refresh(conn: sqlite3.Connection, guard: Guard, sources: dict[str, Path],
         current.add(tf.path)
         stats.files_seen += 1
         entry = known.get(tf.path)
+        if entry is not None and entry[3] not in declared:
+            # A new declaration must not reinterpret a retained retired file.
+            continue
         if _unchanged(None if entry is None else (entry[1], entry[2]), st.st_size, st.st_mtime_ns):
             stats.files_unchanged += 1  # admitted before; purge_refused checked it again
             continue
@@ -627,14 +643,22 @@ def refresh(conn: sqlite3.Connection, guard: Guard, sources: dict[str, Path],
         stats.files_read.append(tf.path)
     stats.incomplete = len(found.incomplete)
     unlisted = tuple(d.rstrip(os.sep) + os.sep for d in found.incomplete)
-    for path, (file_id, _size, _mtime) in known.items():
-        if path not in current and not path.startswith(unlisted):
+    for path, (file_id, _size, _mtime, source) in known.items():
+        if source in declared and path not in current and not path.startswith(unlisted):
             conn.execute("BEGIN IMMEDIATE")
             _delete_file_rows(conn, file_id)
             conn.execute("COMMIT")
             stats.files_removed += 1
+    stats.unknown_sources = unknown_source_count(conn)
     stats.seconds = time.monotonic() - started
     return stats
+
+
+def unknown_source_count(conn: sqlite3.Connection) -> int:
+    tags = tuple(source.tag for source in load_sources())
+    placeholders = ",".join("?" for _ in tags)
+    return conn.execute(f"SELECT count(*) FROM files WHERE source NOT IN ({placeholders})",
+                        tags).fetchone()[0]
 
 
 @dataclass(frozen=True)
@@ -657,8 +681,9 @@ def fts_query(words: str) -> str:
 def search(conn: sqlite3.Connection, expression: str, *, limit: int,
            speaker: str | None = None, kind: str | None = None,
            project: str | None = None, recent: bool = False) -> tuple[list[Hit], bool]:
-    clauses = ["text_index MATCH ?"]
-    params: list[object] = [expression]
+    tags = tuple(source.tag for source in load_sources())
+    clauses = ["text_index MATCH ?", f"f.source IN ({','.join('?' for _ in tags)})"]
+    params: list[object] = [expression, *tags]
     if speaker:
         clauses.append("r.speaker = ?")
         params.append(speaker)

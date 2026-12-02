@@ -3,6 +3,85 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.9
+
+One change to the recall package, plus one test file:
+
+- The recall package now reads its transcript sources from one table instead of
+  from constants in code (#59). `skills/_lib/recall/transcript-sources.json`
+  (version 1) declares each source's tag, reader, session folder under the home
+  folder and folder layout, and the new `skills/_lib/recall/sources.py` loads
+  it. The table is loaded lazily, validated without following symlinks and
+  cached for the process. A missing or invalid table refuses refresh and search
+  before the index is opened. Readers stay in code, and sources may share a
+  reader. The shipped table declares the same two sources as before, with the
+  same tags (`claude` and `omp`), so a fresh index looks the same and the index
+  schema version stays `3`. `extract.CLAUDE` and `extract.OMP` still resolve, to
+  the tag of the first declared source for that reader.
+- Removing a declaration from the table keeps that source's clean indexed files
+  and their text, and still rechecks their stored working folders on every run.
+  They are counted as `scan.unknown_sources` (`unknown source=N` in the text
+  summary), never served by search and never counted toward search truncation.
+  Rebuild the index on purpose to discard them.
+- `.core-manifest` lists the three new files: `sources.py`,
+  `transcript-sources.json` and `tests/test_transcript_sources.py`. A consumer
+  that vendors the recall folder re-copies it at this tag; the vendored ledger
+  pin does not move.
+- A new test in `scripts/tests/test_harness_install.py` covers the changelog
+  entries for v0.3.6 through v0.3.8 (#58).
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
+The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
+named current tag moves to `v0.3.9`.
+
+## v0.3.8
+
+Wording only in the recall package, plus one test file; nothing runs differently:
+
+- Docstrings and comments in `skills/_lib/recall/__init__.py`, `classify.py`,
+  `extract.py`, `guard.py`, `index.py` and `ledger_verb.py` describe the
+  transcript sources without naming one person's tools or home-folder paths.
+  No identifier, string value, regular expression, default or message changes.
+  A consumer that vendors the recall folder re-copies it at this tag; the
+  vendored ledger pin does not move.
+- The window-table tests in `scripts/tests/test_core_model_registry.py` now
+  also check the Sonnet and Gemini rows that v0.3.7 added (#55).
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
+The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
+named current tag moves to `v0.3.8`.
+
+## v0.3.7
+
+The model window table changes, and five changes that were already on main
+since v0.3.6 ride in this tag:
+
+- `skills/_lib/model-windows.tsv` now lists `claude-sonnet-5-5` and
+  `claude-sonnet-5` at their native 1,000,000-token windows (they were
+  200,000), and carries 18 rows for the Gemini 4 models (`gemini-4-neon`,
+  `gemini-4-carbon`, `gemini-4-argon` and `gemini-4-hydrogen`, each at its
+  effort levels) and the Gemini 3.8 Flash model, all at 1,000,000. A consumer
+  that vendors the file re-copies it at this tag; the toolkit had edited its
+  copy past the pinned one, so its drift check failed until now.
+- Shared overrides are read from the `harness-core` folder under the config
+  base, where they were read from the folder the unpublished source repository
+  used (#51). The commit is marked breaking. For this release only, the old
+  folder is still read file by file:
+  a file in `harness-core` always wins, and nothing moves, copies or deletes a
+  user file. The code says the fallback is removed in the release after this
+  one, so move your override files before then.
+- The recall guard fixtures name a neutral project and one allowance row goes
+  (#50).
+- The README lists the seven public parts by rung with what each needs and its
+  install line (#52).
+- Public-terms wording passes over docs, comments, standards text and a few
+  strings in scripts, CI and tests (#47, #49). #49 restores the trust-ladder
+  meaning the first pass had lost.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
+The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
+named current tag moves to `v0.3.7`.
+
 ## v0.3.6
 
 Three changes to the files this repository ships:

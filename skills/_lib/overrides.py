@@ -1,9 +1,15 @@
 """Read optional JSON overrides from stable user configuration locations.
 
 Shared overrides live under
-``${XDG_CONFIG_HOME:-$HOME/.config}/claude-toolkit/``.  The pool inventory is
+``${XDG_CONFIG_HOME:-$HOME/.config}/harness-core/``.  The pool inventory is
 the reference consumer: ``pool_config.py`` reads ``pool-config.json`` there at
 run time, then applies its existing entry-by-id merge rules.
+
+Migration: move your files from the previous folder name to ``harness-core``
+under the same config base; the previous folder is read, file by file, for this
+release only (a file in ``harness-core`` always wins, and a name found in
+neither folder resolves to ``harness-core``).  The fallback is removed in the
+release after, and nothing here ever moves, copies or deletes a user file.
 
 Per-skill overrides retain their established location under
 ``$HOME/.claude/skill-config/<name>.json``.  Skills should call
@@ -28,7 +34,9 @@ import os
 from pathlib import Path
 from typing import Any, Mapping
 
-TOOLKIT_CONFIG_DIRNAME = "claude-toolkit"
+TOOLKIT_CONFIG_DIRNAME = "harness-core"
+# The folder name used before the rename.  Still read, per file, for one release.
+PREVIOUS_TOOLKIT_CONFIG_DIRNAME = "claude-toolkit"
 POOL_CONFIG_FILENAME = "pool-config.json"
 MODEL_REGISTRY_FILENAME = "model-registry.json"
 SKILL_CONFIG_PARTS = (".claude", "skill-config")
@@ -43,21 +51,55 @@ def _home() -> Path:
     return Path(value).expanduser() if value else Path.home()
 
 
-def toolkit_config_dir() -> Path:
-    """Return the shared configuration directory for the current process."""
+def _config_base() -> Path:
     xdg_home = os.environ.get("XDG_CONFIG_HOME")
     # A relative XDG_CONFIG_HOME is invalid and would follow the working
     # directory, so it is ignored and the HOME fallback is used.
     if xdg_home and Path(xdg_home).is_absolute():
-        base = Path(xdg_home)
-    else:
-        base = _home() / ".config"
-    return base / TOOLKIT_CONFIG_DIRNAME
+        return Path(xdg_home)
+    return _home() / ".config"
+
+
+def toolkit_config_dir() -> Path:
+    """Return the shared configuration directory for the current process."""
+    return _config_base() / TOOLKIT_CONFIG_DIRNAME
+
+
+def previous_toolkit_config_dir() -> Path:
+    """Return the previous shared configuration directory, under the same base."""
+    return _config_base() / PREVIOUS_TOOLKIT_CONFIG_DIRNAME
+
+
+def _exists(path: Path) -> bool:
+    """Report whether a path exists; an unanswerable stat counts as existing.
+
+    Counting it as existing makes the later read raise :class:`OverrideError`
+    naming this path, rather than falling through to the other folder.
+    """
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def toolkit_override_path(name: str) -> Path:
-    """Return one shared JSON override path."""
-    return toolkit_config_dir() / _json_filename(name)
+    """Return one shared JSON override path.
+
+    The choice is made per file: the new folder wins when the file exists
+    there, the previous folder is used when only it holds the file, and a file
+    found in neither resolves to the new folder.
+    """
+    filename = _json_filename(name)
+    current = toolkit_config_dir() / filename
+    if _exists(current):
+        return current
+    previous = previous_toolkit_config_dir() / filename
+    if _exists(previous):
+        return previous
+    return current
 
 
 def pool_override_path() -> Path:

@@ -97,8 +97,8 @@ def test_spike_room_dir_is_never_read(tmp_path, recorder):
 
 def test_ordinary_dirs_allowed():
     guard = Guard(HOME_DIR, "home", workspace_names=["home"])
-    assert guard.refusal_for_claude_dir(f"{ENC_HOME}-code-claude-toolkit") is None
-    assert guard.refusal_for_omp_dir("-code-claude-toolkit") is None
+    assert guard.refusal_for_claude_dir(f"{ENC_HOME}-code-example-project") is None
+    assert guard.refusal_for_omp_dir("-code-example-project") is None
 
 
 def test_workspace_encoding_collision_does_not_merge_ownership():
@@ -174,7 +174,7 @@ def test_omp_rooms_session_dir_refused():
     guard = Guard(HOME_DIR, "home", workspace_names=["home"])
     assert guard.refusal_for_omp_dir("-rooms-kitchen-table") == "room instance"
     assert guard.refusal_for_omp_dir(f"--private-tmp-{ENC_HOME}-rooms-x--") == "room instance"
-    assert guard.refusal_for_omp_dir("-code-claude-toolkit") is None
+    assert guard.refusal_for_omp_dir("-code-example-project") is None
     assert omp_absolute_encoding("-code-skills-.claude", HOME_DIR) == encode(
         str(HOME_DIR / "code" / "skills" / ".claude"))
 
@@ -221,14 +221,14 @@ def test_symlinked_project_dir_not_followed(tmp_path, recorder):
 
 def test_decoder_resolves_dashes_and_dots(tmp_path):
     home = tmp_path / "home"
-    (home / "code" / "claude-toolkit" / ".skills-upstream").mkdir(parents=True)
-    (home / "code" / "claude").mkdir(parents=True)
+    (home / "code" / "example-project" / ".skills-upstream").mkdir(parents=True)
+    (home / "code" / "example").mkdir(parents=True)
     guard = Guard(home, "home", workspace_names=["home"])
     decoder = Decoder(guard)
-    target = home / "code" / "claude-toolkit" / ".skills-upstream"
+    target = home / "code" / "example-project" / ".skills-upstream"
     assert decoder.decide(encode(str(target))) == Decision(str(target), None)
-    assert decoder.decide(encode(str(home / "code" / "claude-toolkit"))) == \
-        Decision(str(home / "code" / "claude-toolkit"), None)
+    assert decoder.decide(encode(str(home / "code" / "example-project"))) == \
+        Decision(str(home / "code" / "example-project"), None)
     # A folder that is gone (no reading matches a real folder) is labelled plainly.
     assert decoder.decide("-nowhere-at-all") == Decision("/nowhere/at/all", None)
 

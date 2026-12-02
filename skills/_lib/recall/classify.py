@@ -17,8 +17,8 @@ and lets every agent or harness signal win over it:
 3. ``person`` when ``origin.kind`` is ``human``, or, with no origin recorded,
    ``promptSource`` is ``typed``.
 4. ``unverified`` otherwise: a user-role record with no provenance either way
-   (older Claude Code records). Every OMP user message is ``unverified`` or
-   ``agent``: OMP records ``attribution: agent`` for agent-written input, but
+   (older Claude Code records). Every second-family user message is ``unverified`` or
+   ``agent``: that harness records ``attribution: agent`` for agent-written input, but
    its ``attribution: user`` also covers a launcher's brief, so it is not
    proof that a person typed the words.
 
@@ -98,7 +98,7 @@ def classify_claude_user(record: Mapping[str, Any], text: str, *, agent_file: bo
 
 
 def classify_omp_user(message: Mapping[str, Any], *, agent_file: bool) -> str:
-    """Speaker kind of an OMP user-role message."""
+    """Speaker kind of a second-family user-role message."""
     if agent_file:
         return AGENT
     if message.get("attribution") == "agent":
@@ -107,7 +107,7 @@ def classify_omp_user(message: Mapping[str, Any], *, agent_file: bool) -> str:
 
 
 def classify_omp_custom(record: Mapping[str, Any], *, agent_file: bool) -> str:
-    """Speaker kind of an OMP ``custom_message`` (injected results and peer messages)."""
+    """Speaker kind of a second-family ``custom_message`` (injected results and peer messages)."""
     if agent_file or record.get("attribution") == "agent":
         return AGENT
     return SYSTEM

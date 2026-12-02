@@ -8,7 +8,7 @@ kind. Record kinds:
 - ``assistant``: a model reply's text blocks (thinking and tool calls are
   not indexed).
 - ``tool_result``: the text a tool returned.
-- ``custom``: an OMP injected message (async results, peer messages).
+- ``custom``: a second-family injected message (async results, peer messages).
 
 Each record's text is capped at ``MAX_TEXT`` characters, which bounds the
 index on very large tool outputs. Lines that are not JSON objects (a line
@@ -22,11 +22,10 @@ from datetime import datetime, timezone
 from typing import IO, Any, Callable, Iterator, Mapping
 
 from recall import classify
+from recall.sources import TranscriptSourceError, load_sources, source_for_tag
 
 MAX_TEXT = 16_000
 
-CLAUDE = "claude"
-OMP = "omp"
 KINDS = ("user", "assistant", "tool_result", "custom")
 
 
@@ -89,7 +88,7 @@ def _ts_value(value: Any) -> str | None:
 
 
 def _ts(record: Mapping[str, Any], message: Any = None) -> str:
-    """A record's timestamp; OMP may put it inside ``message``, and may write it
+    """A record's timestamp; the second-family harness may put it inside ``message``, and may write it
     as epoch seconds or milliseconds (the forms the mix report
     also reads)."""
     value = _ts_value(record.get("timestamp"))
@@ -151,7 +150,7 @@ def omp_records(record: Mapping[str, Any], *, agent_file: bool) -> Iterator[Reco
 def first_cwd(handle: IO[str]) -> str | None:
     """The ``cwd`` of the first record that carries one, or ``None``.
 
-    Claude Code writes ``cwd`` on its message and attachment records, and OMP
+    Claude Code writes ``cwd`` on its message and attachment records, and the second-family harness
     on the ``session`` record near the top of the file, so this normally
     stops within the first few lines. Only a record's top-level ``cwd`` field
     counts; the word inside message text does not. A first ``cwd`` that is
@@ -179,6 +178,22 @@ def usable_cwd(value: str | None) -> bool:
 _CLAUDE_HINT = '"message"'
 _OMP_HINTS = ('"message"', '"custom_message"')
 
+# Hints and parsers stay paired: a declaration may select only these dialects.
+READERS = {
+    "claude-jsonl": ((_CLAUDE_HINT,), claude_records),
+    "omp-jsonl": (_OMP_HINTS, omp_records),
+}
+
+
+def __getattr__(name: str) -> str:
+    reader = {"CLAUDE": "claude-jsonl", "OMP": "omp-jsonl"}.get(name)
+    if reader is None:
+        raise AttributeError(name)
+    for source in load_sources():
+        if source.reader == reader:
+            return source.tag
+    raise TranscriptSourceError("transcript_source_reader_unknown")
+
 
 def read_records(handle: IO[str], source: str, *, agent_file: bool,
                  on_cwd: Callable[[str], None] | None = None) -> Iterator[Record]:
@@ -188,7 +203,8 @@ def read_records(handle: IO[str], source: str, *, agent_file: bool,
     that record's text is yielded, so a caller can stop the file (by raising)
     the moment a session moves somewhere refused.
     """
-    hints = (_CLAUDE_HINT,) if source == CLAUDE else _OMP_HINTS
+    descriptor = source_for_tag(source)
+    hints, parser = READERS[descriptor.reader]
     for line in handle:
         # With a cwd guard, every line is parsed and judged by its parsed
         # top-level ``cwd``, whatever its JSON spelling (``"\u0063wd"``).
@@ -203,7 +219,4 @@ def read_records(handle: IO[str], source: str, *, agent_file: bool,
             continue
         if wants_cwd and isinstance(record.get("cwd"), str):
             on_cwd(record["cwd"])
-        if source == CLAUDE:
-            yield from claude_records(record, agent_file=agent_file)
-        else:
-            yield from omp_records(record, agent_file=agent_file)
+        yield from parser(record, agent_file=agent_file)

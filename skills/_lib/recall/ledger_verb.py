@@ -8,11 +8,11 @@ trigger to confirm with the person, never a standing decision.
 The index lives at ``recall-<system>.db`` in the ``harness`` folder of the
 user's cache folder (``.cache`` under the home folder), where
 ``<system>`` is the system the ledger database is claimed for; an unclaimed
-ledger is refused. Room instances (``~/rooms/**``), any transcript folder
+ledger is refused. Room instances (under the home folder's rooms folder), any transcript folder
 whose name contains ``room``, and other systems' workspaces are never
 indexed: a folder refused by name is never listed, and a session whose
 recorded working folder resolves into one is refused before any of it is
-indexed. An ``--index`` or ``--project`` path under ``~/rooms`` or another
+indexed. An ``--index`` or ``--project`` path under the home folder's rooms folder or another
 system's workspace is refused.
 Without WORDS the verb only refreshes the index and prints its numbers.
 The guard, the speaker classifier and the index are this package's other
@@ -54,7 +54,9 @@ from recall.index import (
     purge_refused,
     refresh,
     search,
+    unknown_source_count,
 )
+from recall.sources import TranscriptSourceError, load_sources
 
 DEFAULT_HITS = 10
 
@@ -160,6 +162,10 @@ def run(args, ctx: Context) -> Result:
         raise _refuse(str(exc)) from exc
     index_path = resolve_db_path(index_path)
     try:
+        load_sources()
+    except TranscriptSourceError as exc:
+        raise _refuse(exc.code) from exc
+    try:
         conn = open_index(index_path, system)
     except RecallIndexError as exc:
         raise _refuse(str(exc)) from exc
@@ -169,7 +175,8 @@ def run(args, ctx: Context) -> Result:
     try:
         if args.no_refresh:
             removed = purge_refused(conn, guard)
-            scan = {"refreshed": False, "files_removed": removed}
+            scan = {"refreshed": False, "files_removed": removed,
+                    "unknown_sources": unknown_source_count(conn)}
         else:
             stats = refresh(conn, guard, default_sources(home))
             scan = {
@@ -182,6 +189,7 @@ def run(args, ctx: Context) -> Result:
                 "dirs_refused": _count_reasons(stats.refused),
                 "files_refused": _count_reasons(stats.files_refused),
                 "dirs_unlisted": stats.incomplete,
+                "unknown_sources": stats.unknown_sources,
                 "seconds": round(stats.seconds, 3),
             }
         hits, truncated = [], False
@@ -201,7 +209,7 @@ def run(args, ctx: Context) -> Result:
     index = {"path": str(index_path), "bytes": index_bytes(index_path)}
     summary = (
         f"# recall index ({system}): " + ", ".join(f"{k}={v}" for k, v in scan.items())
-        + f", index_bytes={index['bytes']}"
+        + f", unknown source={scan['unknown_sources']}, index_bytes={index['bytes']}"
     )
     data = {
         "system": system,
