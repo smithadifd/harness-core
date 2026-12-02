@@ -15,6 +15,8 @@ recorded working folder resolves into one is refused before any of it is
 indexed. An ``--index`` or ``--project`` path under the home folder's rooms folder or another
 system's workspace is refused.
 Without WORDS the verb only refreshes the index and prints its numbers.
+Retained files from retired sources count as unchanged. The text summary
+reports their count once as ``unknown source=N``; JSON keeps ``unknown_sources``.
 The guard, the speaker classifier and the index are this package's other
 modules.
 
@@ -208,7 +210,8 @@ def run(args, ctx: Context) -> Result:
         conn.close()
     index = {"path": str(index_path), "bytes": index_bytes(index_path)}
     summary = (
-        f"# recall index ({system}): " + ", ".join(f"{k}={v}" for k, v in scan.items())
+        f"# recall index ({system}): " + ", ".join(
+            f"{k}={v}" for k, v in scan.items() if k != "unknown_sources")
         + f", unknown source={scan['unknown_sources']}, index_bytes={index['bytes']}"
     )
     data = {

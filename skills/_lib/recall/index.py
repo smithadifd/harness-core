@@ -616,6 +616,8 @@ def refresh(conn: sqlite3.Connection, guard: Guard, sources: dict[str, Path],
         entry = known.get(tf.path)
         if entry is not None and entry[3] not in declared:
             # A new declaration must not reinterpret a retained retired file.
+            # Count as unchanged: its indexed rows stay intact without a read.
+            stats.files_unchanged += 1
             continue
         if _unchanged(None if entry is None else (entry[1], entry[2]), st.st_size, st.st_mtime_ns):
             stats.files_unchanged += 1  # admitted before; purge_refused checked it again
