@@ -83,9 +83,9 @@ async function parity(label, input, expected, expectedCode = expected === "allow
     if (!matches) console.log(`PARITY-GAP ${JSON.stringify({ case: label, layout, input, context: ctx, source, harness, result: actual })}`);
     else check(true, `${label} (${layout}): source verdict and reason parity`);
     if (layout === "executable copy") {
-      // Known gap: only the rails no_opinion/accepted response cannot express
-      // the source's explicit allow or cwd downgrade. Other output must fail.
-      // issue: pending (hand-back); the copies stay inert.
+      // Known gap: only the rails no_opinion/accepted response, which cannot
+      // express the source's explicit allow or cwd downgrade, is excused here.
+      // Any other output must fail. The copies stay inert until it is aligned.
       const rawOutput = fs.readFileSync(executableOutput, "utf8");
       const documentedGap = (expected === "allow" || expectedCode === "cwd_mismatch")
         && harness.verdict === "deny" && harness.reason === "engine_output_invalid"
