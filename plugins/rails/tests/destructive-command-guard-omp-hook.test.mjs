@@ -13,7 +13,7 @@ import gitGuardHook from "../hooks/git-guard.omp-hook.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const hooks = path.resolve(here, "../hooks");
-const root = fs.mkdtempSync(path.join(tmpdir(), "destructive-omp."));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "destructive-omp.")));
 const originalCwd = process.cwd();
 const worktree = path.join(root, "worktree");
 const outside = path.join(root, "outside");
@@ -57,6 +57,12 @@ const WARN = "printf '%s\\n' 'bash: fork: retry: Resource temporarily unavailabl
 const OTHER = "printf '%s\\n' 'guard: line 2348: fork: Resource temporarily unavailable' >&2";
 const callbackFor = (enginePath, timeoutMs = 1000, extra = {}) => instantiate(adapter.createDestructiveCommandGuardHook({ env, enginePath, timeoutMs, ...extra }))[0].callback;
 const production = callbackFor(path.join(hooks, "destructive-command-guard.sh"), adapter.ENGINE_TIMEOUT_MS);
+// Exercise the policy bytes as well as the installed non-executable layout.
+// Only this scratch copy gains execute permission.
+const executablePolicy = path.join(root, "executable-policy.sh");
+fs.copyFileSync(path.join(hooks, "destructive-command-guard.sh"), executablePolicy);
+fs.chmodSync(executablePolicy, 0o700);
+const executableProduction = callbackFor(executablePolicy, adapter.ENGINE_TIMEOUT_MS);
 const registrations = instantiate(adapter.default);
 same(registrations.map(({ name }) => name), ["tool_call"], "factory registers the captured callback");
 async function denied(callback, input, code, label, ctx = {}) {
@@ -64,28 +70,39 @@ async function denied(callback, input, code, label, ctx = {}) {
   check(actual?.block === true && typeof actual.reason === "string" && actual.reason.includes(`(reason=${code}): `), label,
     `expected block=true reason=${code} actual=${JSON.stringify(actual)}`);
 }
-async function parity(label, input, expected, ctx = {}) {
-  const actual = await production(input, ctx);
-  const got = verdict(actual);
-  if (got !== expected) console.log(`PARITY-GAP ${JSON.stringify({ case: label, input, context: ctx, source: expected, harness: got, result: actual })}`);
-  else check(true, `${label}: source verdict parity`);
-  return actual;
+async function parity(label, input, expected, expectedCode = expected === "allow" ? "accepted" : "", ctx = {}) {
+  const source = { verdict: expected, reason: expectedCode };
+  for (const [layout, callback] of [["colocated", production], ["executable copy", executableProduction]]) {
+    const actual = await callback(input, ctx);
+    const harness = { verdict: verdict(actual), reason: actual?.reason?.match(/\(reason=([a-z_]+)\): /)?.[1] ?? "" };
+    if (harness.verdict === "allow") harness.reason = "accepted";
+    const matches = harness.verdict === source.verdict && harness.reason === source.reason;
+    if (!matches) console.log(`PARITY-GAP ${JSON.stringify({ case: label, layout, input, context: ctx, source, harness, result: actual })}`);
+    else check(true, `${label} (${layout}): source verdict and reason parity`);
+    if (layout === "executable copy") {
+      // issue: pending (hand-back). Rails' accepted/no_opinion protocol
+      // cannot express the source's explicit allow or its cwd downgrade.
+      const documentedGap = (expected === "allow" || expectedCode === "cwd_mismatch")
+        && harness.verdict === "deny" && harness.reason === "engine_output_invalid";
+      check(matches || documentedGap, `${label}: executable policy preserves source verdict and reason`, `source=${JSON.stringify(source)} harness=${JSON.stringify(harness)}`);
+    }
+  }
 }
 const recorded = path.join(root, "recorded.json");
 const recording = callbackFor(engine("record.sh", `/bin/cat >${JSON.stringify(recorded)}\n${NO_OPINION}`));
 const captured = [{ command: "pwd" }, { command: "pwd", cwd: outside }, { command: "cd sub && pwd" }, { command: "pwd" }];
 for (const input of captured) {
-  await parity(`captured ${JSON.stringify(input)}`, event(input.command, input), "no_opinion", { cwd });
+  await parity(`captured ${JSON.stringify(input)}`, event(input.command, input), "no_opinion", "", { cwd });
   await recording(event(input.command, input), { cwd });
   same(JSON.parse(fs.readFileSync(recorded)), { command: input.command, cwd: input.cwd ? fs.realpathSync(outside) : cwd }, "captured command reaches the policy with the execution cwd");
 }
-for (const [label, command, expected] of [
+for (const [label, command, expected, code = ""] of [
   ["incident HOME export", JSON.parse(fs.readFileSync(path.join(here, "fixtures/destructive-command-guard/incident-call-1.json"))).tool_input.command, "no_opinion"],
-  ["incident fresh-shell HOME removal", JSON.parse(fs.readFileSync(path.join(here, "fixtures/destructive-command-guard/incident-call-2.json"))).tool_input.command, "deny"],
-  ["literal descendant removal", "rm -rf ./build", "allow"],
-  ["worktree-root removal", "rm -rf .", "deny"],
+  ["incident fresh-shell HOME removal", JSON.parse(fs.readFileSync(path.join(here, "fixtures/destructive-command-guard/incident-call-2.json"))).tool_input.command, "deny", "unsafe_rm"],
+  ["literal descendant removal", "rm -rf ./build", "allow", "accepted"],
+  ["worktree-root removal", "rm -rf .", "deny", "unsafe_rm"],
   ["ordinary command", "printf safe", "no_opinion"],
-]) await parity(label, event(command), expected);
+]) await parity(label, event(command), expected, code);
 for (const [raw, canonical] of [[outsideAlias, fs.realpathSync(outside)], [`${outside}/`, fs.realpathSync(outside)], [`/${cwd}`, cwd], [`${root}//outside`, fs.realpathSync(outside)]]) {
   await recording(event("pwd", { cwd: raw }), { cwd });
   same(JSON.parse(fs.readFileSync(recorded)), { command: "pwd", cwd: canonical }, "M1 input.cwd uses kernel realpath");
@@ -127,11 +144,11 @@ for (const [label, input] of [
   ["missing command", { ...event(), input: {} }], ["non-string command", event(7)],
 ]) await denied(production, input, "adapter_input_invalid", `${label} fails closed`);
 for (const toolName of ["read", "edit", "shell", "Bash", "custom_non_bash"]) same(await production({ type: "tool_call", toolName, toolCallId: "fixture", input: null }), undefined, `${toolName} has no opinion`);
-await parity("non-worktree input.cwd", event("rm -rf ./build", { cwd: outside }), "deny");
-await parity("M2 foreign allow becomes cwd_mismatch", event("rm -rf ./build", { cwd: foreign }), "deny");
-await parity("M2 own cwd keeps allow", event("rm -rf ./build", { cwd }), "allow");
+await parity("non-worktree input.cwd", event("rm -rf ./build", { cwd: outside }), "deny", "cwd_outside_worktree");
+await parity("M2 foreign allow becomes cwd_mismatch", event("rm -rf ./build", { cwd: foreign }), "deny", "cwd_mismatch");
+await parity("M2 own cwd keeps allow", event("rm -rf ./build", { cwd }), "allow", "accepted");
 await parity("M2 foreign no_opinion passes", event("printf safe", { cwd: foreign }), "no_opinion");
-await parity("M2 foreign deny stays deny", event("rm -rf .", { cwd: foreign }), "deny");
+await parity("M2 foreign deny stays deny", event("rm -rf .", { cwd: foreign }), "deny", "unsafe_rm");
 // Isolate the allow downgrade even when the colocated policy cannot allow.
 const allowing = callbackFor(engine("allow.sh", ALLOW));
 await denied(allowing, event("rm -rf ./build", { cwd: foreign }), "cwd_mismatch", "M2 explicit foreign allow is blocked");
@@ -162,7 +179,7 @@ await denied(allowing, event("rm -rf ./build", { cwd: dotDot }), "invalid_cwd", 
 await recording(event("pwd", { cwd: targetDotDot }));
 same(JSON.parse(fs.readFileSync(recorded)).cwd, fs.realpathSync.native(path.join(victim, "worktree")), "M3 dot-dot inside link target resolves natively");
 await denied(allowing, event("rm -rf ./build", { cwd: targetDotDot }), "cwd_mismatch", "M3 dot-dot in link target cannot grant foreign allow");
-await parity("M3 dot-dot in link target with production pair", event("rm -rf ./build", { cwd: targetDotDot }), "deny");
+await parity("M3 dot-dot in link target with production pair", event("rm -rf ./build", { cwd: targetDotDot }), "deny", "cwd_mismatch");
 const inherited = Object.assign(Object.create({ cwd: "sub" }), { command: "printf safe" });
 await denied(recording, { ...event(), input: inherited }, "invalid_cwd", "inherited cwd uses grammar");
 const throwing = { command: "printf safe" }; Object.defineProperty(throwing, "cwd", { enumerable: true, get() { throw new Error("unreadable"); } });
@@ -197,7 +214,7 @@ const old = 'redirect_cwd="$(cd -- "$cwd_raw" 2>/dev/null && pwd -P)"';
 check(policyText.split(old).length === 2, "F18 redirect cwd check occurs once");
 const faultedPolicy = path.join(root, "faulted-policy.sh");
 fs.writeFileSync(faultedPolicy, policyText.replace(old, 'redirect_cwd="$(printf "%s\\n" "guard: fork: Resource temporarily unavailable" >/dev/stderr; false)"'), { mode: 0o700 });
-await parity("F18 real policy redirect", event("printf x > redir/escape/file"), "deny");
+await parity("F18 real policy redirect", event("printf x > redir/escape/file"), "deny", "unsafe_redirect");
 await denied(callbackFor(faultedPolicy, 8000), event("printf x > redir/escape/file"), "engine_failed", "F18 a faulted check cannot become no_opinion");
 const pgReady = path.join(root, "grandchild.pid");
 const pgEngine = engine("process-group.sh", `/bin/bash -c 'trap "" HUP; echo $$ >"$1"; sleep 20; :' fixture ${JSON.stringify(pgReady)} &\nsleep 20`);
@@ -209,11 +226,11 @@ let remains = true;
 for (let attempt = 0; attempt < 20 && remains; attempt++) { remains = alive(pid); if (remains) await new Promise((resolve) => setTimeout(resolve, 100)); }
 check(!remains, "F16 no grandchild survives timeout");
 if (remains && pid > 1) { try { process.kill(pid, "SIGKILL"); } catch {} }
-await parity("F1 outside rm", event(`rm -rf ${outside}/x`), "deny");
+await parity("F1 outside rm", event(`rm -rf ${outside}/x`), "deny", "unsafe_rm");
 await parity("F2 read no_opinion", event("cat file"), "no_opinion");
-await parity("F3 literal descendant allow", event("rm -rf ./build"), "allow");
+await parity("F3 literal descendant allow", event("rm -rf ./build"), "allow", "accepted");
 await denied(production, { type: "tool_call", toolName: "bash" }, "adapter_input_invalid", "F9 malformed callback names code");
-await parity("U1 forced worktree removal", event(`git worktree remove --force ${outside}`), "deny");
+await parity("U1 forced worktree removal", event(`git worktree remove --force ${outside}`), "deny", "unsafe_worktree_remove");
 // Preserve the source layout callbacks without changing the policy's mode.
 for (const [label, names] of [
   ["source", ["executable_destructive-command-guard.sh"]],
@@ -251,7 +268,8 @@ const gitCallback = instantiate(gitGuardHook)[0].callback;
 for (const input of [{ type: "tool_call", toolName: "read", toolCallId: "read", input: {} }, event('git commit -m "not conventional"')]) {
   await parity(`composition ${input.toolName} ${input.input?.command || ""}`, input, "no_opinion");
   const first = await gitCallback(input, { cwd, hasUI: false });
-  same(await gitCallback(input, { cwd, hasUI: false }), first, "sibling decision unchanged");
+  const decision = (result) => ({ block: !!result?.block, reason: result?.reason?.match(/\breason=([a-z_]+)\b/)?.[1] ?? "" });
+  same(decision(await gitCallback(input, { cwd, hasUI: false })), decision(first), "sibling decision unchanged");
 }
 for (const callbacks of [[production, gitCallback], [gitCallback, production]]) {
   let result;

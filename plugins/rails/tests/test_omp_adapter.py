@@ -84,6 +84,7 @@ def test_omp_suite(suite, tmp_path):
     done = subprocess.run(["node", str(RAILS / "tests" / suite)], cwd=tmp_path,
                           env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, timeout=600)
+    print(done.stdout, end="")
     assert done.returncode == 0, f"{suite} exited {done.returncode}\n{done.stdout}"
     assert "PASS:" in done.stdout, f"{suite}: no assertions\n{done.stdout}"
     assert not any(line.startswith("FAIL:") for line in done.stdout.splitlines()), done.stdout

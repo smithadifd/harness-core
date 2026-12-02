@@ -31,17 +31,20 @@ From harness-core, hash the copies:
 ```sh
 shasum -a 256 plugins/rails/hooks/destructive-command-guard.omp-hook.mjs
 shasum -a 256 plugins/rails/hooks/git-guard.omp-hook.mjs
-python3 -I -m pytest -q -ra -p no:cacheprovider plugins/rails/tests/test_omp_adapter.py
+python3 -I -m pytest -q -ra -rP -p no:cacheprovider plugins/rails/tests/test_omp_adapter.py
 ```
 
 The pytest wrapper runs the Node callback and failure suites in fresh homes;
 Node must be available, and absence fails rather than omitting those checks.
 The shell policies are not presumed identical to those in the private
 configuration repository. The suites
-print `PARITY-GAP` records for verdicts that differ from the source fixtures;
-they do not adopt a differing verdict as a new expected result. Recorded gaps
-block a later caller switch, not this inert copy. Review the parity output
-before proposing any switch.
+print `PARITY-GAP` records for verdicts and reason codes that differ from the
+source fixtures. The destructive suite also runs an executable scratch copy
+of the policy, so the installed file mode cannot hide a policy fault. Only
+the documented protocol and configuration incompatibilities stay informational;
+new mismatches in that copy and looser git verdicts fail. Recorded gaps block
+a later caller switch, not this inert copy. The command above shows successful
+suites' output too; review it before proposing any switch.
 
 The current pairs are not ready for a caller switch. The destructive module
 executes its policy directly, but rails ships the shell file non-executable;

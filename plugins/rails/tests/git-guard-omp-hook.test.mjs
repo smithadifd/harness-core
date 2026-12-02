@@ -62,6 +62,13 @@ function run(expected, label, cwd, command, extra = {}, homeDir = bare) {
   const env = environment({ HOME: homeDir, ...extra });
   const actual = runGitGuard(command, cwd, env, { timeoutMs: 30000 });
   const oracle = shellDecision(command, cwd, env);
+  const strength = { allow: 0, ask: 1, deny: 2 };
+  // issue: pending (hand-back). These three documented configuration gaps
+  // stay visible; they do not permit a new allow or a different failure.
+  const documentedGap = expected === "DENY" && ["bad commit message", "push-free H2", "push-free H3"].includes(label)
+    && actual.decision === "ask" && oracle.stderr
+    && actual.reason.endsWith("event=git-guard-deny reason=invalid_configuration");
+  check(documentedGap || strength[actual.decision] >= strength[expected.toLowerCase()], `${label}: verdict is not looser than source`, `source=${expected.toLowerCase()} harness=${actual.decision}`);
   same(actual.decision, oracle.decision, `${label}: adapter preserves shell protocol`);
   if (oracle.stderr) check(actual.reason.includes("stderr"), `${label}: stderr fails closed`);
   else same(actual.reason, oracle.reason, `${label}: clean verdict reason preserved`);
@@ -94,6 +101,7 @@ const globRepo = repo("glob", { origin: "https://github.com/nope/should-not-matc
 const globCwd = path.join(root, "globcwd"); fs.mkdirSync(path.join(globCwd, "github.com/nope/should-not-match"), { recursive: true });
 const globEnv = environment({ ...scoped(), GIT_GUARD_ALLOW_PUSH_REPOS: "github.com/*/should-not-match" });
 const globActual = shellDecision("git push origin main", globRepo, globEnv, globCwd);
+check(["ask", "deny"].includes(globActual.decision), "glob scope compared literally: verdict is not looser than source", `source=ask harness=${globActual.decision}`);
 if (globActual.decision !== "ask") console.log(`PARITY-GAP ${JSON.stringify({ case: "glob scope compared literally", input: { command: "git push origin main", cwd: globRepo, shellCwd: globCwd, scope: "github.com/*/should-not-match" }, source: "ask", harness: globActual.decision })}`);
 else check(true, "glob scope compared literally");
 run("ALLOW", "trailing .git slash", slash, "git push origin main", scoped());
@@ -233,6 +241,17 @@ const data = [
 ];
 for (const [id, expected, command] of data) run(expected, `push-free ${id}`, other, command);
 
+// Observe the subprocess input independently of the colocated policy's
+// configuration verdict, which can reject both correct and corrupted input.
+const recorded = path.join(root, "recorded.json");
+const recordingPolicy = standin("record.sh", `/bin/cat >${JSON.stringify(recorded)}`);
+for (const command of ["git push --force origin main", 'git commit -m "fix: retain command text"']) {
+  runGitGuard(command, other, environment(), { hookPath: recordingPolicy });
+  const input = JSON.parse(fs.readFileSync(recorded));
+  same(input.tool_input, { command }, "git policy receives the real command");
+  same({ tool_name: input.tool_name, cwd: input.cwd }, { tool_name: "Bash", cwd: other }, "git policy receives the tool name and cwd");
+}
+
 // Test the production callback with a fresh environment; no live settings.
 function instantiate(factory) { let callback; factory({ on(name, handler) { same(name, "tool_call", "factory callback registration"); callback = handler; } }); return callback; }
 const callback = instantiate(gitGuardHook);
@@ -254,17 +273,19 @@ for (const [label, command, cwd, extra, ctx, expectedBlocked] of [
   const decision = runGitGuard(command, cwd, process.env).decision;
   const mapped = decision === "deny" || (decision === "ask" && !(ctx.hasUI && await ctx.ui?.confirm()));
   same(!!actual?.block, mapped, `${label}: callback maps actual policy verdict`);
+  if (expectedBlocked) check(actual?.block === true, `${label}: source-blocked callback stays blocked`);
   if (!!actual?.block !== expectedBlocked) console.log(`PARITY-GAP ${JSON.stringify({ case: `callback ${label}`, input: { command, cwd, env: extra, hasUI: !!ctx.hasUI, confirms: label === "UI confirms" }, source: expectedBlocked ? "block" : "runnable", harness: actual?.block ? "block" : "runnable" })}`);
 }
 // Stand-in policies isolate the full ask/deny/allow callback contract without
-// inventing a guard flag or relying on dotfiles-only configuration support.
+// inventing a guard flag or relying on source-specific configuration support.
 for (const decision of ["allow", "ask", "deny"]) {
   const dir = path.join(root, `callback-${decision}`); fs.mkdirSync(dir);
   const copy = path.join(dir, "git-guard.omp-hook.mjs"); fs.copyFileSync(modulePath, copy);
-  fs.writeFileSync(path.join(dir, "git-guard.sh"), `#!/bin/bash\n${decision === "allow" ? "exit 0" : `printf '%s\\n' '${JSON.stringify({ hookSpecificOutput: { permissionDecision: decision, permissionDecisionReason: "fixture" } })}'`}\n`, { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, "git-guard.sh"), `#!/bin/bash\n/bin/cat >${JSON.stringify(recorded)}\n${decision === "allow" ? "exit 0" : `printf '%s\\n' '${JSON.stringify({ hookSpecificOutput: { permissionDecision: decision, permissionDecisionReason: "fixture" } })}'`}\n`, { mode: 0o700 });
   const loaded = await import(pathToFileURL(copy)); const handler = instantiate(loaded.default);
   for (const [hasUI, confirms] of [[false, false], [true, true], [true, false]]) {
     const result = await handler(event("git push origin main"), { cwd: other, hasUI, ui: { confirm: async () => confirms } });
+    same(JSON.parse(fs.readFileSync(recorded)), { tool_name: "Bash", tool_input: { command: "git push origin main" }, cwd: other }, `${decision} callback forwards the real command and cwd`);
     same(!!result?.block, decision === "deny" || (decision === "ask" && !(hasUI && confirms)), `${decision} callback hasUI=${hasUI} confirms=${confirms}`);
   }
 }
@@ -281,6 +302,7 @@ closed("D6 nonzero BASH_ENV", runGitGuard("git push origin main", target, enviro
 // Colocated policy sanitizes PATH. The malformed subprocess surface is tested
 // with a stand-in, while the original broken-PATH input is reported as parity.
 const brokenPath = runGitGuard("git push origin main", target, environment({ PATH: "/nonexistent", ...scoped() }));
+check(["ask", "deny"].includes(brokenPath.decision), "D7 broken PATH: verdict is not looser than source", `source=ask harness=${brokenPath.decision}`);
 if (brokenPath.decision === "allow") console.log(`PARITY-GAP ${JSON.stringify({ case: "D7 broken PATH", input: { command: "git push origin main", cwd: target, PATH: "/nonexistent" }, source: "ask", harness: brokenPath.decision })}`);
 else check(true, "D7 original broken PATH stays blocking");
 const slow = standin("slow-env.sh", "sleep 5");
