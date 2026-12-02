@@ -63,8 +63,9 @@ function run(expected, label, cwd, command, extra = {}, homeDir = bare) {
   const actual = runGitGuard(command, cwd, env, { timeoutMs: 30000 });
   const oracle = shellDecision(command, cwd, env);
   const strength = { allow: 0, ask: 1, deny: 2 };
-  // issue: pending (hand-back). These three documented configuration gaps
-  // stay visible; they do not permit a new allow or a different failure.
+  // Known gap: the adapter does not yet pass the policy's required option
+  // arguments, so these three cases ask instead of deny. They stay visible;
+  // they do not permit a new allow or a different failure.
   const documentedGap = expected === "DENY" && ["bad commit message", "push-free H2", "push-free H3"].includes(label)
     && actual.decision === "ask" && oracle.stderr
     && actual.reason.endsWith("event=git-guard-deny reason=invalid_configuration");

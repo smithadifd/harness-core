@@ -80,8 +80,9 @@ async function parity(label, input, expected, expectedCode = expected === "allow
     if (!matches) console.log(`PARITY-GAP ${JSON.stringify({ case: label, layout, input, context: ctx, source, harness, result: actual })}`);
     else check(true, `${label} (${layout}): source verdict and reason parity`);
     if (layout === "executable copy") {
-      // issue: pending (hand-back). Rails' accepted/no_opinion protocol
-      // cannot express the source's explicit allow or its cwd downgrade.
+      // Known gap: the rails accepted/no_opinion protocol cannot yet express
+      // the source's explicit allow or its cwd downgrade, so the copy denies
+      // these cases. The copies stay inert until that contract is aligned.
       const documentedGap = (expected === "allow" || expectedCode === "cwd_mismatch")
         && harness.verdict === "deny" && harness.reason === "engine_output_invalid";
       check(matches || documentedGap, `${label}: executable policy preserves source verdict and reason`, `source=${JSON.stringify(source)} harness=${JSON.stringify(harness)}`);
