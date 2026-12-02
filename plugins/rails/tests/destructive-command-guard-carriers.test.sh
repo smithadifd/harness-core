@@ -522,6 +522,153 @@ deny U3 removal_beside_heredoc $'[[ a]] =~ ( #) ]]; cat <<\'E\\\'\nhello\nE\\\nr
 # joins.
 deny U4 removal_beside_env_split $'[[ a]] =~ ( #) ]]; echo \'it\'; e\\\nnv -S\'rm\\_-rf\\_/etc/hosts\''
 
+printf '%s\n' '== V: partial hardening of unreadable pattern groups =='
+# Commands remain inert data. Every control changes every m, including in
+# prefixes and fixture paths, rather than only the letter after a group.
+PATTERN_COMMANDS=(
+  "bash -c \"echo;{r,' '}m -rf $X\""
+  "bash -c \"true&&{r,' '}m -rf $X\""
+  "bash -c \"{r,' }'}m -rf $X\""
+  "bash -c \"{r,' }x{,'}m -rf $X\""
+  "bash -c \"r[' '[.].]m] -rf $X\""
+  "bash -c \"[r' ']*m -rf $X\""
+  "bash -c \"[r][' 'm] -rf $X\""
+  "bash -c \"{r..s}[' 'm] -rf $X\""
+  "bash -c '{r,\" \"}\$m -rf $X'"
+  "bash -c \"{/bin/r,' '}m -rf $X\""
+  "bash -c \"{*r,' '}m -rf $X\""
+  "bash -O extglob -c \"@(' )'|r)m -rf $X\""
+)
+for i in "${!PATTERN_COMMANDS[@]}"; do
+  printf -v id 'V-A%02d' "$((i + 1))"
+  text="${PATTERN_COMMANDS[$i]}"
+  for variant in plain newline comment backslash; do
+    case "$variant" in
+      plain) command="$text" ;;
+      newline)
+        body="${text#* -c }"
+        command="${text%% -c *} -c ${body:0:1}"$'echo\n'"${body:1}"
+        ;;
+      comment)
+        case "$text" in
+          *\") command="${text%\"} # note\"" ;;
+          *\') command="${text%\'} # note'" ;;
+        esac
+        ;;
+      backslash) command="${text//"$X"/"${X%/x}/\\x"}" ;;
+    esac
+    deny "$id-$variant" removal_beside_shell "$command"
+    control="${command//m/x}"
+    silent "$id-$variant-control" "${control//M/X}"
+  done
+done
+
+PATTERN_IDS=(B01 B02 B03 B04 B05 B06 B07 B08 U01 E01 N02 X1S X3R X4R G01 Q01 NG01 H01 K01 K02 C01 BS1 P01 BI1 N03)
+PATTERN_REASONS=(
+  shell substitution shell heredoc shell shell shell shell shell shell
+  shell shell shell shell shell shell shell heredoc shell shell shell shell
+  process_substitution shell shell
+)
+PATTERN_COMMANDS=(
+  "bash -c \"{r,' } '}m -rf $X\""
+  "bash -c \"echo \\\$({r,' '}m -rf $X)\""
+  "bash -c \"{r,{' } ',x}}m -rf $X\""
+  "bash <<< \"{r,' } '}m -rf $X\""
+  "bash -c \"echo;{r,' } '}m -rf $X\""
+  "bash -c \"/bin/{r,' } '}m -rf $X\""
+  "bash -c \"r[' ] ']m -rf $X\""
+  "bash -O extglob -c \"@(' ) '|r)m -rf $X\""
+  "bash -c \"r[' m -rf $X\""
+  "zsh -c \"x['a']y(e:'rm -rf $X':)\""
+  "bash -c \"/tmp{/../bin/r,' } '}m -rf $X\""
+  "bash -c \"x=/../bin/; /usr\\\$x''r[' 'm] -rf $X\""
+  "bash -c \"/bin/r[' 'm] -rf $X\""
+  "zsh -c \"/bin{+..9}r[' 'm](N) -rf $X\""
+  "bash -c \"echo x;{r,' '}m -rf $X\""
+  "bash -c \"echo '['; {r,' '}m -rf $X\""
+  "bash -O nullglob -c \"{' } '*zzz,r}m -rf $X\""
+  "bash -c \"bash<<<\\\"{r,' } '}m -rf $X\\\"\""
+  "bash -c \"case a in a){r,' } '}m -rf $X;; esac\""
+  "bash -c \"case a in a) {r,' '}m -rf $X;; esac\""
+  "bash -c \"coproc {r,' '}m -rf $X\""
+  "bash -c \"{r,\\}\\ }m -rf $X\""
+  "bash -c \"cat <({r,' } '}m -rf $X)\""
+  "bash -c \"[''' 'r]m -rf $X\""
+  "bash -c \"/usr{/../bin/r,' } '}m -rf $X\""
+)
+for i in "${!PATTERN_COMMANDS[@]}"; do
+  text="${PATTERN_COMMANDS[$i]}"
+  deny "V-${PATTERN_IDS[$i]}" "removal_beside_${PATTERN_REASONS[$i]}" "$text"
+  control="${text//m/x}"
+  silent "V-${PATTERN_IDS[$i]}-control" "${control//M/X}"
+done
+
+printf '%s\n' '== V: read-only filters keep their baseline decisions =='
+silent V-k01 "gh run view 123 --json jobs --jq '.jobs[] | select(.conclusion != \"success\") | {name,conclusion}'"
+silent V-k02 "gh pr list --json number,title,state --jq '.[] | select(.state == \"OPEN\") | .number'"
+silent V-k03 "jq -r '.findings[] | select(.severity == \"block\") | .summary' review-run.json"
+silent V-k04 "jq '.[] | select(.name == \"main\")' refs.json"
+silent V-k05 "gh api repos/o/r/pulls/1/files --paginate --jq '.[] | select(.status == \"removed\") | .filename'"
+silent V-k06 "jq -r '.[] | select(.type == \"error\") | .message' log.json"
+silent V-k07 "gh pr view 12 --json statusCheckRollup --jq '.statusCheckRollup[] | select(.conclusion != \"SUCCESS\") | .name'"
+silent V-k08 "gh run view 123 --json jobs --jq '.jobs[] | select(.conclusion != \"success\") | .name'"
+silent V-k09 "gh run list --limit 5 --json databaseId,headSha,conclusion --jq '.[] | select(.headSha | startswith(\"abc123\")) | .databaseId'"
+silent V-k10 "jq -r '.items[] | select(.status == \"open\") | [.id, .title] | @tsv' ledger.json"
+silent V-k11 "jq -r '.rows[] | select(.claimed_by == \"ob-55\") | .item' rows.json"
+silent V-k12 "jq -c 'select(.event == \"merge\") | {pr, sha}' events.jsonl"
+# Pre-existing false positive; partial hardening does not narrow old denials.
+deny V-k13 hidden_separator "cat events.jsonl | jq -c 'select(.event == \"merge\") | {pr, number}'"
+silent V-k14 "gh pr checks 12 --json name,state --jq '.[] | select(.state != \"SUCCESS\") | .name' | sort"
+silent V-k15 "sqlite3 ledger.db \"select id, title from items where status = 'open' and lane = 'ob'\""
+silent V-k16 "sqlite3 ledger.db \"select count(*) from items where kind in ('row','item') and status != 'merged'\""
+# Pre-existing false positive.
+deny V-k17 hidden_separator "python3 -c \"import json,sys; d=json.load(sys.stdin); print([f['summary'] for f in d['findings'] if f['severity']=='block'])\""
+silent V-k18 "grep -nE \"(error|warning): '[a-z]+'\" build.log | head -5"
+silent V-k19 "awk -F'|' '\$3 ~ /(merged|closed)/ {print \$1}' prs.txt | sort -u"
+silent V-k20 'git log --oneline --grep="fix(rails)" | head -3'
+silent V-k21 "gh api graphql -f query='query { repository(owner:\"o\", name:\"r\") { pullRequests(first:5, states:OPEN) { nodes { number title } } } }' --jq '.data.repository.pullRequests.nodes[] | .number'"
+silent V-k22 "node -e \"const d=require('./r.json'); console.log(d.items.filter(i => i.status === 'open').map(i => i.title))\""
+# Pre-existing false positive.
+deny V-k23 hidden_separator "jq -r '.[] | select(.labels | index(\"merge-ready\")) | .number' prs.json"
+silent V-k24 "gh run view 123 --json jobs --jq '.jobs[] | select(.conclusion == \"failure\") | .name'"
+# Pre-existing false positive.
+deny V-k25 hidden_separator "jq -r '.[] | select(.name | test(\"^rails\")) | .path' files.json"
+silent V-k26 "jq '.findings[] | select(.severity == \"block\" and .file != null) | .line' review-run.json"
+silent V-k27 "gh pr list --state open --json number,author --jq '.[] | select(.author.login == \"dependabot[bot]\") | .number'"
+silent V-k28 "gh run view 123 --json jobs --jq '.jobs[] | {name,conclusion}'"
+silent V-k29 "jq '.[] | select(.merged == true) | .number' prs.json"
+silent V-k30 "gh issue list --json number,title,labels --jq '.[] | select(.labels[].name == \"roadmap\") | .title'"
+
+silent V-c02 $'python3 -c "\nimport json\nd=json.load(open(\'r.json\'))\nprint(d[\'verdict\'])\n"'
+silent V-c03 'python3 -c "import json; d=json.load(open('\''r.json'\'')); print(d['\''verdict'\''])"'
+silent V-c04 "jq '.findings | length' /tmp/r.json"
+silent V-c05 "jq -c '.a; .b' /tmp/r.json"
+silent V-c06 "jq -c '{lane,round,verdict,open_bugs}' /tmp/r.json"
+silent V-c07 'jq -c '\''.findings[] | select(.severity == "block") | {file,line}'\'' /tmp/r.json'
+silent V-c08 'jq .verdict /tmp/r.json'
+silent V-c09 "grep -nE 'unlink|keep' src/x.sh"
+silent V-c10 'echo "a; b"'
+silent V-b01 $'python3 -c "\nimport json\nprint([(f.get(\'file\'),f.get(\'line\')) for f in d[\'findings\']])\n"'
+silent V-b02 $'python3 -c "\nimport json\nprint(d[\'reviewed_head\'][:8])\n"'
+silent V-b03 $'python3 -c "\nimport json\nprint(d[\'verdict\'],d[\'open_bugs\'],d[\'cells\'])\n"'
+silent V-b04 'tail -8 x.out | cut -c1-400; python3 -c "print(1)"'
+silent V-b05 'cd /tmp; tail -8 x.out | cut -c1-400'
+silent V-b06 'tail -8 x.out | cut -c1-400'
+silent V-b07 $'python3 -c "\nimport json\nprint((f.get(\'summary\') or f.get(\'description\') or \'\')[:150])\n"'
+silent V-b08 $'python3 -c "\nimport json\nd=json.load(open(\'review/receipts/pr-1652-sol-r2/review-run.json\'))\n"'
+silent V-b09 $'python3 -c "\nimport json\nd=json.load(open(\'r.json\'))\nprint(d[\'verdict\'])\n"'
+silent V-b10 $'cd /tmp; python3 -c "\nimport json\nprint(1)\n"'
+silent V-b11 $'tail -8 x.out | cut -c1-400; python3 -c "\nimport json\nprint(1)\n"'
+silent V-b12 $'tail -8 x.out; python3 -c "\nimport json\nprint(1)\n"'
+silent V-p04 'jq '\''.["summary"] | length'\'' r.json'
+silent V-p10 'python3 -c "import sys; print('\''summary: %s'\'' % sys.argv[1])" x'
+silent V-R01 "bash -c './go[ ]fast.sh'"
+silent V-R02 "bash -c 'rpm* -qa'"
+silent V-R03 "bash -c 'if [ -f form ]; then ls; fi'"
+silent V-R04 "bash -c '{a,b c}x'"
+silent V-R05 "git ls-files '*.py' | xargs grep -nE 'import[ ]+requests'"
+silent V-R06 "sed -i 's/[ ]*from/ from/' \$(git ls-files '*.py')"
+
 if [ -d "$WORKTREE/build" ] && [ -f "$WORKTREE/build/x" ]; then pass "fixtures remained present"; else fail "a fixture was executed"; fi
 
 if [ "$FAILURES" -eq 0 ]; then
