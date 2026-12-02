@@ -3,22 +3,6 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
-## Unreleased
-
-- Partial hardening of the destructive-command guard's pattern reading: a
-  second scan adds presumptions without removing the original scan's denials.
-  It covers a pattern group's end read at a quoted or escaped closer, a group
-  the lookahead missed, a command start glued inside a chunk, a here-string,
-  case arm, coproc, process substitution and bracket-initial word. The zsh
-  lookahead stays unchanged to preserve read-only filters and GraphQL queries.
-- The row stays open. Remaining shapes include command position inside shell
-  text after an assignment prefix, a redirection, a prefix command with a
-  value argument, xargs or a heredoc body; flag spelling; text that reaches a
-  shell without its command-string option; a bracket class holding a closing
-  bracket; a letter made by a range or wildcard beside a quoted group; a zsh
-  alternation with a quoted closer; and the zsh e-qualifier and
-  parameter-expansion shapes.
-
 ## v0.3.9
 
 One change to the recall package, plus one test file:
