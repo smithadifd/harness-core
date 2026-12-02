@@ -1,0 +1,54 @@
+# OMP guard copies
+
+`omp.json` declares two byte-exact OMP hook modules, their source commit in the
+private configuration repository and SHA-256 digests, and the colocated rails
+shell policies. Module and policy paths are relative to the installed rails
+root, not this folder.
+
+These are inert copies. Nothing loads them until a later, separately approved
+change switches a caller. `hooks/hooks.json` stays Claude-only: OMP loads hook
+modules through argv, not Claude's PreToolUse registration. Copying the git
+module does not enable it for callers that only load the destructive guard.
+
+The private configuration repository keeps its copies and delivery until
+their consumers retire.
+An intentional update changes both copies and both pins together; never edit
+a copied module alone. A partial update fails the drift check. The source
+revision and digests are pinned in `tests/test_omp_adapter.py` too. A concurrent
+update must recheck the final bytes; a stopped update reruns the same checks.
+No caller switch, remote write or branch deletion is part of this copy.
+
+From a clone of the private configuration repository, recompute the source
+pins with these exact commands:
+
+```sh
+git show dd21c8f51d5ff54d9658323ccceca5ecd1289a57:dot_claude/hooks/destructive-command-guard.omp-hook.mjs | shasum -a 256
+git show dd21c8f51d5ff54d9658323ccceca5ecd1289a57:dot_claude/hooks/git-guard.omp-hook.mjs | shasum -a 256
+```
+
+From harness-core, hash the copies:
+
+```sh
+shasum -a 256 plugins/rails/hooks/destructive-command-guard.omp-hook.mjs
+shasum -a 256 plugins/rails/hooks/git-guard.omp-hook.mjs
+python3 -I -m pytest -q -ra -rP -p no:cacheprovider plugins/rails/tests/test_omp_adapter.py
+```
+
+The pytest wrapper runs the Node callback and failure suites in fresh homes;
+Node must be available, and absence fails rather than omitting those checks.
+The shell policies are not presumed identical to those in the private
+configuration repository. The suites
+print `PARITY-GAP` records for verdicts and reason codes that differ from the
+source fixtures. The destructive suite also runs an executable scratch copy
+of the policy, so the installed file mode cannot hide a policy fault. Only
+the documented protocol and configuration incompatibilities stay informational;
+new mismatches in that copy and looser git verdicts fail. Recorded gaps block
+a later caller switch, not this inert copy. The command above shows successful
+suites' output too; review it before proposing any switch.
+
+The current pairs are not ready for a caller switch. The destructive module
+executes its policy directly, but rails ships the shell file non-executable;
+even an executable scratch copy uses a different acceptance protocol
+(`no_opinion/accepted`, not `allow/accepted`). The git module invokes the
+policy without the three option arguments rails requires. Neither issue is
+fixed by these copies. Do not enable them without a separate approved change.
