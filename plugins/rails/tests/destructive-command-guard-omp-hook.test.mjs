@@ -62,7 +62,9 @@ const production = callbackFor(path.join(hooks, "destructive-command-guard.sh"),
 const executablePolicy = path.join(root, "executable-policy.sh");
 fs.copyFileSync(path.join(hooks, "destructive-command-guard.sh"), executablePolicy);
 fs.chmodSync(executablePolicy, 0o700);
-const executableProduction = callbackFor(executablePolicy, adapter.ENGINE_TIMEOUT_MS);
+const executableOutput = path.join(root, "executable-policy.stdout");
+const executableEngine = engine("executable-engine.sh", `${JSON.stringify(executablePolicy)} "$@" >${JSON.stringify(executableOutput)}\nstatus=$?\n/bin/cat ${JSON.stringify(executableOutput)}\nexit "$status"`);
+const executableProduction = callbackFor(executableEngine, adapter.ENGINE_TIMEOUT_MS);
 const registrations = instantiate(adapter.default);
 same(registrations.map(({ name }) => name), ["tool_call"], "factory registers the captured callback");
 async function denied(callback, input, code, label, ctx = {}) {
@@ -73,6 +75,7 @@ async function denied(callback, input, code, label, ctx = {}) {
 async function parity(label, input, expected, expectedCode = expected === "allow" ? "accepted" : "", ctx = {}) {
   const source = { verdict: expected, reason: expectedCode };
   for (const [layout, callback] of [["colocated", production], ["executable copy", executableProduction]]) {
+    if (layout === "executable copy") fs.writeFileSync(executableOutput, "");
     const actual = await callback(input, ctx);
     const harness = { verdict: verdict(actual), reason: actual?.reason?.match(/\(reason=([a-z_]+)\): /)?.[1] ?? "" };
     if (harness.verdict === "allow") harness.reason = "accepted";
@@ -80,12 +83,14 @@ async function parity(label, input, expected, expectedCode = expected === "allow
     if (!matches) console.log(`PARITY-GAP ${JSON.stringify({ case: label, layout, input, context: ctx, source, harness, result: actual })}`);
     else check(true, `${label} (${layout}): source verdict and reason parity`);
     if (layout === "executable copy") {
-      // Known gap: the rails accepted/no_opinion protocol cannot yet express
-      // the source's explicit allow or its cwd downgrade, so the copy denies
-      // these cases. The copies stay inert until that contract is aligned.
+      // Known gap: only the rails no_opinion/accepted response cannot express
+      // the source's explicit allow or cwd downgrade. Other output must fail.
+      // issue: pending (hand-back); the copies stay inert.
+      const rawOutput = fs.readFileSync(executableOutput, "utf8");
       const documentedGap = (expected === "allow" || expectedCode === "cwd_mismatch")
-        && harness.verdict === "deny" && harness.reason === "engine_output_invalid";
-      check(matches || documentedGap, `${label}: executable policy preserves source verdict and reason`, `source=${JSON.stringify(source)} harness=${JSON.stringify(harness)}`);
+        && harness.verdict === "deny" && harness.reason === "engine_output_invalid"
+        && rawOutput === '{"decision":"no_opinion","reason":"accepted"}\n';
+      check(matches || documentedGap, `${label}: executable policy preserves source verdict and reason`, `source=${JSON.stringify(source)} harness=${JSON.stringify(harness)} raw=${JSON.stringify(rawOutput)}`);
     }
   }
 }
