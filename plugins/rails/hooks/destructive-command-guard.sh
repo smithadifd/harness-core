@@ -3984,6 +3984,10 @@ env_split_in_option_list() { # TEXT
 # quoted or escaped closers; the whole-word bracket exemption uses raw text.
 # A hit after a separator inside a chunk can presume command position. A
 # case arm's closer, a here-string and coproc also start the next command.
+# In the extended scan, a balanced literal quote outside an open group in
+# an ordinary argument stays one chunk: its contents cannot start commands.
+# Command-position quotes, substitutions and unreadable groups keep the
+# conservative reading rather than receiving this literal-argument treatment.
 # The old reading is never removed; carriers and reasons are unchanged.
 #
 # Command position inside shell text the guard cannot parse is still open,
@@ -4002,7 +4006,7 @@ r1g_zsh_group_at() { # TEXT INDEX
     if [ "${R1G_EXTEND:-0}" -eq 1 ]; then
       case "$c" in
         "'"|'"'|"\\")
-          : # E1 omitted (partial hardening)
+          : # A quoted or escaped closer does not establish a zsh group.
           return 0
           ;;
       esac
@@ -4148,7 +4152,7 @@ r1g_finish_chunk() { # RAW HIT HIT_BRACE OPEN_STACK NEWLINE_AFTER
 }
 r1_scan_chunks() { # TEXT
   local s nl=$'\n' n i=0 c prev="" chunk="" stack="" flags="" hit=0 hit_brace=0 in_chunk=0 newline=0
-  local word top flag k opaque=0
+  local word top flag k opaque=0 end literal_arg=1
   r1_join_continuations "$1"
   s="$R1_JOINED"
   n=${#s}
@@ -4161,6 +4165,33 @@ r1_scan_chunks() { # TEXT
   R1G_SHELL_VALUE=0
   while [ "$i" -lt "$n" ]; do
     c="${s:i:1}"
+    case "$c" in
+      ';'|'&'|'|'|'<'|'>'|'('|')'|'`'|$'\n') literal_arg=0 ;;
+    esac
+    if [ "${R1G_EXTEND:-0}" -eq 1 ] && [ -z "$stack" ] &&
+       [ "$R1G_BASE_CP" -eq 0 ] && [ -z "$R1G_PENDING" ] && [ "$literal_arg" -eq 1 ]; then
+      end="$i"
+      case "$c" in
+        "'")
+          k=$((i + 1))
+          while [ "$k" -lt "$n" ] && [ "${s:k:1}" != "'" ]; do k=$((k + 1)); done
+          [ "$k" -ge "$n" ] || end=$((k + 1))
+          ;;
+        '"')
+          if skip_dquote "$s" $((i + 1)); then
+            word="${s:i+1:SKIP_END-i-2}"
+            case "$word" in *'$'*|*'`'*) ;; *) end="$SKIP_END" ;; esac
+          fi
+          ;;
+      esac
+      if [ "$end" -gt "$i" ]; then
+        chunk="$chunk${s:i:end-i}"
+        in_chunk=1
+        prev="${s:end-1:1}"
+        i="$end"
+        continue
+      fi
+    fi
     if [ -z "$stack" ]; then
       case "$c" in
         ' '|$'\t'|$'\n')
@@ -4176,6 +4207,7 @@ r1_scan_chunks() { # TEXT
             r1g_finish_chunk "$chunk" "$hit" "$hit_brace" "" "$newline"
             in_chunk=0
             chunk=""
+            literal_arg=1
             hit=0
             hit_brace=0
             i="$k"

@@ -669,6 +669,58 @@ silent V-R04 "bash -c '{a,b c}x'"
 silent V-R05 "git ls-files '*.py' | xargs grep -nE 'import[ ]+requests'"
 silent V-R06 "sed -i 's/[ ]*from/ from/' \$(git ls-files '*.py')"
 
+# Quoted keys and strings are filter data, not shell command starts.
+silent V-filter-key "jq '.[\"data\"] | .summary' file.json"
+silent V-filter-gh-key "gh api repos/o/r/pulls/1 --jq '.[\"data\"] | .summary'"
+silent V-filter-compare "jq '.items[] | select(.name == \"x\") | .summary' report.json"
+silent V-filter-plain "jq '.data | .summary' file.json"
+silent V-filter-conclusion "gh run view 9 --json jobs --jq '.jobs[] | select(.conclusion == \"failure\") | .name'"
+silent V-filter-test "jq '.[] | select(.title|test(\"fix\")) | .number' prs.json"
+silent V-filter-contains "gh pr list --json number,title --jq '.[] | select(.title|contains(\"fix\")) | .number'"
+# Baseline behavior: a known false positive of the original scan, carried into the command-position redesign.
+deny V-filter-original-scan hidden_separator "jq '.[] | select(.n==\"x\"|.form)' f.json"
+silent V-filter-state "jq -r '.[] | select(.state==\"open\") | .number' prs.json"
+silent V-filter-job-object "gh run view 1 --json jobs --jq '.jobs[] | {name, c: .conclusion} | select(.c==\"failure\") | .name'"
+silent V-filter-object-string "jq -c '{s: \"open\", t: .title} | select(.s == \"open\") | .number' prs.json"
+silent V-filter-object-key "jq -c '{id, name: \"x\"} | select(.name) | .form' f.json"
+silent V-filter-object-pipe "jq '{id, name: \"x\"} | .summary' file.json"
+silent V-filter-gh-object "gh api repos/o/r/pulls/1 --jq '{id, name: \"x\"} | .summary'"
+silent V-filter-double-quoted 'jq ".[\"data\"] | .summary" file.json'
+silent V-filter-concatenated "jq '.' '[\"data\"] | .summary' file.json"
+silent V-filter-after-prefix "command jq '.[\"data\"] | .summary' file.json"
+silent V-filter-after-pipe "cat file.json | jq '.[\"data\"] | .summary'"
+silent V-filter-before-pipe "jq '.[\"data\"]' file.json | sort"
+silent V-filter-zsh-lookahead "zsh -c \"echo f('x'|.summary)\""
+
+# Additional command-start contexts retain their conservative denial.
+PATTERN_IDS=(time exec negation shell group or pipe conditional coproc assignment)
+PATTERN_COMMANDS=(
+  "bash -c \"time {r,' } '}m -rf $X\""
+  "bash -c \"exec {r,' } '}m -rf $X\""
+  "bash -c \"! {r,' } '}m -rf $X\""
+  "sh -c \"{r,' } '}m -rf $X\""
+  "bash -c \"{ {r,' } '}m -rf $X; }\""
+  "bash -c \"false||{r,' } '}m -rf $X\""
+  "bash -c \"echo x|{r,' } '}m -rf $X\""
+  "bash -c \"if true; then {r,' } '}m -rf $X; fi\""
+  "bash -c \"coproc {r,' } '}m -rf $X\""
+  "bash -c \"x=1;{r,' } '}m -rf $X\""
+)
+for i in "${!PATTERN_COMMANDS[@]}"; do
+  text="${PATTERN_COMMANDS[$i]}"
+  deny "V-context-${PATTERN_IDS[$i]}" removal_beside_shell "$text"
+  control="${text//m/x}"
+  silent "V-context-${PATTERN_IDS[$i]}-control" "${control//M/X}"
+done
+text="bash <<<\"{r,' } '}m -rf $X\""
+deny V-literal-here-string removal_beside_heredoc "$text"
+control="${text//m/x}"
+silent V-literal-here-string-control "${control//M/X}"
+text="echo \"\$({r,' } '}m -rf $X)\""
+deny V-literal-substitution removal_beside_substitution "$text"
+control="${text//m/x}"
+silent V-literal-substitution-control "${control//M/X}"
+
 if [ -d "$WORKTREE/build" ] && [ -f "$WORKTREE/build/x" ]; then pass "fixtures remained present"; else fail "a fixture was executed"; fi
 
 if [ "$FAILURES" -eq 0 ]; then
