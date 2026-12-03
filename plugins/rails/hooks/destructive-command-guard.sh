@@ -3977,6 +3977,22 @@ env_split_in_option_list() { # TEXT
 # (quotes removed, any case) has a [, extglob or zsh group holding a quote or
 # whitespace, a brace group holding a quote or whitespace, or an opener that
 # never closes.
+#
+# Partial hardening: OR the original scan with an extended scan. Once a quote
+# or backslash occurs inside an open group, the extended scan keeps its
+# envelope open through the end of the text. Brace lookahead also distrusts
+# quoted or escaped closers; the whole-word bracket exemption uses raw text.
+# A hit after a separator inside a chunk can presume command position. A
+# case arm's closer, a here-string and coproc also start the next command.
+# In the extended scan, a balanced literal quote outside an open group in
+# an ordinary argument stays one chunk: its contents cannot start commands.
+# Command-position quotes, substitutions and unreadable groups keep the
+# conservative reading rather than receiving this literal-argument treatment.
+# The old reading is never removed; carriers and reasons are unchanged.
+#
+# Command position inside shell text the guard cannot parse is still open,
+# and a zsh alternation with a quoted closer is still open. The zsh lookahead
+# stays unchanged so read-only filters and GraphQL queries keep their decisions.
 R1G_CHUNKS=()
 R1G_CP=()
 R1G_PRESUMED=0
@@ -3987,6 +4003,14 @@ r1g_zsh_group_at() { # TEXT INDEX
   R1G_LOOKAHEAD=0
   while [ "$i" -lt "$n" ]; do
     c="${s:i:1}"
+    if [ "${R1G_EXTEND:-0}" -eq 1 ]; then
+      case "$c" in
+        "'"|'"'|"\\")
+          : # A quoted or escaped closer does not establish a zsh group.
+          return 0
+          ;;
+      esac
+    fi
     case "$c" in
       '(') depth=$((depth + 1)) ;;
       ')') depth=$((depth - 1)); [ "$depth" -gt 0 ] || return 0 ;;
@@ -4003,6 +4027,16 @@ r1g_brace_group_at() { # TEXT INDEX
   R1G_LOOKAHEAD=2
   while [ "$i" -lt "$n" ]; do
     c="${s:i:1}"
+    if [ "${R1G_EXTEND:-0}" -eq 1 ]; then
+      case "$c" in
+        "'"|'"'|"\\")
+          R1G_LOOKAHEAD=0
+          [ "$hit" -eq 0 ] || R1G_LOOKAHEAD=2
+          case "${s:i}" in *,*|*..*) R1G_LOOKAHEAD=2 ;; esac
+          return 0
+          ;;
+      esac
+    fi
     case "$c" in
       '{') depth=$((depth + 1)) ;;
       '}')
@@ -4012,6 +4046,30 @@ r1g_brace_group_at() { # TEXT INDEX
       ',') [ "$depth" -ne 1 ] || hit=1 ;;
       '.') [ "$depth" -ne 1 ] || [ "${s:i+1:1}" != '.' ] || hit=1 ;;
     esac
+    i=$((i + 1))
+  done
+  return 0
+}
+
+# Extended scan only: R1G_AFTER is the text after the first separator of RAW
+# (; & | ) < > a backtick, a newline, or a ( not glued to a word or extglob
+# character), empty when RAW has none.
+R1G_AFTER=""
+r1g_after_separator() { # RAW
+  local s="$1" n=${#1} i=0 c p=""
+  R1G_AFTER=""
+  while [ "$i" -lt "$n" ]; do
+    c="${s:i:1}"
+    case "$c" in
+      ';'|'&'|'|'|')'|'<'|'>'|'`'|$'\n') R1G_AFTER="${s:i+1}"; return 0 ;;
+      '(')
+        case "$p" in
+          [A-Za-z0-9_@!+*?]) ;;
+          *) R1G_AFTER="${s:i+1}"; return 0 ;;
+        esac
+        ;;
+    esac
+    p="$c"
     i=$((i + 1))
   done
   return 0
@@ -4027,7 +4085,7 @@ R1G_SHELL_VALUE=0
 # whitespace; HIT_BRACE when a brace group did; OPEN_STACK holds the groups
 # that never closed (b for [, p for extglob or zsh, c for brace).
 r1g_finish_chunk() { # RAW HIT HIT_BRACE OPEN_STACK NEWLINE_AFTER
-  local raw="$1" hit="$2" hit_brace="$3" open="$4" bare cp=0 next_cp=0 last name option=0 r_and_m=0
+  local raw="$1" hit="$2" hit_brace="$3" open="$4" bare cp=0 next_cp=0 last name option=0 r_and_m=0 after
   bare="${raw//\'/}"
   bare="${bare//\"/}"
   case "$bare" in -*) option=1 ;; esac
@@ -4039,6 +4097,11 @@ r1g_finish_chunk() { # RAW HIT HIT_BRACE OPEN_STACK NEWLINE_AFTER
   if [ "$cp" -eq 1 ]; then
     [ "$hit" -eq 0 ] || [ "$r_and_m" -eq 0 ] || R1G_PRESUMED=1
     [ "$hit_brace" -eq 0 ] || [ "$r_and_m" -eq 0 ] || R1G_PRESUMED=1
+  elif [ "${R1G_EXTEND:-0}" -eq 1 ] && { [ "$hit" -eq 1 ] || [ "$hit_brace" -eq 1 ]; }; then
+    r1g_after_separator "$raw"
+    after="${R1G_AFTER//\'/}"
+    after="${after//\"/}"
+    case "$after" in *[rR]*) case "$after" in *[mM]*) R1G_PRESUMED=1 ;; esac ;; esac
   fi
   R1G_CHUNKS+=("$raw")
   R1G_CP+=("$cp")
@@ -4046,6 +4109,11 @@ r1g_finish_chunk() { # RAW HIT HIT_BRACE OPEN_STACK NEWLINE_AFTER
   last="${raw:${#raw}-1:1}"
   case "$last" in ';'|'&'|'|'|'('|'{'|'`') next_cp=1 ;; esac
   [ "$5" -eq 0 ] || next_cp=1
+  if [ "${R1G_EXTEND:-0}" -eq 1 ]; then
+    case "$last" in ')') next_cp=1 ;; esac
+    case "$bare" in *'<<<'*) next_cp=1 ;; esac
+    nocase_equals "$bare" coproc && next_cp=1
+  fi
   case "$bare" in if|then|do|else|elif|while|until|'!'|-exec|-execdir|-ok|-okdir) next_cp=1 ;; esac
   nocase_equals "$bare" eval && next_cp=1
   name="${bare##*/}"
@@ -4084,7 +4152,7 @@ r1g_finish_chunk() { # RAW HIT HIT_BRACE OPEN_STACK NEWLINE_AFTER
 }
 r1_scan_chunks() { # TEXT
   local s nl=$'\n' n i=0 c prev="" chunk="" stack="" flags="" hit=0 hit_brace=0 in_chunk=0 newline=0
-  local word top flag k
+  local word top flag k opaque=0 end literal_arg=1
   r1_join_continuations "$1"
   s="$R1_JOINED"
   n=${#s}
@@ -4097,6 +4165,33 @@ r1_scan_chunks() { # TEXT
   R1G_SHELL_VALUE=0
   while [ "$i" -lt "$n" ]; do
     c="${s:i:1}"
+    case "$c" in
+      ';'|'&'|'|'|'<'|'>'|'('|')'|'`'|$'\n') literal_arg=0 ;;
+    esac
+    if [ "${R1G_EXTEND:-0}" -eq 1 ] && [ -z "$stack" ] &&
+       [ "$R1G_BASE_CP" -eq 0 ] && [ -z "$R1G_PENDING" ] && [ "$literal_arg" -eq 1 ]; then
+      end="$i"
+      case "$c" in
+        "'")
+          k=$((i + 1))
+          while [ "$k" -lt "$n" ] && [ "${s:k:1}" != "'" ]; do k=$((k + 1)); done
+          [ "$k" -ge "$n" ] || end=$((k + 1))
+          ;;
+        '"')
+          if skip_dquote "$s" $((i + 1)); then
+            word="${s:i+1:SKIP_END-i-2}"
+            case "$word" in *'$'*|*'`'*) ;; *) end="$SKIP_END" ;; esac
+          fi
+          ;;
+      esac
+      if [ "$end" -gt "$i" ]; then
+        chunk="$chunk${s:i:end-i}"
+        in_chunk=1
+        prev="${s:end-1:1}"
+        i="$end"
+        continue
+      fi
+    fi
     if [ -z "$stack" ]; then
       case "$c" in
         ' '|$'\t'|$'\n')
@@ -4112,6 +4207,7 @@ r1_scan_chunks() { # TEXT
             r1g_finish_chunk "$chunk" "$hit" "$hit_brace" "" "$newline"
             in_chunk=0
             chunk=""
+            literal_arg=1
             hit=0
             hit_brace=0
             i="$k"
@@ -4135,6 +4231,9 @@ r1_scan_chunks() { # TEXT
       case "$c" in
         ' '|$'\t'|$'\n'|"'"|'"') flags="${flags//0/1}" ;;
       esac
+      if [ "${R1G_EXTEND:-0}" -eq 1 ]; then
+        case "$c" in "'"|'"'|"\\") opaque=1 ;; esac
+      fi
     fi
     case "$c" in
       '[')
@@ -4148,8 +4247,10 @@ r1_scan_chunks() { # TEXT
             k=$((k + 1))
           done
           word="${s:i:k-i}"
-          word="${word//\'/}"
-          word="${word//\"/}"
+          if [ "${R1G_EXTEND:-0}" -eq 0 ]; then
+            word="${word//\'/}"
+            word="${word//\"/}"
+          fi
           if [ "$word" = '[' ] || [ "$word" = '[[' ]; then
             chunk="$chunk${s:i:k-i}"
             prev="${s:k-1:1}"
@@ -4161,6 +4262,7 @@ r1_scan_chunks() { # TEXT
         flags="${flags}0"
         ;;
       ']')
+        [ "$opaque" -eq 0 ] || { chunk="$chunk$c"; prev="$c"; i=$((i + 1)); continue; }
         if [ -n "$stack" ] && [ "${stack:${#stack}-1:1}" = b ]; then
           flag="${flags:${#flags}-1:1}"
           stack="${stack%?}"
@@ -4187,6 +4289,7 @@ r1_scan_chunks() { # TEXT
         esac
         ;;
       ')')
+        [ "$opaque" -eq 0 ] || { chunk="$chunk$c"; prev="$c"; i=$((i + 1)); continue; }
         top=""
         [ -z "$stack" ] || top="${stack:${#stack}-1:1}"
         if [ "$top" = p ] || [ "$top" = q ]; then
@@ -4217,6 +4320,7 @@ r1_scan_chunks() { # TEXT
         fi
         ;;
       '}')
+        [ "$opaque" -eq 0 ] || { chunk="$chunk$c"; prev="$c"; i=$((i + 1)); continue; }
         top=""
         [ -z "$stack" ] || top="${stack:${#stack}-1:1}"
         if [ "$top" = c ] || [ "$top" = x ]; then
@@ -4237,8 +4341,15 @@ r1_scan_chunks() { # TEXT
 # R1 (g): true when a chunk in command position holds r and m and a pattern
 # group the guard cannot read. Runs only when the text holds an opener.
 r1_unreadable_pattern_group() { # TEXT
+  local old
   case "$1" in *'['*|*'('*|*'{'*) ;; *) return 1 ;; esac
+  R1G_EXTEND=0
   r1_scan_chunks "$1"
+  old="$R1G_PRESUMED"
+  [ "$old" -eq 0 ] || return 0
+  R1G_EXTEND=1
+  r1_scan_chunks "$1"
+  R1G_EXTEND=0
   [ "$R1G_PRESUMED" -eq 1 ]
 }
 
