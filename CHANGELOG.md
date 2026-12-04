@@ -3,6 +3,47 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.10
+
+Four changes since v0.3.9:
+
+- The docstring in `skills/_lib/harness_root.py` uses neutral delivery and
+  second-harness export wording (#61). No runtime behavior changes.
+- Recall counts retained files from retired sources as unchanged, without
+  reading or reindexing them (#62). The text summary reports their count once
+  as `unknown source=N`; JSON keeps `unknown_sources`.
+- Rails gains pinned, byte-exact copies of the destructive-command and git OMP
+  guard adapters, their declaration in `plugins/rails/adapters/omp.json`,
+  documentation and callback tests (#66). These copies are inert: nothing
+  loads them until a later, separately approved caller switch, and
+  `hooks/hooks.json` stays Claude-only. The pairs are not ready for that
+  switch: the destructive adapter expects an executable policy and a different
+  acceptance protocol, and the git adapter omits the three option arguments
+  the rails policy requires. The documented parity gaps block a caller switch,
+  not this inert copy.
+- Shared override selection now checks entry presence, including a dangling
+  final symlink (#67). An entry in the current `harness-core` config folder
+  wins over one in the previous folder even when its target is missing; a
+  dangling entry in the previous folder also remains selected when there is
+  no current entry. Reading a dangling entry raises `OverrideError` naming
+  that path even with `missing_ok=True`, instead of treating it as an absent
+  optional file and returning defaults. A genuinely absent optional file
+  still returns `None`.
+- `.core-manifest` is unchanged from v0.3.9. A consumer that vendors the shared
+  library re-copies `skills/_lib/harness_root.py`, `skills/_lib/overrides.py`,
+  `skills/_lib/tests/test_overrides.py` and the `skills/_lib/recall/` folder
+  at this tag. Other manifest-listed files, including the vendored ledger,
+  need no re-copy. The new OMP adapter files are repository-only, outside the
+  manifest: a consumer copying those takes `plugins/rails/adapters/`, the two
+  `plugins/rails/hooks/*.omp-hook.mjs` modules and the three new adapter test
+  files under `plugins/rails/tests/`, without enabling them. Existing rails
+  shell policies and Claude hook registration are unchanged and need no
+  re-copy.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
+The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
+named current tag moves to `v0.3.10`.
+
 ## v0.3.9
 
 One change to the recall package, plus one test file:
