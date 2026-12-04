@@ -76,6 +76,13 @@ the text itself.
 | `plugins/harness/setup.py` | plan, apply, remove, update, doctor and ledger-init for the default-tier files and settings proposals, and instance-plan and instance-create for the optional instance folder |
 | `plugins/harness/skills/setup/SKILL.md` | the setup skill: sets up, checks, updates the rules default and uninstalls by driving the script |
 | `plugins/rails/.claude-plugin/plugin.json` | the rails plugin's manifest: name, version, description, license and the git guard's three options |
+| `plugins/rails/adapters/README.md` | the inert OMP copies, their source pins, update rule and parity boundary |
+| `plugins/rails/adapters/omp.json` | declares the pinned OMP modules, their digests and colocated policies |
+| `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | an inert byte-exact copy of the pinned destructive-command OMP adapter |
+| `plugins/rails/hooks/git-guard.omp-hook.mjs` | an inert byte-exact copy of the pinned git OMP adapter |
+| `plugins/rails/tests/test_omp_adapter.py` | rejects declaration drift and OMP registration in Claude hooks, and runs the Node callback suites under pytest |
+| `plugins/rails/tests/destructive-command-guard-omp-hook.test.mjs` | the copied destructive adapter's callback and failure fixtures against colocated policies, with source verdict parity reporting |
+| `plugins/rails/tests/git-guard-omp-hook.test.mjs` | the copied git adapter's callback and failure fixtures against colocated policies, with source verdict parity reporting |
 | `plugins/rails/hooks/hooks.json` | the rails plugin's hook registration: the destructive-command guard and the git guard on every Bash call, exec form, onFailure block |
 | `plugins/rails/hooks/destructive-command-guard.sh` | the destructive-command guard: denies an unsafe rm, git worktree remove or symlinked redirect, or stays silent; never allows |
 | `plugins/rails/hooks/git-guard.sh` | the git guard: asks before a push to main or a force-push, checks commit style when that option is on, denies by name when it cannot judge, or stays silent; never allows |
