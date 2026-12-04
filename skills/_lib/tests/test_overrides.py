@@ -233,6 +233,60 @@ def test_new_folder_wins_when_both_hold_the_file(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("directory", [NEW_DIR, PREVIOUS_DIR], ids=["current", "previous"])
+def test_dangling_override_entry_remains_selected(tmp_path, monkeypatch, directory):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    entry = home / ".config" / directory / "pool-config.json"
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(tmp_path / "missing.json")
+    if directory == NEW_DIR:
+        _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {"previous": True})
+
+    assert overrides.toolkit_override_path("pool-config") == entry, (
+        "a dangling override entry was treated as absent"
+    )
+    with pytest.raises(overrides.OverrideError) as raised:
+        overrides.read_json_object(entry, missing_ok=True)
+    assert str(entry) in str(raised.value)
+
+
+def test_absent_optional_override_returns_none(tmp_path, monkeypatch):
+    _point(monkeypatch, tmp_path / "home")
+    selected = overrides.toolkit_override_path("pool-config")
+
+    assert overrides.read_json_object(selected, missing_ok=True) is None
+
+
+def test_dangling_current_trackers_override_refuses_writeback_defaults(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    current = home / ".config" / NEW_DIR / "trackers.json"
+    current.parent.mkdir(parents=True)
+    current.symlink_to(tmp_path / "missing-trackers.json")
+    _put(
+        home / ".config" / PREVIOUS_DIR / "trackers.json",
+        {"github": {"writeback": "auto"}},
+    )
+    spec = importlib.util.spec_from_file_location(
+        "ticket_source_dangling_test", LIB_DIR / "ticket_source.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+
+    with pytest.raises(module.WritebackPolicyError) as raised:
+        module.writeback_policy("github")
+    assert str(current) in str(raised.value)
+    assert type(raised.value.__cause__).__name__ == "OverrideError"
+
+    with pytest.raises(overrides.OverrideError) as raised:
+        overrides.load_toolkit_overrides("trackers", {"default": 1})
+    assert str(current) in str(raised.value)
+
+
 def test_new_folder_wins_end_to_end_when_both_hold_the_file(tmp_path):
     home = tmp_path / "home"
     _put(
