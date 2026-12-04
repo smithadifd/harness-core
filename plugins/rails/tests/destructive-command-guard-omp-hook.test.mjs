@@ -90,7 +90,7 @@ async function parity(label, input, expected, expectedCode = expected === "allow
       // Known gap: only the rails no_opinion/accepted response, which cannot
       // express the source's explicit allow or cwd downgrade, is excused here.
       // Only exact stdout with empty raw stderr qualifies; capture errors throw.
-      // https://github.com/smithadifd/harness-core/issues/65 — the protocol gap still blocks activation.
+      // harness-core #65 — the protocol gap still blocks activation.
       const rawOutput = fs.readFileSync(executableOutput, "utf8");
       const rawError = fs.readFileSync(executableError, "utf8");
       const documentedGap = (expected === "allow" || expectedCode === "cwd_mismatch")
