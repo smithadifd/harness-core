@@ -233,6 +233,21 @@ def test_new_folder_wins_when_both_hold_the_file(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("directory", [NEW_DIR, PREVIOUS_DIR], ids=["current", "previous"])
+def test_dangling_override_entry_remains_selected(tmp_path, monkeypatch, directory):
+    home = tmp_path / "home"
+    _point(monkeypatch, home)
+    entry = home / ".config" / directory / "pool-config.json"
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(tmp_path / "missing.json")
+    if directory == NEW_DIR:
+        _put(home / ".config" / PREVIOUS_DIR / "pool-config.json", {"previous": True})
+
+    assert overrides.toolkit_override_path("pool-config") == entry, (
+        "a dangling override entry was treated as absent"
+    )
+
+
 def test_new_folder_wins_end_to_end_when_both_hold_the_file(tmp_path):
     home = tmp_path / "home"
     _put(

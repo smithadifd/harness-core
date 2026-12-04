@@ -71,13 +71,13 @@ def previous_toolkit_config_dir() -> Path:
 
 
 def _exists(path: Path) -> bool:
-    """Report whether a path exists; an unanswerable stat counts as existing.
+    """Report entry presence, including a dangling final symlink.
 
-    Counting it as existing makes the later read raise :class:`OverrideError`
-    naming this path, rather than falling through to the other folder.
+    An unanswerable lstat also counts as present so the later reader can
+    diagnose this path rather than falling through to the other folder.
     """
     try:
-        path.stat()
+        path.lstat()
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError:
