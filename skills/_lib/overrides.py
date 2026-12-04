@@ -6,10 +6,11 @@ the reference consumer: ``pool_config.py`` reads ``pool-config.json`` there at
 run time, then applies its existing entry-by-id merge rules.
 
 Migration: move your files from the previous folder name to ``harness-core``
-under the same config base; the previous folder is read, file by file, for this
-release only (a file in ``harness-core`` always wins, and a name found in
-neither folder resolves to ``harness-core``).  The fallback is removed in the
-release after, and nothing here ever moves, copies or deletes a user file.
+under the same config base; the previous folder is read, entry by entry, for this
+release only (an entry in ``harness-core`` always wins, including a dangling
+final symlink, and a name with no entry in either folder resolves to
+``harness-core``).  The fallback is removed in the release after, and nothing
+here ever moves, copies or deletes a user file.
 
 Per-skill overrides retain their established location under
 ``$HOME/.claude/skill-config/<name>.json``.  Skills should call
@@ -88,9 +89,9 @@ def _exists(path: Path) -> bool:
 def toolkit_override_path(name: str) -> Path:
     """Return one shared JSON override path.
 
-    The choice is made per file: the new folder wins when the file exists
-    there, the previous folder is used when only it holds the file, and a file
-    found in neither resolves to the new folder.
+    The choice is made per entry: the new folder wins when an entry is present
+    there, including a dangling final symlink; the previous folder is used
+    when only it holds the entry.  No entry in either resolves to the new folder.
     """
     filename = _json_filename(name)
     current = toolkit_config_dir() / filename
@@ -130,7 +131,7 @@ def read_json_object(path: str | Path, *, missing_ok: bool = False) -> dict[str,
     try:
         text = resolved.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        if missing_ok:
+        if missing_ok and not resolved.is_symlink():
             return None
         raise OverrideError(
             f"could not read the configuration file {resolved} ({exc})"
