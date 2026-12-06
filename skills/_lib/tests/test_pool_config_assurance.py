@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 import json
+import os
 import shlex
 import shutil
 import sys
@@ -235,6 +236,69 @@ def test_source_failure_stops_defined_operation(tmp_path):
     script.write_text("model_identity_family() { echo forge; }\nreturn 9\n", encoding="utf-8")
     with pytest.raises(pool_config.PoolConfigError, match="guard model_identity_family"):
         pool_config.model_family(BUILDER, model_selection_guard=script)
+
+
+@pytest.mark.parametrize("cwd_decoy", [False, True], ids=["path-decoy", "cwd-decoy"])
+def test_relative_guard_cannot_be_replaced_by_decoys(tmp_path, monkeypatch, capsys, cwd_decoy):
+    named_marker = tmp_path / "named-ran"
+    decoy_marker = tmp_path / "decoy-ran"
+    script = guard(tmp_path)
+    if cwd_decoy:
+        script = script.rename(tmp_path / "named-guard.sh")
+    script.write_text(
+        "printf 'named\\n' >> " + shlex.quote(str(named_marker)) + "\n"
+        + script.read_text(encoding="utf-8"), encoding="utf-8",
+    )
+    binary_dir = tmp_path / "bin"
+    binary_dir.mkdir()
+    decoy = guard(
+        binary_dir, model_identity_family="echo glass",
+        model_retired_pool_policy="printf '%s\\n' " + shlex.quote(json.dumps({
+            "version": 1, "rules": [{
+                "kind": "retired", "patterns": ["unrelated-retired"],
+                "refusal": "pool_config_retired_pool",
+            }],
+        })),
+    )
+    decoy.write_text(
+        "printf 'decoy\\n' >> " + shlex.quote(str(decoy_marker)) + "\n"
+        + decoy.read_text(encoding="utf-8"), encoding="utf-8",
+    )
+    if cwd_decoy:
+        shutil.copy(decoy, tmp_path / "guard.sh")
+        decoy.rename(binary_dir / script.name)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(binary_dir) + os.pathsep + os.environ["PATH"])
+    relative_guard = "./" + script.name
+    assert pool_config.model_family(BUILDER, model_selection_guard=relative_guard) == "forge"
+    retired = document()
+    retired["disabled_pools"] = ["old-forge"]
+    inventory = tmp_path / "inventory.json"
+    inventory.write_text(json.dumps(retired), encoding="utf-8")
+    assert pool_config.main([
+        "--config", str(inventory), "--work-kind", "docs",
+        "--model-selection-guard", relative_guard,
+    ]) == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "pool_config_retired_pool" in output.err
+    assert named_marker.read_text(encoding="utf-8") == "named\nnamed\n"
+    assert not decoy_marker.exists()
+
+
+@pytest.mark.parametrize("initialization", ["false", "source ./missing-dependency.sh"],
+                         ids=["failed-command", "missing-dependency"])
+def test_guard_errexit_initialization_refuses_review(tmp_path, monkeypatch, initialization):
+    script = guard(tmp_path)
+    script.write_text(
+        "set -e\n" + initialization + "\n" + script.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(pool_config.PoolConfigError, match="guard model_selector_drivable: exit 125:"):
+        pool_config._review_model_can_run(OUTSIDE, script)
+    with pytest.raises(pool_config.PoolConfigError, match="guard model_identity_family: exit 125:"):
+        assurance(document(), script)
 
 
 @pytest.mark.parametrize("ambient", ["BASH_ENV", "exported"])

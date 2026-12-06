@@ -1064,13 +1064,17 @@ def _safe_line(text: str) -> str:
 
 
 def _run_guard(guard, operation: str, *args: str, statuses=(0,)):
-    path = _guard_path(guard)
+    path = _guard_path(guard).absolute()
     prefix = f"{_PREFIX}guard {operation}: "
     env = {key: os.environ[key] for key in (
         "PATH", "HOME", "XDG_CONFIG_HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"
     ) if key in os.environ}
+    # Initialization exit 1 is an error, not an operation's clean rejection.
     program = (
-        'source "$1" || exit 125\n'
+        'trap \'if [ "$?" -eq 1 ]; then exit 125; fi\' EXIT\n'
+        'source "$1"\n'
+        'test "$?" -eq 0 || exit 125\n'
+        'trap - EXIT\n'
         'declare -F "$2" >/dev/null || exit 126\n'
         'operation=$2\nshift 2\n"$operation" "$@"'
     )
