@@ -3,25 +3,6 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
-## Unreleased
-
-- Breaking: pool inventory is explicit instance data. The packaged version-one
-  seed contains only empty work-kind names; clean installs refuse unconfigured.
-  The loader supports a discovered instance baseline and sparse overlay, with
-  explicit seed/overlay path selection and exact-byte read provenance.
-- Configured loads require a supplied guard exporting retired-only policy;
-  direct validation requires explicit trusted retired patterns. Family identity
-  and non-Claude selector syntax come from the supplied guard, not model-name
-  tables. Unknown family never proves review independence. Guard failures are
-  bounded, operation-prefixed errors; inherited shell startup state is excluded.
-- Existing enabled-primary, single-secondary, billing, price and dated-policy
-  rules remain enforced. Whole-entry replacement inherits only pool billing.
-  No installer writes inventory and no live guard or hook is activated.
-- Assign the release version at landing; hold the switching tag until consumer
-  callers and the real guard producer are ready for the breaking cutover.
-  Consumer vendoring takes exact tagged bytes. The existing config-folder
-  transition is not extended.
-
 ## v0.3.10
 
 Four changes since v0.3.9:

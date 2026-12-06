@@ -205,7 +205,8 @@ seed; `defaults_path=None` is invalid. A present broken file never falls back.
 Entries replace whole by id in stable order; new ids append. Only omitted pool
 billing inherits from the preceding effective layer. Disabled-pool and policy
 override lists replace outright, including empty lists. Every enabled work kind
-retains a primary model and at most one secondary pool.
+retains a primary model and at most one secondary pool. Billing, price and
+dated-policy rules remain enforced.
 
 Configured inventory requires an explicit trusted guard path. Its shell
 `model_retired_pool_policy` function returns one version-one JSON object plus
@@ -223,8 +224,9 @@ establishes training-family independence; `unknown` cannot prove it. Non-Claude
 reviewers use `model_selector_drivable`, then `model_selection_check`: empty
 stdout, status 0 accepts, clean 1 rejects, every other status is an error.
 Transitive sourcing is supported; source failures and inherited functions
-cannot satisfy the contract. All operations have a ten-second deadline and
-receive only present PATH, HOME, XDG_CONFIG_HOME, TMPDIR and locale variables.
+cannot satisfy the contract. Guard errors are operation-prefixed. All operations
+have a ten-second deadline and receive only present PATH, HOME, XDG_CONFIG_HOME,
+TMPDIR and locale variables.
 These are caller-trusted scripts, not a script sandbox.
 
 The CLI takes `--config` and `--model-selection-guard`. Loaded configurations
@@ -233,11 +235,12 @@ selected path and SHA-256 of the exact bytes parsed. Missing optional files
 retain their candidate path with no digest; unselected layers have neither.
 Direct validation has no file provenance.
 
-This is a breaking consumer API and inventory change. Release version assignment
-belongs to the release owner. Hold the switching tag until consumer callers and
-the real policy/identity/selector producer are ready together, including proof
-under the reduced environment. Vendor exact tagged bytes, never hand-edit a
-mirror. This source change does not install or activate a guard or live hook.
+This is a breaking consumer API and inventory change. At landing, the release
+owner assigns the version and writes its versioned CHANGELOG entry. Hold the
+switching tag until consumer callers and the real policy/identity/selector
+producer are ready together, including proof under the reduced environment.
+Vendor exact tagged bytes, never hand-edit a mirror. This source change does
+not install or activate a guard or live hook.
 
 ## Who it is for
 
