@@ -1,4 +1,6 @@
-# OMP guard copies
+# OMP adapter index
+
+## Inert source copies
 
 `omp.json` declares two byte-exact OMP hook modules, their source commit in the
 private configuration repository and SHA-256 digests, and the colocated rails
@@ -63,3 +65,12 @@ even an executable scratch copy uses a different acceptance protocol
 (`no_opinion/accepted`, not `allow/accepted`). The git module invokes the
 policy without the three option arguments rails requires. Neither issue is
 fixed by these copies. Do not enable them without a separate approved change.
+
+## Optional deny-only destructive-command adapter
+
+The separate [deny-only adapter](omp/README.md) invokes the existing public
+rails policy and never returns explicit permission. Its
+[provenance](omp/PROVENANCE.md) binds the public source identities, adaptation
+and digests. It is available, not activated or declared by `omp.json`.
+The Claude plugin does not install it. These artifacts do not authorize a
+caller switch or establish installed OMP protection.

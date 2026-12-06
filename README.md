@@ -171,8 +171,10 @@ copy a version from this page, because a version written here would age.
 | [workspace](https://github.com/smithadifd/workspace) | Default | Python 3.11 or newer and PyYAML | `pipx install git+https://github.com/smithadifd/workspace`. Its README line names no tag, which is a gap in that README: this line follows the default branch | [Install](https://github.com/smithadifd/workspace#install) |
 | [mods](https://github.com/smithadifd/mods) | Default | The `ledger` command, 0.1.5 or newer | `claude plugin marketplace add https://github.com/smithadifd/mods.git#ledger--vX.Y.Z`, then `claude plugin install ledger@mods`. Its tags are per mod, and this one is the ledger mod's | [Install](https://github.com/smithadifd/mods#install) |
 
-Lanes, loop, seats, adapters and jobs are not public parts yet and have no
-install line.
+Lanes, loop, seats and jobs are not public parts yet and have no install line.
+Optional [OMP adapter artifacts](plugins/rails/adapters/README.md) are public,
+but the Claude plugin does not install them; no activation instructions are
+provided here.
 
 ## Who it is for
 
