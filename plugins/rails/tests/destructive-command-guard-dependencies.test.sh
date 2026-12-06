@@ -4,6 +4,8 @@
 # option or file for its trusted roots or its tier lists):
 #   D1   each required program of each tier, missing, denies with its own code;
 #        a worktree-tier program is needed only by a worktree removal (B2).
+#        Missing stat is isolated from the account's rm-roots file as well as
+#        registry variables: either layer can require stat independently.
 #   P    a bin folder at the front of PATH holding jq, wc, tr, git and grep
 #        that each write a marker: none of them ever runs (all five resolve
 #        only from the trusted roots). J1 and the planted ./jq row start the
@@ -195,11 +197,23 @@ for entry in system_git:/usr/bin/git perl:/usr/bin/perl find:/usr/bin/find readl
 done
 
 printf '%s\n' '== D1 armed tier (a registry variable is set) =='
-replace_copy "$T/copies/no-stat.sh" 'STAT_CANDIDATES=(/usr/bin/stat /bin/stat)' "STAT_CANDIDATES=($MISSING/stat)"
+# Isolate both missing-stat rows from the running account's rm-roots file;
+# HOME alone does not move the home folder the guard reads.
+NOFILE_HOME="$T/nofile-home"
+mkdir -p "$NOFILE_HOME"
+awk -v home="$NOFILE_HOME" '
+  /^rm_roots_account_home\(\) \{$/ { print; printf "  printf %c%%s%c %c%s%c\n", 39, 39, 39, home, 39; on = 1; done++; next }
+  on && /^}$/ { on = 0; print; next }
+  on { next }
+  { print }
+  END { if (done != 1) exit 1 }
+' "$GUARD" >"$T/copies/nofile-home.sh" || { fail "fixture: no rm_roots_account_home function to rewrite"; exit 1; }
+if cmp -s "$GUARD" "$T/copies/nofile-home.sh"; then fail "fixture: account home copy is unchanged"; exit 1; fi
+replace_copy "$T/copies/no-stat.sh" 'STAT_CANDIDATES=(/usr/bin/stat /bin/stat)' "STAT_CANDIDATES=($MISSING/stat)" "$T/copies/nofile-home.sh"
 hook "$T/copies/no-stat.sh" "$WT" "$WT" 'rm -rf build' "$ARMED"
 expect_hook "D1 armed stat" dependency_missing_stat
 hook "$T/copies/no-stat.sh" "$WT" "$WT" 'rm -rf build'
-expect_hook "D1 armed stat: unarmed, no stat is needed" silent
+expect_hook "D1 armed stat: registries unarmed and no account rm-roots file, no stat is needed" silent
 roots_copy "$T/copies/no-grep.sh" "$(root_dir no-grep jq wc tr git)"
 hook "$T/copies/no-grep.sh" "$WT" "$WT" 'rm -rf build' "$ARMED"
 expect_hook "D1 armed grep" dependency_missing_grep
