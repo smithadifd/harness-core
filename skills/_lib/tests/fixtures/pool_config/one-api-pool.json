@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "A user with one metered API account and no subscription: work-api is the only enabled pool. It needs the registry overlay beside it (one-api-pool-overlay.json), because the shipped records say quota and the pick refuses a record whose billing contradicts its pool.",
+  "note": "Complete standalone API inventory; the adjacent registry overlay declares the same two models with API billing.",
   "pools": [
     {
       "id": "work-api",
@@ -11,7 +11,7 @@
   ],
   "models": [
     {
-      "id": "claude-opus-5-5",
+      "id": "forge::anvil.8",
       "pool": "work-api",
       "price": {
         "usd_per_mtok": 15,
@@ -19,7 +19,7 @@
       }
     },
     {
-      "id": "claude-sonnet-5-5",
+      "id": "forge::anvil.9",
       "pool": "work-api",
       "price": {
         "usd_per_mtok": 6,
@@ -31,59 +31,53 @@
     {
       "id": "orchestration",
       "models": [
-        "claude-opus-5-5",
-        "claude-sonnet-5-5"
+        "forge::anvil.8",
+        "forge::anvil.9"
       ]
     },
     {
       "id": "hard_build",
       "models": [
-        "claude-opus-5-5",
-        "claude-sonnet-5-5"
+        "forge::anvil.8",
+        "forge::anvil.9"
       ]
     },
     {
       "id": "mechanical_build",
       "models": [
-        "claude-sonnet-5-5"
+        "forge::anvil.9"
       ]
     },
     {
       "id": "docs",
       "models": [
-        "claude-sonnet-5-5"
+        "forge::anvil.9"
       ]
     },
     {
       "id": "review",
       "models": [
-        "claude-sonnet-5-5"
+        "forge::anvil.9"
       ]
     },
     {
       "id": "second_review",
       "models": [
-        "claude-sonnet-5-5"
+        "forge::anvil.9"
       ]
     },
     {
       "id": "lint",
       "models": [
-        "claude-sonnet-5-5"
+        "forge::anvil.9"
       ]
     },
     {
       "id": "research",
       "models": [
-        "claude-sonnet-5-5"
+        "forge::anvil.9"
       ]
     }
   ],
-  "disabled_pools": [
-    "claude",
-    "openai-codex",
-    "xai-grok",
-    "google-antigravity-gemini",
-    "google-antigravity-shared"
-  ]
+  "disabled_pools": []
 }

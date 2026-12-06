@@ -41,10 +41,13 @@ def _env(home: Path, *, xdg: Path | None = None) -> dict[str, str]:
 
 def _run_pool(
     home: Path, *, xdg: Path | None = None, env: dict[str, str] | None = None,
-    cwd: Path | None = None,
+    cwd: Path | None = None, guard: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, str(POOL_CONFIG_PATH), "--work-kind", "mechanical_build"]
+    if guard is not None:
+        command += ["--model-selection-guard", str(guard)]
     return subprocess.run(
-        [sys.executable, str(POOL_CONFIG_PATH), "--work-kind", "mechanical_build"],
+        command,
         capture_output=True,
         text=True,
         env=env if env is not None else _env(home, xdg=xdg),
@@ -69,27 +72,46 @@ def _run_skill_loader(home: Path, name: str, defaults: dict) -> subprocess.Compl
     )
 
 
-def test_missing_well_known_pool_override_uses_shipped_default(tmp_path):
-    result = _run_pool(tmp_path / "home")
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[0] == "xai-oauth/grok-4.7", (
-        "an absent optional override must leave the shipped model order unchanged"
+def _guard(tmp_path):
+    path = tmp_path / "guard.sh"
+    path.write_text(
+        'model_retired_pool_policy() { printf \'%s\\n\' '
+        '\'{"version":1,"rules":[{"kind":"retired","patterns":["old-forge","old-forge/*"],'
+        '"refusal":"pool_config_retired_pool"}]}\'; }\n',
+        encoding="utf-8",
     )
+    return path
+
+
+def _instance(home, *, xdg=None):
+    base = home / ".config" if xdg is None else xdg
+    document = json.loads(
+        (LIB_DIR / "tests" / "fixtures" / "pool_config" / "defaults.json").read_text(encoding="utf-8")
+    )
+    _put(base / NEW_DIR / "pool-defaults.json", document)
+
+
+def test_missing_well_known_pool_override_refuses_unconfigured(tmp_path):
+    result = _run_pool(tmp_path / "home", guard=_guard(tmp_path))
+    assert result.returncode == 2, result.stderr
+    assert result.stderr == "pool config: pool_config_unconfigured: no inventory is configured\n"
+    assert result.stdout == ""
 
 
 def test_well_known_pool_override_is_read_at_run_time(tmp_path):
     home = tmp_path / "home"
-    before = _run_pool(home)
+    _instance(home)
+    guard = _guard(tmp_path)
+    before = _run_pool(home, guard=guard)
     config_dir = home / ".config" / NEW_DIR
-    config_dir.mkdir(parents=True)
     (config_dir / "pool-config.json").write_text(
-        json.dumps({"disabled_pools": ["xai-grok"]}), encoding="utf-8"
+        json.dumps({"disabled_pools": ["s1"]}), encoding="utf-8"
     )
-    after = _run_pool(home)
+    after = _run_pool(home, guard=guard)
 
     assert before.returncode == after.returncode == 0, before.stderr + after.stderr
-    assert before.stdout.splitlines()[0] == "xai-oauth/grok-4.7"
-    assert after.stdout.splitlines()[0] == "openai-codex/gpt-6.1-sol", (
+    assert before.stdout.splitlines()[0] == "spark::tool.1"
+    assert after.stdout.splitlines()[0] == "glass::prism.2", (
         "the override created between runs was not read from the current HOME"
     )
 
@@ -99,18 +121,17 @@ def test_xdg_pool_override_takes_precedence_over_home_fallback(tmp_path):
     xdg = tmp_path / "xdg"
     home_config = home / ".config" / NEW_DIR
     xdg_config = xdg / NEW_DIR
-    home_config.mkdir(parents=True)
-    xdg_config.mkdir(parents=True)
+    _instance(home)
+    _instance(home, xdg=xdg)
     (home_config / "pool-config.json").write_text(
-        json.dumps({"disabled_pools": ["xai-grok"]}), encoding="utf-8"
+        json.dumps({"disabled_pools": ["s1"]}), encoding="utf-8"
     )
     (xdg_config / "pool-config.json").write_text(
-        json.dumps({"disabled_pools": ["google-antigravity-gemini"]}), encoding="utf-8"
+        json.dumps({"disabled_pools": ["s2"]}), encoding="utf-8"
     )
-
-    result = _run_pool(home, xdg=xdg)
+    result = _run_pool(home, xdg=xdg, guard=_guard(tmp_path))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[0] == "xai-oauth/grok-4.7", (
+    assert result.stdout.splitlines()[0] == "spark::tool.1", (
         "the HOME fallback won even though XDG_CONFIG_HOME was set"
     )
 
@@ -118,9 +139,10 @@ def test_xdg_pool_override_takes_precedence_over_home_fallback(tmp_path):
 def test_relative_xdg_config_home_is_ignored_from_any_directory(tmp_path):
     home = tmp_path / "home"
     config_dir = home / ".config" / NEW_DIR
-    config_dir.mkdir(parents=True)
+    _instance(home)
+    guard = _guard(tmp_path)
     (config_dir / "pool-config.json").write_text(
-        json.dumps({"disabled_pools": ["xai-grok"]}), encoding="utf-8"
+        json.dumps({"disabled_pools": ["s1"]}), encoding="utf-8"
     )
     first_cwd = tmp_path / "cwd-a"
     second_cwd = tmp_path / "cwd-b"
@@ -129,12 +151,11 @@ def test_relative_xdg_config_home_is_ignored_from_any_directory(tmp_path):
     env = _env(home)
     env["XDG_CONFIG_HOME"] = "relative-config"
 
-    first = _run_pool(home, env=env, cwd=first_cwd)
-    second = _run_pool(home, env=env, cwd=second_cwd)
-
+    first = _run_pool(home, env=env, cwd=first_cwd, guard=guard)
+    second = _run_pool(home, env=env, cwd=second_cwd, guard=guard)
     assert first.returncode == second.returncode == 0, first.stderr + second.stderr
     assert first.stdout.splitlines()[0] == second.stdout.splitlines()[0] == (
-        "openai-codex/gpt-6.1-sol"
+        "glass::prism.2"
     ), "a relative XDG_CONFIG_HOME was not ignored in favour of the HOME fallback"
 
 
@@ -212,13 +233,14 @@ def test_file_only_in_previous_folder_falls_back_to_it(tmp_path, monkeypatch):
 
 def test_previous_folder_pool_override_is_applied_end_to_end(tmp_path):
     home = tmp_path / "home"
+    _instance(home)
     _put(
         home / ".config" / PREVIOUS_DIR / "pool-config.json",
-        {"disabled_pools": ["xai-grok"]},
+        {"disabled_pools": ["s1"]},
     )
-    result = _run_pool(home)
+    result = _run_pool(home, guard=_guard(tmp_path))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[0] == "openai-codex/gpt-6.1-sol", (
+    assert result.stdout.splitlines()[0] == "glass::prism.2", (
         "the previous-folder override was not applied"
     )
 
@@ -289,17 +311,18 @@ def test_dangling_current_trackers_override_refuses_writeback_defaults(
 
 def test_new_folder_wins_end_to_end_when_both_hold_the_file(tmp_path):
     home = tmp_path / "home"
+    _instance(home)
     _put(
         home / ".config" / NEW_DIR / "pool-config.json",
-        {"disabled_pools": ["google-antigravity-gemini"]},
+        {"disabled_pools": ["s2"]},
     )
     _put(
         home / ".config" / PREVIOUS_DIR / "pool-config.json",
-        {"disabled_pools": ["xai-grok"]},
+        {"disabled_pools": ["s1"]},
     )
-    result = _run_pool(home)
+    result = _run_pool(home, guard=_guard(tmp_path))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[0] == "xai-oauth/grok-4.7", (
+    assert result.stdout.splitlines()[0] == "spark::tool.1", (
         "the previous-folder override beat the new-folder override"
     )
 

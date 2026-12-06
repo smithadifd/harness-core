@@ -1,12 +1,4 @@
-"""Tests for `skills/_lib/pool_config.py` — the portable pool inventory and
-work-kind fit table.
-
-The one observable these tests exist to hold: **the same validated
-configuration resolves one deterministic eligible-model order from the same
-work kind, on any machine.** Everything else here is a guard on that — the
-shipped defaults reproduce a measured subscription set, an override changes
-exactly what it names, and an invalid or missing field fails with a message
-that names the field instead of quietly choosing a pool.
+"""Tests for explicit pool inventory, deterministic order and fail-closed input.
 
 Every negative case goes through `assert_named_error`, which fails with a
 message naming the condition under test when the error does not arrive or does
@@ -18,6 +10,8 @@ meter, a clock, or the network.
 """
 
 import ast
+import copy
+import hashlib
 import importlib.util
 import json
 import sys
@@ -100,7 +94,9 @@ def base_document():
 
 
 def validate(document):
-    return pool_config.validate_document(document)
+    return pool_config.validate_document(
+        document, retired_pool_patterns=("old-forge", "old-forge/*")
+    )
 
 
 def write_json(path, document):
@@ -109,13 +105,45 @@ def write_json(path, document):
 
 
 # ---------------------------------------------------------------------------
-# the shipped defaults reproduce the measured subscription set
-# ---------------------------------------------------------------------------
+# The packaged document supplies work-kind names, never instance inventory.
 
 
-def test_shipped_defaults_file_validates():
-    config = pool_config.load_pool_config(None)
-    assert config.version == pool_config.SUPPORTED_VERSION
+@pytest.fixture(autouse=True)
+def isolated_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+
+@pytest.fixture
+def guard(tmp_path):
+    path = tmp_path / "guard.sh"
+    path.write_text(
+        'model_retired_pool_policy() { printf \'%s\\n\' '
+        '\'{"version":1,"rules":[{"kind":"retired","patterns":["old-forge","old-forge/*"],'
+        '"refusal":"pool_config_retired_pool"}]}\'; }\n'
+        'model_identity_family() { case "$1" in glass::*) echo glass;; *) echo forge;; esac; }\n'
+        'model_selector_drivable() { return 0; }\n'
+        'model_selection_check() { return 0; }\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def instance_document():
+    return json.loads((FIXTURES / "defaults.json").read_text(encoding="utf-8"))
+
+
+def install_baseline(monkeypatch, document=None):
+    path = pool_config.overrides.toolkit_override_path("pool-defaults.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return write_json(path, instance_document() if document is None else document)
+
+
+def test_neutral_seed_is_unconfigured():
+    with pytest.raises(PoolConfigError) as raised:
+        pool_config.load_pool_config()
+    assert type(raised.value) is PoolConfigError
+    assert raised.value.args == (pool_config.POOL_CONFIG_UNCONFIGURED_MESSAGE,)
 
 
 def test_policy_defaults_follow_pool_tier():
@@ -221,248 +249,109 @@ def test_override_array_and_fields_fail_named():
                        condition="unknown override fields must fail named")
 
 
-def test_shipped_defaults_pin_pool_policies():
-    config = pool_config.load_pool_config(None)
-    assert {pool.id: pool.policy for pool in config.pools} == {
-        "claude": "pace",
-        "openai-codex": "pace",
-        "xai-grok": "spend-down",
-        "google-antigravity-gemini": "spend-down",
-        "google-antigravity-shared": "spend-down",
-    }, "shipped pool policies changed"
-
-
-def test_shipped_defaults_declare_the_measured_pools_and_windows():
-    config = pool_config.load_pool_config(None)
-    declared = {
-        pool.id: (pool.tier, tuple(pool.windows)) for pool in config.pools
+def test_seed_has_only_neutral_work_kind_names():
+    document = pool_config.read_document(SHIPPED_DEFAULTS)
+    assert document == {
+        "version": 1, "pools": [], "models": [],
+        "work_kinds": [{"id": kind, "models": []} for kind in (
+            "orchestration", "hard_build", "mechanical_build", "docs",
+            "review", "second_review", "lint", "research",
+        )],
     }
-    assert declared == {
-        "claude": ("primary", ("5h", "7d", "fable-weekly")),
-        "openai-codex": ("primary", ("7d",)),
-        "xai-grok": ("secondary", ("7d",)),
-        "google-antigravity-gemini": ("secondary", ("5h", "7d")),
-        "google-antigravity-shared": ("secondary", ("5h", "7d")),
-    }, "the shipped defaults no longer reproduce the measured subscription set"
 
 
-def test_shipped_defaults_set_no_protected_headroom_anywhere():
-    config = pool_config.load_pool_config(None)
-    with_protection = [
-        pool.id for pool in config.pools if pool.protected_headroom_percent is not None
+def test_baseline_order_for_every_kind(monkeypatch, guard):
+    baseline = install_baseline(monkeypatch)
+    config = pool_config.load_pool_config(model_selection_guard=guard)
+    assert [kind.id for kind in config.work_kinds] == [
+        kind["id"] for kind in instance_document()["work_kinds"]
     ]
-    assert with_protection == [], (
-        "a protected amount exists only where a user's own configuration sets "
-        f"one, but the shipped defaults protect {with_protection}"
+    for kind in instance_document()["work_kinds"]:
+        assert pool_config.resolve_eligible_models(config, kind["id"]) == tuple(kind["models"])
+    assert config.read_sources[1].path == baseline
+    assert config.read_sources[1].sha256 is not None
+
+
+# Retired policy uses neutral literals supplied by the caller.
+
+
+@pytest.mark.parametrize("section,index,field,value,locator", [
+    ("pools", 0, "id", "old-forge", "pools[0].id"),
+    ("models", 0, "id", "old-forge/anvil", "models[0].id"),
+    ("models", 0, "pool", "old-forge", "models[0].pool"),
+    ("work_kinds", 0, "models", ["old-forge/anvil"], "work_kinds[0].models[0]"),
+    ("disabled_pools", None, None, ["old-forge"], "disabled_pools[0]"),
+    ("overrides", None, None, [{"pool": "old-forge"}], "overrides[0].pool"),
+])
+def test_retired_placements(section, index, field, value, locator):
+    document = base_document()
+    if index is None:
+        document[section] = value
+    else:
+        document[section][index][field] = value
+    with pytest.raises(PoolConfigError, match="pool_config_retired_pool") as raised:
+        validate(document)
+    assert locator in str(raised.value)
+
+
+def test_defaults_fixture_is_complete(guard):
+    config = pool_config.load_pool_config(
+        None, defaults_path=FIXTURES / "defaults.json", model_selection_guard=guard
     )
+    for kind in instance_document()["work_kinds"]:
+        assert pool_config.resolve_eligible_models(config, kind["id"]) == tuple(kind["models"])
 
 
-def test_shipped_defaults_resolve_one_known_order_per_work_kind():
-    config = pool_config.load_pool_config(None)
-    resolved = {
-        kind.id: pool_config.resolve_eligible_models(config, kind.id)
-        for kind in config.work_kinds
-    }
-    assert resolved == {
-        "orchestration": ("claude-opus-5-5", "openai-codex/gpt-6.1-sol"),
-        "hard_build": ("claude-opus-5-5", "openai-codex/gpt-6.1-sol"),
-        "mechanical_build": (
-            "xai-oauth/grok-4.7",
-            "openai-codex/gpt-6.1-sol",
-            "claude-sonnet-5-5",
-        ),
-        "docs": (
-            "google-antigravity/gemini-3.8-flash",
-            "openai-codex/gpt-6.1-sol",
-            "claude-sonnet-5-5",
-        ),
-        "review": ("claude-sonnet-5-5", "openai-codex/gpt-6.1-sol"),
-        "second_review": (
-            "openai-codex/gpt-6.1-sol",
-            "xai-oauth/grok-4.7",
-            "claude-sonnet-5-5",
-        ),
-        "lint": ("claude-sonnet-5-5", "openai-codex/gpt-6.1-sol"),
-        "research": ("openai-codex/gpt-6.1-sol", "claude-sonnet-5-5"),
-    }, "the shipped defaults resolve a different order than the recorded one"
-
-
-def test_every_shipped_work_kind_keeps_a_primary_lane():
-    config = pool_config.load_pool_config(None)
-    for kind in config.work_kinds:
-        order = pool_config.resolve_eligible_models(config, kind.id)
-        primaries = [m for m in order if config.pool_of(m).is_primary]
-        assert primaries, (
-            f"work kind {kind.id!r} resolves to {order} with no primary-pool "
-            "model, so a secondary pool would have nothing to fall back to"
-        )
-
-
-# ---------------------------------------------------------------------------
-# retired pools: OpenCode Go is gone, and a config that names it is refused by
-# name rather than silently ignored
-# ---------------------------------------------------------------------------
-
-RETIRED_POOL_REFUSAL = "pool_config_retired_pool"
-
-
-def _retired_override(tmp_path, document):
-    path = tmp_path / "override.json"
-    path.write_text(json.dumps({"version": 1, **document}), encoding="utf-8")
-    return path
-
-
-@pytest.mark.parametrize(
-    "document",
-    [
-        {"pools": [{"id": "opencode-go", "tier": "secondary", "billing": "quota",
-                    "windows": ["5h"]}]},
-        {"models": [{"id": "gateway/glm-5.3-flash", "pool": "opencode-go"}]},
-        {"disabled_pools": ["opencode-go"]},
-        {"overrides": [{"pool": "opencode-go", "policy": "protect",
-                        "until": "2026-12-01", "source": "x"}]},
-    ],
-    ids=["pool-id", "model-pool", "disabled-pools", "overrides-pool"],
-)
-def test_a_config_naming_the_retired_opencode_go_pool_is_refused_by_name(tmp_path, document):
-    override = _retired_override(tmp_path, document)
-    assert_named_error(
-        lambda: pool_config.load_pool_config(override),
-        names=RETIRED_POOL_REFUSAL,
-        condition="a configuration that names the retired opencode-go pool",
+def test_override_fixture_replaces_and_appends(guard):
+    config = pool_config.load_pool_config(
+        FIXTURES / "override.json", defaults_path=FIXTURES / "defaults.json",
+        model_selection_guard=guard,
     )
-
-
-@pytest.mark.parametrize(
-    "document",
-    [
-        {"models": [{"id": "opencode-go/glm-5.3-flash", "pool": "xai-grok"}]},
-        {"work_kinds": [{"id": "docs",
-                         "models": ["opencode-go/kimi-k2.7-code", "claude-sonnet-5-5"]}]},
-    ],
-    ids=["placement", "work-kind-list"],
-)
-def test_a_placement_naming_an_opencode_go_model_is_refused_by_name(tmp_path, document):
-    override = _retired_override(tmp_path, document)
-    assert_named_error(
-        lambda: pool_config.load_pool_config(override),
-        names=RETIRED_POOL_REFUSAL,
-        condition="a model placement that names an opencode-go/* model",
-    )
-
-
-# ---------------------------------------------------------------------------
-# the four required fixture configurations
-# ---------------------------------------------------------------------------
-
-
-def test_defaults_fixture_resolves_exactly_as_the_shipped_defaults():
-    shipped = pool_config.load_pool_config(None)
-    accepted = pool_config.load_pool_config(FIXTURES / "defaults.json")
-    for kind in shipped.work_kinds:
-        assert pool_config.resolve_eligible_models(
-            accepted, kind.id
-        ) == pool_config.resolve_eligible_models(shipped, kind.id), (
-            f"accepting every default changed the order for work kind {kind.id!r}"
-        )
-    assert [p.id for p in accepted.pools] == [p.id for p in shipped.pools]
-    assert [m.id for m in accepted.models] == [m.id for m in shipped.models]
-
-
-def test_override_fixture_replaces_in_place_and_appends_new_entries():
-    config = pool_config.load_pool_config(FIXTURES / "override.json")
-
-    assert [pool.id for pool in config.pools] == [
-        "claude",
-        "openai-codex",
-        "xai-grok",
-        "google-antigravity-gemini",
-        "google-antigravity-shared",
-        "local-ollama",
-    ], "an overriding entry must replace its shipped entry in place, and a new id must append"
-
-    assert config.pools_by_id["claude"].protected_headroom_percent == 15, (
-        "a user's protected amount on a primary pool must survive the merge"
-    )
-    assert config.disabled_pools == ("xai-grok",)
-
+    assert [pool.id for pool in config.pools] == ["p1", "p2", "s1", "s2", "local"]
+    assert config.pools_by_id["p1"].protected_headroom_percent == 15
+    assert config.disabled_pools == ("s1",)
     assert pool_config.resolve_eligible_models(config, "docs") == (
-        "openai-codex/gpt-5.6-sol",
-        "claude-sonnet-5-5",
-    ), "the overridden docs entry must replace the shipped one whole"
-
+        "glass::prism.2", "forge::anvil.8",
+    )
     assert pool_config.resolve_eligible_models(config, "triage") == (
-        "qwen3.5:32b",
-        "claude-sonnet-5-5",
-    ), "a work kind the user added must resolve from the user's own models"
-
-
-def test_promote_grok_fixture_resolves_the_kept_inventory_model():
-    try:
-        config = pool_config.load_pool_config(FIXTURES / "promote-grok.json")
-    except PoolConfigError as exc:
-        raise AssertionError(
-            "the kept grok-4.6 inventory entry lets a user override rank it: "
-            f"loading promote-grok.json raised {exc}"
-        ) from exc
-    order = pool_config.resolve_eligible_models(config, "hard_build")
-    assert order[0] == "xai-oauth/grok-4.6", (
-        "the kept grok-4.6 inventory entry lets a user override rank it, "
-        f"but hard_build resolved to {order}"
+        "local::tool.1", "forge::anvil.8",
     )
-
-
-def test_override_fixture_drops_every_model_of_a_disabled_pool():
-    config = pool_config.load_pool_config(FIXTURES / "override.json")
-    for kind in config.work_kinds:
-        order = pool_config.resolve_eligible_models(config, kind.id)
-        assert "xai-oauth/grok-4.7" not in order, (
-            f"work kind {kind.id!r} still resolves a model from the disabled "
-            f"pool 'xai-grok': {order}"
-        )
     assert pool_config.resolve_eligible_models(config, "mechanical_build") == (
-        "openai-codex/gpt-6.1-sol",
-        "claude-sonnet-5-5",
-    ), "disabling a secondary pool must fall back to the primary pools, in declared order"
-
-
-def test_missing_field_fixture_fails_named():
-    message = assert_named_error(
-        lambda: pool_config.load_pool_config(FIXTURES / "missing-field.json"),
-        names="is missing required field 'tier'",
-        condition="a pool entry with no tier must fail named",
-    )
-    assert "pools[0]" in message and "claude" in message, (
-        f"the error must name which pool entry is incomplete, got {message!r}"
+        "glass::prism.2", "forge::anvil.8",
     )
 
 
-def test_invalid_model_fixture_fails_named():
-    message = assert_named_error(
-        lambda: pool_config.load_pool_config(FIXTURES / "invalid-model.json"),
-        names="names the undeclared model 'google-antigravity/gemini-3.9-ultra'",
-        condition="a work kind naming a model that is not declared must fail named",
+def test_promotion_fixture_uses_explicit_inventory(guard):
+    config = pool_config.load_pool_config(
+        FIXTURES / "promote-grok.json", defaults_path=FIXTURES / "defaults.json",
+        model_selection_guard=guard,
     )
-    assert "work_kinds" in message and "docs" in message, (
-        f"the error must name which work kind points at the undeclared model, "
-        f"got {message!r}"
-    )
+    assert pool_config.resolve_eligible_models(config, "hard_build")[0] == "spark::tool.1"
 
 
-# ---------------------------------------------------------------------------
-# determinism and purity — the observable
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("filename,diagnostic", [
+    ("missing-field.json", "is missing required field 'tier'"),
+    ("invalid-model.json", "names the undeclared model 'missing::tool.1'"),
+])
+def test_invalid_fixture_fails_named(guard, filename, diagnostic):
+    assert_named_error(
+        lambda: pool_config.load_pool_config(
+            FIXTURES / filename, defaults_path=FIXTURES / "defaults.json",
+            model_selection_guard=guard,
+        ),
+        names=diagnostic, condition="invalid explicit instance overlay",
+    )
 
 
 def test_same_config_and_work_kind_resolve_identically_every_time():
-    config = pool_config.load_pool_config(None)
+    config = validate(instance_document())
     orders = {pool_config.resolve_eligible_models(config, "docs") for _ in range(50)}
     assert len(orders) == 1, f"resolution is not deterministic: {orders}"
 
 
-def test_two_independent_loads_of_one_document_agree():
-    first = pool_config.load_pool_config(None)
-    second = pool_config.load_pool_config(None)
+def test_two_independent_loads_of_one_document_agree(guard):
+    first = pool_config.load_pool_config(None, defaults_path=FIXTURES / "defaults.json", model_selection_guard=guard)
+    second = pool_config.load_pool_config(None, defaults_path=FIXTURES / "defaults.json", model_selection_guard=guard)
     assert [
         pool_config.resolve_eligible_models(first, kind.id) for kind in first.work_kinds
     ] == [
@@ -470,9 +359,8 @@ def test_two_independent_loads_of_one_document_agree():
         for kind in second.work_kinds
     ], "two loads of the same document resolved differently"
 
-
 def test_ordering_does_not_move_with_the_environment(monkeypatch):
-    config = pool_config.load_pool_config(None)
+    config = validate(instance_document())
     before = pool_config.resolve_eligible_models(config, "mechanical_build")
     for name in ("HOME", "TZ", "HARNESS_ROOT", "POOL_CONFIG", "LANG", "USER"):
         monkeypatch.setenv(name, "a-value-the-resolver-must-not-read")
@@ -496,7 +384,7 @@ def test_resolution_takes_a_config_and_a_work_kind_and_nothing_else():
 
 
 def test_work_kind_that_is_not_declared_fails_named_and_chooses_nothing():
-    config = pool_config.load_pool_config(None)
+    config = validate(instance_document())
     assert_named_error(
         lambda: pool_config.resolve_eligible_models(config, "deployment"),
         names="work kind 'deployment' is not declared in work_kinds",
@@ -1173,49 +1061,48 @@ def test_merge_leaves_untouched_sections_alone():
 # ---------------------------------------------------------------------------
 
 
-def test_cli_prints_the_eligible_order_one_per_line(capsys):
-    exit_code = pool_config.main(["--work-kind", "mechanical_build"])
+def test_cli_prints_the_eligible_order_one_per_line(capsys, monkeypatch, guard):
+    install_baseline(monkeypatch)
+    exit_code = pool_config.main([
+        "--work-kind", "mechanical_build", "--model-selection-guard", str(guard),
+    ])
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert captured.out.splitlines() == [
-        "xai-oauth/grok-4.7",
-        "openai-codex/gpt-6.1-sol",
-        "claude-sonnet-5-5",
-    ], f"the command line must print the eligible order, most preferred first: {captured.out!r}"
+    assert captured.out.splitlines() == ["spark::tool.1", "glass::prism.2", "forge::anvil.8"]
 
 
-def test_cli_applies_a_user_configuration(capsys):
-    exit_code = pool_config.main(
-        ["--work-kind", "mechanical_build", "--config", str(FIXTURES / "override.json")]
-    )
+def test_cli_applies_a_user_configuration(capsys, guard):
+    exit_code = pool_config.main([
+        "--work-kind", "docs", "--config", str(FIXTURES / "defaults.json"),
+        "--model-selection-guard", str(guard),
+    ])
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert captured.out.splitlines() == [
-        "openai-codex/gpt-6.1-sol",
-        "claude-sonnet-5-5",
-    ], f"--config must be merged over the shipped defaults: {captured.out!r}"
+    assert captured.out.splitlines() == ["spark::tool.1", "glass::prism.2", "forge::anvil.8"]
 
 
-def test_cli_refuses_an_invalid_configuration_with_a_named_error(capsys):
-    exit_code = pool_config.main(
-        ["--work-kind", "docs", "--config", str(FIXTURES / "missing-field.json")]
-    )
+def test_cli_refuses_missing_guard(capsys):
+    assert pool_config.main([
+        "--work-kind", "docs", "--config", str(FIXTURES / "defaults.json"),
+    ]) == 2
     captured = capsys.readouterr()
-    assert exit_code == 2, (
-        "an invalid configuration must exit non-zero rather than print an order"
-    )
-    assert "is missing required field 'tier'" in captured.err, (
-        f"the command line must pass the named error through: {captured.err!r}"
-    )
-    assert captured.out == "", (
-        f"nothing may be resolved from an invalid configuration: {captured.out!r}"
-    )
+    assert "model_selection_guard" in captured.err
+    assert captured.out == ""
 
 
-def test_cli_refuses_an_undeclared_work_kind(capsys):
-    exit_code = pool_config.main(["--work-kind", "deployment"])
+def test_cli_unconfigured(capsys, guard):
+    assert pool_config.main(["--work-kind", "docs", "--model-selection-guard", str(guard)]) == 2
     captured = capsys.readouterr()
-    assert exit_code == 2
+    assert captured.err == pool_config.POOL_CONFIG_UNCONFIGURED_MESSAGE + "\n"
+    assert captured.out == ""
+
+
+def test_cli_refuses_an_undeclared_work_kind(capsys, guard):
+    assert pool_config.main([
+        "--work-kind", "deployment", "--config", str(FIXTURES / "defaults.json"),
+        "--model-selection-guard", str(guard),
+    ]) == 2
+    captured = capsys.readouterr()
     assert "is not declared in work_kinds" in captured.err
     assert captured.out == ""
 
@@ -1226,12 +1113,404 @@ def test_cli_requires_a_work_kind():
     assert raised.value.code == 2
 
 
-def test_a_retired_pool_is_refused_before_an_unknown_top_level_field(tmp_path):
-    override = _retired_override(
-        tmp_path, {"disabled_pools": ["opencode-go"], "unrelated_field": True}
-    )
+def test_retirement_precedes_unknown_key():
+    document = base_document()
+    document.update(disabled_pools=["old-forge"], unrelated_field=True)
     assert_named_error(
-        lambda: pool_config.load_pool_config(override),
-        names=RETIRED_POOL_REFUSAL,
-        condition="a configuration with both a retired pool and an unknown top-level field",
+        lambda: validate(document), names="pool_config_retired_pool",
+        condition="retirement precedes unknown top-level field",
     )
+
+
+def neutral_document():
+    return pool_config.read_document(SHIPPED_DEFAULTS)
+
+
+@pytest.mark.parametrize("mode", ["baseline-none", "baseline-explicit", "seed-none", "seed-discover", "seed-explicit", "explicit-packaged"])
+def test_selected_path_modes(tmp_path, monkeypatch, guard, mode):
+    baseline = install_baseline(monkeypatch)
+    overlay = pool_config.pool_override_path()
+    changed = {"work_kinds": [{"id": "docs", "models": ["forge::anvil.9", "glass::prism.2"]}]}
+    explicit = write_json(tmp_path / "explicit.json", changed)
+    seed = write_json(tmp_path / "seed.json", instance_document())
+    kwargs = {"model_selection_guard": guard}
+    if mode.startswith("seed-"):
+        baseline.write_text("{broken", encoding="utf-8")
+        kwargs["defaults_path"] = seed
+    if mode in ("baseline-none", "baseline-explicit", "seed-none", "seed-explicit"):
+        overlay.write_text("{broken", encoding="utf-8")
+    else:
+        write_json(overlay, changed)
+    if mode == "explicit-packaged":
+        with pytest.raises(PoolConfigError) as raised:
+            pool_config.load_pool_config(None, defaults_path=SHIPPED_DEFAULTS, **kwargs)
+        assert raised.value.args == (pool_config.POOL_CONFIG_UNCONFIGURED_MESSAGE,)
+        return
+    if mode.endswith("-none"):
+        config = pool_config.load_pool_config(None, **kwargs)
+    elif mode.endswith("-explicit"):
+        config = pool_config.load_pool_config(explicit, **kwargs)
+    else:
+        config = pool_config.load_pool_config(**kwargs)
+    expected = tuple(instance_document()["work_kinds"][3]["models"]) if mode.endswith("-none") else ("forge::anvil.9", "glass::prism.2")
+    assert pool_config.resolve_eligible_models(config, "docs") == expected
+    assert tuple(s.layer for s in config.read_sources) == ("seed", "baseline", "overlay")
+    assert config.read_sources[1].path == (None if mode.startswith("seed-") else baseline)
+    assert config.read_sources[2].path == (None if mode.endswith("-none") else explicit if mode.endswith("-explicit") else overlay)
+
+
+def test_defaults_none_is_not_discovery(guard):
+    with pytest.raises(PoolConfigError, match="defaults_path"):
+        pool_config.load_pool_config(None, defaults_path=None, model_selection_guard=guard)
+
+
+def test_full_overlay_without_baseline(guard):
+    overlay = pool_config.pool_override_path()
+    overlay.parent.mkdir(parents=True)
+    write_json(overlay, instance_document())
+    config = pool_config.load_pool_config(model_selection_guard=guard)
+    assert pool_config.resolve_eligible_models(config, "docs") == tuple(instance_document()["work_kinds"][3]["models"])
+    with pytest.raises(PoolConfigError) as raised:
+        pool_config.load_pool_config(None, model_selection_guard=guard)
+    assert raised.value.args == (pool_config.POOL_CONFIG_UNCONFIGURED_MESSAGE,)
+
+
+@pytest.mark.parametrize("layer", ["baseline", "overlay"])
+@pytest.mark.parametrize("fault", ["json", "null", "unreadable", "dangling", "duplicate-key", "utf8"])
+def test_broken_present_layer_never_falls_back(monkeypatch, guard, layer, fault):
+    if layer == "overlay":
+        install_baseline(monkeypatch)
+        path = pool_config.pool_override_path()
+    else:
+        path = pool_config.overrides.toolkit_override_path("pool-defaults.json")
+        path.parent.mkdir(parents=True)
+    previous = pool_config.overrides.previous_toolkit_config_dir() / path.name
+    previous.parent.mkdir(parents=True)
+    write_json(previous, instance_document())
+    if fault in ("unreadable", "dangling"):
+        if fault == "unreadable":
+            path.mkdir()
+        else:
+            path.symlink_to(path.with_name("missing-target"))
+    else:
+        path.write_bytes({"json": b"{", "null": b"null", "duplicate-key": b'{"version":1,"version":1}', "utf8": b"\xff"}[fault])
+    with pytest.raises(PoolConfigError) as raised:
+        pool_config.load_pool_config(model_selection_guard=guard)
+    assert str(path) in str(raised.value)
+
+
+@pytest.mark.parametrize("layer", ["seed", "overlay"])
+def test_required_explicit_file_is_required(tmp_path, guard, layer):
+    missing = tmp_path / "absent.json"
+    with pytest.raises(PoolConfigError) as raised:
+        if layer == "seed":
+            pool_config.load_pool_config(None, defaults_path=missing, model_selection_guard=guard)
+        else:
+            pool_config.load_pool_config(missing, model_selection_guard=guard)
+    assert str(missing) in str(raised.value)
+
+
+def test_paths_are_discovered_per_file_at_call_time(tmp_path, monkeypatch, guard):
+    first = install_baseline(monkeypatch)
+    old_overlay = pool_config.overrides.previous_toolkit_config_dir() / "pool-config.json"
+    old_overlay.parent.mkdir(parents=True)
+    write_json(old_overlay, {"work_kinds": [{"id": "docs", "models": ["forge::anvil.9"]}]})
+    config = pool_config.load_pool_config(model_selection_guard=guard)
+    assert config.read_sources[1].path == first
+    assert config.read_sources[2].path == old_overlay
+    assert pool_config.resolve_eligible_models(config, "docs") == ("forge::anvil.9",)
+    monkeypatch.setenv("HOME", str(tmp_path / "second-home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative")
+    second = install_baseline(monkeypatch)
+    assert second != first
+    config = pool_config.load_pool_config(model_selection_guard=guard)
+    assert config.read_sources[1].path == second
+    assert pool_config.resolve_eligible_models(config, "docs") == tuple(instance_document()["work_kinds"][3]["models"])
+
+
+@pytest.mark.parametrize("boundary", ["load", "direct"])
+@pytest.mark.parametrize("section", ["pools", "models", "work_kinds"])
+def test_partial_inventory_is_not_unconfigured(tmp_path, guard, boundary, section):
+    document = neutral_document()
+    if section == "work_kinds":
+        document["work_kinds"][0]["models"] = ["missing"]
+    else:
+        document[section] = [instance_document()[section][0]]
+    with pytest.raises(PoolConfigError) as raised:
+        if boundary == "load":
+            path = write_json(tmp_path / "partial.json", document)
+            pool_config.load_pool_config(None, defaults_path=path, model_selection_guard=guard)
+        else:
+            validate(document)
+    assert raised.value.args != (pool_config.POOL_CONFIG_UNCONFIGURED_MESSAGE,)
+    assert "must declare at least one entry" in str(raised.value)
+
+
+@pytest.mark.parametrize("layer", ["baseline", "overlay", "direct"])
+@pytest.mark.parametrize("section", ["pools", "models", "work_kinds"])
+def test_duplicate_validation_boundaries(monkeypatch, guard, layer, section):
+    document = instance_document()
+    entry = copy.deepcopy(document[section][0])
+    document[section].append(entry)
+    if layer == "baseline":
+        install_baseline(monkeypatch, document)
+        write_json(pool_config.pool_override_path(), {section: [entry]})
+    elif layer == "overlay":
+        install_baseline(monkeypatch)
+        write_json(pool_config.pool_override_path(), {section: [entry, entry]})
+    with pytest.raises(PoolConfigError) as raised:
+        if layer == "direct":
+            validate(document)
+        else:
+            pool_config.load_pool_config(model_selection_guard=guard)
+    assert "a second time" in str(raised.value)
+    if layer != "direct":
+        assert layer + " layer" in str(raised.value)
+
+
+def test_billing_inherits_effective_baseline_only(monkeypatch, guard):
+    document = instance_document()
+    document["pools"][0]["note"] = "not inherited"
+    install_baseline(monkeypatch, document)
+    write_json(pool_config.pool_override_path(), {"pools": [{"id": "p1", "tier": "primary", "windows": ["monthly"]}]})
+    pool = pool_config.load_pool_config(model_selection_guard=guard).pools_by_id["p1"]
+    assert (pool.billing, pool.windows, pool.note) == ("quota", ("monthly",), None)
+
+
+def test_api_billing_inherits_effective_baseline(monkeypatch, guard):
+    document = json.loads((FIXTURES / "one-api-pool.json").read_text(encoding="utf-8"))
+    install_baseline(monkeypatch, document)
+    write_json(pool_config.pool_override_path(), {"pools": [{"id": "work-api", "tier": "primary", "ceiling": 6}]})
+    config = pool_config.load_pool_config(model_selection_guard=guard)
+    assert config.pools_by_id["work-api"].billing == "api"
+    assert pool_config.cheapest_within_ceiling(config, "work-api", ("forge::anvil.8", "forge::anvil.9")) == ("forge::anvil.9",)
+
+
+def test_disabled_and_override_lists_replace(monkeypatch, guard):
+    document = instance_document()
+    document["disabled_pools"] = ["s1"]
+    document["overrides"] = [{"pool": "p1", "policy": "protect", "until": "2026-12-01", "source": "test"}]
+    install_baseline(monkeypatch, document)
+    write_json(pool_config.pool_override_path(), {
+        "disabled_pools": ["s2"],
+        "overrides": [{"pool": "p2", "policy": "protect", "until": "2026-12-01", "source": "test"}],
+    })
+    config = pool_config.load_pool_config(model_selection_guard=guard)
+    assert config.disabled_pools == ("s2",)
+    assert tuple(item.pool for item in config.overrides) == ("p2",)
+
+
+def test_provenance_and_parsing_share_one_byte_snapshot(monkeypatch, guard):
+    baseline = install_baseline(monkeypatch)
+    original = baseline.read_bytes()
+    replacement = instance_document()
+    replacement["work_kinds"][3]["models"].reverse()
+    read_bytes = Path.read_bytes
+    reads = []
+
+    def replace_after_read(path):
+        data = read_bytes(path)
+        if path == baseline:
+            reads.append(path)
+            if len(reads) == 1:
+                baseline.write_text(json.dumps(replacement), encoding="utf-8")
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", replace_after_read)
+    config = pool_config.load_pool_config(None, model_selection_guard=guard)
+    assert reads == [baseline]
+    assert config.read_sources[1].sha256 == hashlib.sha256(original).hexdigest()
+    assert pool_config.resolve_eligible_models(config, "docs") == tuple(instance_document()["work_kinds"][3]["models"])
+
+
+def test_absent_present_and_suppressed_provenance(tmp_path, guard):
+    complete = write_json(tmp_path / "complete.json", instance_document())
+    absent = pool_config.overrides.toolkit_override_path("pool-defaults.json")
+    config = pool_config.load_pool_config(complete, model_selection_guard=guard)
+    assert config.read_sources[1] == pool_config.ReadSource("baseline", absent, None)
+    absent.parent.mkdir(parents=True)
+    absent.write_bytes(b"{}")
+    config = pool_config.load_pool_config(complete, model_selection_guard=guard)
+    assert config.read_sources[1] == pool_config.ReadSource("baseline", absent, hashlib.sha256(b"{}").hexdigest())
+    config = pool_config.load_pool_config(None, defaults_path=complete, model_selection_guard=guard)
+    assert config.read_sources[1] == pool_config.ReadSource("baseline", None, None)
+    assert config.read_sources[2] == pool_config.ReadSource("overlay", None, None)
+    assert validate(instance_document()).read_sources == ()
+
+
+@pytest.mark.parametrize("layer", ["baseline", "overlay"])
+@pytest.mark.parametrize("contents", [{}, {"version": 1}], ids=["empty", "version-only"])
+def test_present_unchanged_layer_has_provenance(tmp_path, guard, layer, contents):
+    selected = pool_config.overrides.toolkit_override_path("pool-defaults.json") if layer == "baseline" else pool_config.pool_override_path()
+    selected.parent.mkdir(parents=True)
+    write_json(selected, contents)
+    complete = write_json(tmp_path / "complete.json", instance_document())
+    config = pool_config.load_pool_config(complete, model_selection_guard=guard) if layer == "baseline" else pool_config.load_pool_config(defaults_path=complete, model_selection_guard=guard)
+    source = config.read_sources[1 if layer == "baseline" else 2]
+    assert source.path == selected
+    assert source.sha256 == hashlib.sha256(selected.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("mode", ["empty-load", "placed-load", "direct"])
+@pytest.mark.parametrize("unknown", [False, True], ids=["known-keys", "unknown-key"])
+def test_final_empty_order(tmp_path, guard, mode, unknown):
+    document = neutral_document()
+    if unknown:
+        document["unknown"] = True
+    if mode == "direct":
+        call = lambda: validate(document)
+    elif mode == "placed-load":
+        baseline = pool_config.overrides.toolkit_override_path("pool-defaults.json")
+        baseline.parent.mkdir(parents=True)
+        write_json(baseline, {"disabled_pools": ["x"]})
+        write_json(pool_config.pool_override_path(), {"disabled_pools": [], **({"unknown": True} if unknown else {})})
+        call = lambda: pool_config.load_pool_config(model_selection_guard=guard)
+    else:
+        path = write_json(tmp_path / "neutral.json", document)
+        call = lambda: pool_config.load_pool_config(None, defaults_path=path)
+    with pytest.raises(PoolConfigError) as raised:
+        call()
+    if unknown:
+        assert "unknown field" in str(raised.value)
+    else:
+        assert type(raised.value) is PoolConfigError
+        assert raised.value.args == (pool_config.POOL_CONFIG_UNCONFIGURED_MESSAGE,)
+
+
+@pytest.mark.parametrize("boundary", ["load", "direct"])
+@pytest.mark.parametrize("fault,diagnostic", [
+    ("version", "version 2"), ("pools-null", "pools must be a JSON array"),
+    ("models-null", "models must be a JSON array"), ("both-null", "pools must be a JSON array"),
+    ("disabled", "disabled_pools[0] names the undeclared pool"),
+    ("override", "overrides[0].pool names the undeclared pool"),
+])
+def test_structure_and_references_precede_empty(tmp_path, guard, boundary, fault, diagnostic):
+    document = neutral_document()
+    if fault == "version":
+        document["version"] = 2
+    elif fault in ("pools-null", "models-null"):
+        document[fault.split("-")[0]] = None
+    elif fault == "both-null":
+        document.update(pools=None, models=None)
+    elif fault == "disabled":
+        document["disabled_pools"] = ["x"]
+    else:
+        document["overrides"] = [{"pool": "x", "policy": "protect", "until": "2026-12-01", "source": "test"}]
+    with pytest.raises(PoolConfigError) as raised:
+        if boundary == "load":
+            fixture = write_json(tmp_path / "neutral.json", document)
+            pool_config.load_pool_config(None, defaults_path=fixture, model_selection_guard=guard)
+        else:
+            validate(document)
+    assert diagnostic in str(raised.value)
+    assert raised.value.args != (pool_config.POOL_CONFIG_UNCONFIGURED_MESSAGE,)
+
+
+@pytest.mark.parametrize("candidate", [" OLD-FORGE ", " Old-Forge/Anvil "])
+def test_retired_candidate_normalization(candidate):
+    document = base_document()
+    document["models"][0]["id"] = candidate
+    with pytest.raises(PoolConfigError, match="pool_config_retired_pool"):
+        validate(document)
+
+
+@pytest.mark.parametrize("candidate", ["prefix-old-forge", "old-forge-suffix", "restricted::tool.1"])
+def test_live_lookalikes_are_not_retired(candidate):
+    document = base_document()
+    document["models"].append({"id": candidate, "pool": "big-a"})
+    assert candidate in validate(document).models_by_id
+
+
+def test_layer_retirement_cannot_be_laundered(monkeypatch, guard):
+    document = instance_document()
+    document["models"][0]["pool"] = "old-forge"
+    install_baseline(monkeypatch, document)
+    write_json(pool_config.pool_override_path(), {"models": [instance_document()["models"][0]]})
+    with pytest.raises(PoolConfigError, match="pool_config_retired_pool") as raised:
+        pool_config.load_pool_config(model_selection_guard=guard)
+    assert "baseline: models[0].pool" in str(raised.value)
+
+
+@pytest.mark.parametrize("boundary", ["policy", "direct"])
+@pytest.mark.parametrize("pattern", ["OLD-FORGE", "old?forge", "old[forge", "old]forge", "old\\forge", "old forge", "old\u0001forge", "oldéforge"],
+    ids=["uppercase", "question", "open-bracket", "close-bracket", "backslash", "space", "control", "non-ascii"])
+def test_pattern_language_at_each_boundary(tmp_path, boundary, pattern):
+    if boundary == "direct":
+        call = lambda: pool_config.validate_document(instance_document(), retired_pool_patterns=(pattern,))
+    else:
+        policy = {"version": 1, "rules": [{"kind": "retired", "patterns": [pattern], "refusal": "pool_config_retired_pool"}]}
+        script = tmp_path / "pattern.sh"
+        import shlex
+        script.write_text("model_retired_pool_policy() { printf '%s\\n' " + shlex.quote(json.dumps(policy)) + "; }\n", encoding="utf-8")
+        call = lambda: pool_config.read_retired_pool_policy(script)
+    with pytest.raises(PoolConfigError, match="normalized lowercase" if pattern == "OLD-FORGE" else "unsupported characters"):
+        call()
+
+
+@pytest.mark.parametrize("pattern,candidate", [("old-forge/*", "old-forge/nested/tool"), ("old-forge", "old-forge"), ("old-(forge)", "old-(forge)"), ("old-{forge}", "old-{forge}")])
+def test_literal_and_star_patterns(pattern, candidate):
+    document = base_document()
+    document["models"][0]["id"] = candidate
+    with pytest.raises(PoolConfigError, match="pool_config_retired_pool"):
+        pool_config.validate_document(document, retired_pool_patterns=(pattern,))
+    document = base_document()
+    document["models"].append({"id": "old-forge", "pool": "big-a"})
+    assert pool_config.validate_document(document, retired_pool_patterns=("old-(forge)", "old-{forge}")).models_by_id["old-forge"].pool == "big-a"
+
+
+def test_three_layer_overlay_order_and_append(monkeypatch, guard):
+    install_baseline(monkeypatch)
+    write_json(pool_config.pool_override_path(), pool_config.read_document(FIXTURES / "override.json"))
+    accepted = pool_config.load_pool_config(model_selection_guard=guard)
+    assert [pool.id for pool in accepted.pools] == ["p1", "p2", "s1", "s2", "local"]
+    assert pool_config.resolve_eligible_models(accepted, "docs") == ("glass::prism.2", "forge::anvil.8")
+    assert pool_config.resolve_eligible_models(accepted, "triage") == ("local::tool.1", "forge::anvil.8")
+
+
+@pytest.mark.parametrize("unknown", [False, True], ids=["empty", "unknown"])
+def test_overwritten_placements_read_policy_once(guard, unknown):
+    baseline = pool_config.overrides.toolkit_override_path("pool-defaults.json")
+    baseline.parent.mkdir(parents=True)
+    write_json(baseline, {"disabled_pools": ["x"]})
+    write_json(pool_config.pool_override_path(), {"disabled_pools": [], **({"unknown": True} if unknown else {})})
+    log = guard.with_suffix(".calls")
+    import shlex
+    text = guard.read_text(encoding="utf-8")
+    guard.write_text(text.replace("model_retired_pool_policy() {", "model_retired_pool_policy() { echo policy >> " + shlex.quote(str(log)) + ";"), encoding="utf-8")
+    with pytest.raises(PoolConfigError) as raised:
+        pool_config.load_pool_config(model_selection_guard=guard)
+    assert log.read_text(encoding="utf-8").splitlines() == ["policy"]
+    if unknown:
+        assert "unknown field" in str(raised.value)
+    else:
+        assert raised.value.args == (pool_config.POOL_CONFIG_UNCONFIGURED_MESSAGE,)
+
+
+@pytest.mark.parametrize("boundary", ["direct", "load"])
+def test_retirement_precedes_unknown_at_both_boundaries(tmp_path, guard, boundary):
+    document = instance_document()
+    document.update(disabled_pools=["old-forge"], unknown=True)
+    with pytest.raises(PoolConfigError, match="pool_config_retired_pool"):
+        if boundary == "direct":
+            validate(document)
+        else:
+            fixture = write_json(tmp_path / "retired.json", document)
+            pool_config.load_pool_config(None, defaults_path=fixture, model_selection_guard=guard)
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "1e999"])
+def test_literal_reader_rejects_nonfinite_json(tmp_path, number):
+    path = tmp_path / "nonfinite.json"
+    path.write_text('{"version":1,"note":' + number + '}', encoding="utf-8")
+    with pytest.raises(PoolConfigError, match="not valid JSON"):
+        pool_config.read_document(path)
+
+
+@pytest.mark.parametrize("patterns,diagnostic", [
+    (None, "nonempty tuple"), ([], "nonempty tuple"), ((), "nonempty tuple"),
+    (("",), "nonempty string"), ((None,), "nonempty string"),
+    (("old-forge", "old-forge"), "distinct"),
+], ids=["none", "list", "empty", "empty-string", "non-string", "duplicate"])
+def test_direct_patterns_require_explicit_valid_tuple(patterns, diagnostic):
+    with pytest.raises(PoolConfigError, match=diagnostic):
+        pool_config.validate_document(instance_document(), retired_pool_patterns=patterns)

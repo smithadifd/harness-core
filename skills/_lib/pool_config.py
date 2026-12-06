@@ -1,161 +1,19 @@
 #!/usr/bin/env python3
-"""pool_config.py — the portable provider-pool inventory and work-kind fit
-table, with shipped defaults.
+"""Explicit instance pool inventory and deterministic work-kind eligibility.
 
-WHY THIS EXISTS
----------------
-Model choice used to be re-derived in prose, from memory, once per run. That
-is expensive, it drifts, and it is not portable: the answer depended on who
-was reading which document that day. This module makes it a typed, validated
-configuration document instead, so the question "which models may take this
-kind of work, in which order?" is answered by data the user owns and by one
-deterministic function.
+The packaged seed contains only version-one work-kind names. At call time the
+loader reads the seed, an optional instance baseline, and an optional sparse
+overlay. Entries replace whole by id in stable order; only pool billing is
+inherited from the preceding effective layer. Malformed present data refuses.
 
-The configuration declares model fit, pool tiers, spend policy, and optional
-protected headroom:
+Configured inventory requires a caller-supplied guard exporting retired policy.
+Direct validation takes explicit trusted patterns and never invokes a process.
+Family identity and non-Claude selector syntax belong to that same guard, not
+to serving-route names. Unknown family never establishes independence.
 
-  * **the models a user actually has** (`models[]`, each naming its pool),
-  * **which pools are primary and which are secondary** (`pools[].tier`),
-  * **how each pool is spent** (`pools[].policy`, with dated `overrides[]`),
-  * **an optional protected amount of a primary pool's quota**
-    (`pools[].protected_headroom_percent`), and
-  * **work-kind preferences** (`work_kinds[]`, an ordered list of model ids
-    per kind of work).
-
-`pool-defaults.json` beside this file ships defaults for all four.  With no
-explicit path, `load_pool_config()` also reads the optional per-user
-`pool-config.json` location defined by `overrides.py` at run time.  An absent
-file leaves every shipped default in place; every present entry is
-overridable.
-
-WHAT THIS MODULE DELIBERATELY IS NOT
-------------------------------------
-* **It never reads a live quota meter.** Resolution is a pure function of the
-  document and the work kind — no clock, no network, no environment. Capacity
-  is a later, separate input; this file is the eligibility surface it is
-  applied to, and the ordering here does not move when a meter does.
-* **It never models scheduled or unattended jobs.** No job, schedule or
-  calendar value is an input anywhere in this file, by construction: the one
-  resolution entry point takes a configuration and a work kind and nothing
-  else. Coupling a user's own background jobs into a configuration other
-  people are meant to install was ruled out explicitly.
-* **It never degrades to a default on bad input.** This is the one place
-  where this module's posture is the OPPOSITE of `skills/_lib/config_path.py`
-  next door. That helper reads a single optional path key and degrades to a
-  documented literal when the file is missing or malformed, because "no
-  override" and "a broken override" resolve to the same safe value there.
-  Here they do not: silently falling back to a shipped default would choose a
-  PROVIDER POOL the user never asked for, and spend real money in it. So every
-  malformed, missing or unknown field raises `PoolConfigError` with a message
-  that names the field, and nothing is resolved.
-
-THE ORDERING RULES (material — read before editing)
----------------------------------------------------
-1. **Fit before capacity.** A work kind's list is the set of models that fit
-   that work. A model not named for the kind is never eligible for it, no
-   matter how much quota its pool has. Quota may reorder or skip entries
-   further down the line; it may never add one.
-2. **The declared order is the order.** `resolve_eligible_models` returns the
-   work kind's models in the order the document declares them, minus any whose
-   pool the user disabled. Same document plus same work kind gives the same
-   tuple on every machine, every time.
-3. **A secondary pool never covers for another secondary pool.** A work kind's
-   eligible order may draw on at most ONE secondary pool; falling back from
-   one small pool into another small pool drains both faster and buys nothing.
-   The list is read as a fallback chain, so two secondary pools in one chain
-   IS one covering for the other.
-4. **Every work kind keeps a primary-pool lane.** After the user's disabled
-   pools are applied, each work kind must still resolve to at least one model
-   in a primary pool — that is where a small pool falls back to, and it is why
-   a big pool is never left idle by rule.
-
-Rules 3 and 4 are enforced at load time, against the ENABLED set (what
-actually resolves), and each failure names the work kind and the pools.
-
-DOCUMENT SHAPE
---------------
-```json
-{
-  "version": 1,
-  "pools": [
-    {"id": "claude", "tier": "primary", "billing": "quota",
-     "windows": ["5h", "7d"], "policy": "pace",
-     "protected_headroom_percent": 10, "note": "optional prose"},
-    {"id": "work-api", "tier": "primary", "billing": "api", "ceiling": 12}
-  ],
-  "overrides": [{"pool": "claude", "policy": "protect",
-                 "until": "2026-10-02", "source": "quota review"}],
-  "models": [{"id": "claude-opus-5-5", "pool": "claude"},
-             {"id": "api-model", "pool": "work-api",
-              "price": {"usd_per_mtok": 9.5, "as_of": "2026-10-21"}}],
-  "work_kinds": [{"id": "hard_build", "models": ["claude-opus-5-5"]}],
-  "disabled_pools": ["xai-grok"]
-}
-```
-
-`protected_headroom_percent` is optional, is only accepted on a PRIMARY pool,
-and is NOT set by the shipped defaults: a protected amount exists only where a
-user's own configuration sets one. This module carries it as typed data and
-does not itself spend or withhold anything.
-
-`policy` defaults to `pace` for primary pools and `spend-down` for secondary
-pools. Protected headroom requires `pace` or `protect`. An override applies
-through its ISO `until` date, inclusive. Resolution
-requires an explicit `as_of` date and reports expired overrides separately.
-
-BILLING SHAPES
---------------
-Every pool declares `billing`, which is required and is either `quota` or
-`api`. The two shapes are first-class and exclusive:
-
-* A **`quota`** pool is what this module has always modelled: `windows`,
-  `policy`, optional `protected_headroom_percent`. It carries no `ceiling`.
-* An **`api`** pool is metered in dollars and has no quota. It carries NO
-  `windows`, `policy` or `protected_headroom_percent` (each is refused by
-  name), and an optional `ceiling`: the highest `price` it will pay for one
-  model, in the same unit as `price`. Every model in an `api` pool declares a
-  dated `price`, `{"usd_per_mtok": <number >= 0>, "as_of": "YYYY-MM-DD"}`
-  (a blended USD price per million tokens, read on that date); a model in a
-  `quota` pool carries none. `tier` is still required on both shapes, so the
-  ordering rules below hold unchanged.
-
-The pick on an `api` pool is `cheapest_within_ceiling`: of the models a work
-kind lists in that pool, those priced at or under the ceiling, cheapest first,
-a tie going to the work kind's declared order. This module only supplies that
-ordering; the work-kind model picker applies it.
-
-OVERRIDE SEMANTICS
-------------------
-`load_pool_config()` discovers the well-known optional override at read time;
-`load_pool_config(path)` reads an explicit file, and
-`load_pool_config(None)` deliberately reads shipped defaults only.
-
-Either override merges over the shipped defaults **per entry, by id**: an
-entry whose `id` matches a shipped entry replaces that entry WHOLE (never a
-field-level merge, which would leave a half-specified pool), keeping its
-position; an entry with a new id is appended in the order the user wrote it.
-Top-level keys that are not one of the three entry sections (`version`,
-`note`, `disabled_pools`) are replaced outright. A user who does not have one
-of the shipped pools names it in `disabled_pools` rather than rewriting the
-sections that mention it.
-
-One field is inherited across that whole-entry replacement: a pool entry that
-names a shipped pool and does not repeat `billing` takes the shipped pool's
-`billing` (`load_pool_config` does this after merging). A user therefore never
-has to restate the billing shape to tweak a shipped pool, while a NEW pool, or
-a pool that exists in no shipped default, must declare `billing` itself: the
-merged document is what is refused, never a partial override.
-
-RETIRED POOLS
--------------
-A pool the user no longer has is retired: the OpenCode Go account was
-discontinued, so `opencode-go` is no longer a pool and `opencode-go/*` is no
-longer a model route. A document that still names either, anywhere (a pool, a
-model id or its pool, a work kind's model list, `disabled_pools`, or an
-override), is refused by name with `pool_config_retired_pool`. It is never
-silently ignored, because a stale entry would otherwise look like a live lane.
-
-Python 3 stdlib only. No network, no subprocess, no third-party imports.
+Every enabled work kind retains a primary lane and at most one secondary pool.
+Resolution reads no clock, meter or network. Guard calls are explicit, bounded
+subprocesses; no inventory, guard, policy or engine is inferred.
 """
 
 from __future__ import annotations
@@ -163,17 +21,23 @@ from __future__ import annotations
 import argparse
 from datetime import date
 import importlib.util
+import hashlib
+import json
 import math
+import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from fnmatch import fnmatchcase
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 SHIPPED_DEFAULTS_PATH = Path(__file__).resolve().parent / "pool-defaults.json"
 _DISCOVER_OVERRIDE = object()
+_DISCOVER_DEFAULTS = object()
+_GUARD_TIMEOUT_SECONDS = 10.0
 
 _overrides_spec = importlib.util.spec_from_file_location(
     "pool_config_overrides", Path(__file__).with_name("overrides.py")
@@ -215,7 +79,8 @@ _PREFIX = "pool config: "
 
 # The stable refusal token for a document that names a retired pool.
 RETIRED_POOL_REFUSAL = "pool_config_retired_pool"
-RETIRED_POOLS = ("opencode-go",)
+POOL_CONFIG_UNCONFIGURED = "pool_config_unconfigured"
+POOL_CONFIG_UNCONFIGURED_MESSAGE = "pool config: pool_config_unconfigured: no inventory is configured"
 
 
 class PoolConfigError(ValueError):
@@ -293,6 +158,13 @@ class EffectivePolicy:
 
 
 @dataclass(frozen=True)
+class ReadSource:
+    layer: str
+    path: Optional[Path]
+    sha256: Optional[str]
+
+
+@dataclass(frozen=True)
 class PoolConfig:
     """A validated configuration. Every invariant this module enforces already
     held when this object was constructed."""
@@ -304,6 +176,7 @@ class PoolConfig:
     disabled_pools: Tuple[str, ...] = ()
     note: Optional[str] = None
     overrides: Tuple[PolicyOverride, ...] = ()
+    read_sources: Tuple[ReadSource, ...] = ()
 
     @property
     def pools_by_id(self) -> Mapping[str, Pool]:
@@ -331,14 +204,53 @@ class PoolConfig:
 # --------------------------------------------------------------------------
 
 
-def read_document(path: Union[str, Path]) -> Dict[str, Any]:
-    """Read one required JSON object through the shared overrides reader."""
+def _json_object(text: str, where: str) -> Dict[str, Any]:
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError(f"duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    def nonfinite(value):
+        raise ValueError(f"nonfinite JSON number {value}")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("nonfinite JSON number")
+        return number
+
     try:
-        data = overrides.read_json_object(path)
-    except overrides.OverrideError as exc:
-        raise PoolConfigError(f"{_PREFIX}{exc}") from exc
-    assert data is not None
-    return data
+        document = json.loads(text, object_pairs_hook=pairs, parse_constant=nonfinite, parse_float=finite_float)
+    except ValueError as exc:
+        raise PoolConfigError(f"{where} is not valid JSON ({exc})") from exc
+    if not isinstance(document, dict):
+        raise PoolConfigError(f"{where} did not parse to a JSON object (got {type(document).__name__})")
+    return document
+
+
+def _read_snapshot(path: Path, *, missing_ok: bool = False):
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError as exc:
+        if missing_ok and not path.is_symlink():
+            return None, None
+        raise PoolConfigError(f"{_PREFIX}could not read the configuration file {path} ({exc})") from exc
+    except OSError as exc:
+        raise PoolConfigError(f"{_PREFIX}could not read the configuration file {path} ({exc})") from exc
+    try:
+        text = data.decode("utf-8")
+    except UnicodeError as exc:
+        raise PoolConfigError(f"{_PREFIX}{path} is not valid UTF-8 ({exc})") from exc
+    return _json_object(text, f"{_PREFIX}{path}"), hashlib.sha256(data).hexdigest()
+
+
+def read_document(path: Union[str, Path]) -> Dict[str, Any]:
+    """Read a literal required object and strictly parse its one byte snapshot."""
+    document, _digest = _read_snapshot(Path(path))
+    return document
 
 
 def merge_documents(
@@ -439,28 +351,74 @@ def _reject_duplicate(seen: Dict[str, int], value: str, where: str, what: str) -
 # --------------------------------------------------------------------------
 
 
-def validate_document(document: Mapping[str, Any]) -> PoolConfig:
-    """Turn a merged document into a `PoolConfig`, or raise `PoolConfigError`
-    naming the first field that fails."""
+def _validate_structure(document: Mapping[str, Any], *, complete: bool) -> None:
     _require_mapping(document, "the configuration document")
-    _reject_retired_pools(document)
+    _optional_note(document, "the configuration document")
+    if complete and "version" not in document:
+        raise PoolConfigError(f"{_PREFIX}the configuration document is missing required field 'version'")
+    if "version" in document:
+        version = document["version"]
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise PoolConfigError(f"{_PREFIX}version must be an integer, got {version!r}")
+        if version != SUPPORTED_VERSION:
+            raise PoolConfigError(f"{_PREFIX}version {version} is not supported — this reader understands version {SUPPORTED_VERSION}")
+    for section in ENTRY_SECTIONS:
+        if section not in document:
+            if complete:
+                raise PoolConfigError(f"{_PREFIX}the configuration document is missing required field '{section}'")
+            continue
+        entries = document[section]
+        if not isinstance(entries, list):
+            raise PoolConfigError(f"{_PREFIX}{section} must be a JSON array, got {type(entries).__name__}")
+        for index, entry in enumerate(entries):
+            where = f"{section}[{index}]"
+            _require_mapping(entry, where)
+            _require_string(entry, "id", where)
+            if section == "work_kinds":
+                if "models" not in entry:
+                    raise PoolConfigError(f"{_PREFIX}{where} is missing required field 'models'")
+                if not isinstance(entry["models"], list):
+                    raise PoolConfigError(f"{_PREFIX}{where}.models must be a JSON array")
+                for position, model_id in enumerate(entry["models"]):
+                    if not isinstance(model_id, str) or not model_id.strip():
+                        raise PoolConfigError(f"{_PREFIX}{where}.models[{position}] must be a non-empty string, got {model_id!r}")
+    for section in ("disabled_pools", "overrides"):
+        if section in document and not isinstance(document[section], list):
+            raise PoolConfigError(f"{_PREFIX}{section} must be a JSON array")
+
+
+def _validate_layer(document: Mapping[str, Any], layer: str) -> None:
+    try:
+        _validate_structure(document, complete=False)
+        for section, what in zip(ENTRY_SECTIONS, ("pool id", "model id", "work kind")):
+            seen: Dict[str, int] = {}
+            for index, entry in enumerate(document.get(section, ())):
+                _reject_duplicate(seen, entry["id"], f"{section}[{index}]", what)
+                seen[entry["id"]] = index
+    except PoolConfigError as exc:
+        raise PoolConfigError(f"{_PREFIX}{layer} layer: {exc}") from exc
+
+
+def _reject_empty_inventory(document: Mapping[str, Any]) -> None:
+    _validate_structure(document, complete=True)
+    if document["pools"] == []:
+        _validate_disabled_pools(document, ())
+        _validate_overrides(document, ())
+    if (document["pools"] == [] and document["models"] == []
+            and all(kind["models"] == [] for kind in document["work_kinds"])):
+        raise PoolConfigError(POOL_CONFIG_UNCONFIGURED_MESSAGE)
+
+
+def validate_document(
+    document: Mapping[str, Any], *, retired_pool_patterns: Tuple[str, ...]
+) -> PoolConfig:
+    """Validate literal data using explicit trusted retired-policy patterns."""
+    _validate_patterns(retired_pool_patterns, f"{_PREFIX}retired_pool_patterns")
+    _require_mapping(document, "the configuration document")
+    _reject_retired_pools(document, retired_pool_patterns)
     _reject_unknown_keys(document, TOP_LEVEL_KEYS, "the configuration document")
-
-    if "version" not in document:
-        raise PoolConfigError(
-            f"{_PREFIX}the configuration document is missing required field 'version'"
-        )
+    _reject_empty_inventory(document)
     version = document["version"]
-    if isinstance(version, bool) or not isinstance(version, int):
-        raise PoolConfigError(
-            f"{_PREFIX}version must be an integer, got {version!r}"
-        )
-    if version != SUPPORTED_VERSION:
-        raise PoolConfigError(
-            f"{_PREFIX}version {version} is not supported — this reader "
-            f"understands version {SUPPORTED_VERSION}"
-        )
-
     note = _optional_note(document, "the configuration document")
     pools = _validate_pools(document)
     models = _validate_models(document, pools)
@@ -481,40 +439,51 @@ def validate_document(document: Mapping[str, Any]) -> PoolConfig:
     return config
 
 
-def _names_retired_pool(value: Any) -> bool:
-    return isinstance(value, str) and any(
-        value == retired or value.startswith(f"{retired}/") for retired in RETIRED_POOLS
-    )
+def _validate_patterns(patterns: Tuple[str, ...], where: str) -> None:
+    if not isinstance(patterns, tuple) or not patterns:
+        raise PoolConfigError(f"{where}: patterns must be a nonempty tuple")
+    seen = set()
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern:
+            raise PoolConfigError(f"{where}: pattern must be a nonempty string")
+        if pattern != pattern.strip().lower():
+            raise PoolConfigError(f"{where}: pattern must be normalized lowercase")
+        if any(not 0x21 <= ord(char) <= 0x7e or char in "?[]\\" for char in pattern):
+            raise PoolConfigError(f"{where}: pattern uses unsupported characters")
+        if pattern in seen:
+            raise PoolConfigError(f"{where}: patterns must be distinct")
+        seen.add(pattern)
 
 
-def _reject_retired_pools(document: Mapping[str, Any]) -> None:
-    """Refuse, by name, any reference to a retired pool or one of its models."""
-
-    def refuse(where: str, value: Any) -> None:
-        raise PoolConfigError(
-            f"{_PREFIX}{RETIRED_POOL_REFUSAL}: {where} names {value!r}, which is a "
-            f"retired pool (retired pools are {list(RETIRED_POOLS)}) — remove it"
-        )
-
+def _retirement_placements(document: Mapping[str, Any]):
     for section, field in (
         ("pools", "id"), ("models", "id"), ("models", "pool"), ("overrides", "pool"),
     ):
         entries = document.get(section)
-        if not isinstance(entries, list):
-            continue
-        for index, entry in enumerate(entries):
-            if isinstance(entry, dict) and _names_retired_pool(entry.get(field)):
-                refuse(f"{section}[{index}].{field}", entry[field])
+        for index, entry in enumerate(entries if isinstance(entries, list) else ()):
+            if isinstance(entry, dict) and isinstance(entry.get(field), str):
+                yield f"{section}[{index}].{field}", entry[field]
     kinds = document.get("work_kinds")
     for index, entry in enumerate(kinds if isinstance(kinds, list) else ()):
         listed = entry.get("models") if isinstance(entry, dict) else None
         for position, model_id in enumerate(listed if isinstance(listed, list) else ()):
-            if _names_retired_pool(model_id):
-                refuse(f"work_kinds[{index}].models[{position}]", model_id)
+            if isinstance(model_id, str):
+                yield f"work_kinds[{index}].models[{position}]", model_id
     disabled = document.get("disabled_pools")
     for index, pool_id in enumerate(disabled if isinstance(disabled, list) else ()):
-        if _names_retired_pool(pool_id):
-            refuse(f"disabled_pools[{index}]", pool_id)
+        if isinstance(pool_id, str):
+            yield f"disabled_pools[{index}]", pool_id
+
+
+def _reject_retired_pools(
+    document: Mapping[str, Any], patterns: Tuple[str, ...], layer: str = ""
+) -> None:
+    for where, value in _retirement_placements(document):
+        if any(fnmatchcase(value.strip().lower(), pattern) for pattern in patterns):
+            raise PoolConfigError(
+                f"{_PREFIX}{RETIRED_POOL_REFUSAL}: {layer + ': ' if layer else ''}{where} "
+                f"names {value!r}, which is a retired pool — remove it"
+            )
 
 
 def _validate_pools(document: Mapping[str, Any]) -> Tuple[Pool, ...]:
@@ -938,28 +907,60 @@ def _inherit_pool_billing(
 def load_pool_config(
     override_path: Optional[Union[str, Path]] | object = _DISCOVER_OVERRIDE,
     *,
-    defaults_path: Union[str, Path] = SHIPPED_DEFAULTS_PATH,
+    defaults_path: Union[str, Path] | object = _DISCOVER_DEFAULTS,
+    model_selection_guard: Union[str, Path, None] = None,
 ) -> PoolConfig:
-    """Load shipped defaults plus a discovered or explicit user document.
+    """Read seed, optional instance baseline, and optional overlay at call time.
 
-    With no argument, the optional well-known override is read at call time.
-    An explicit ``None`` selects shipped defaults only.  Every malformed
-    present document raises `PoolConfigError` naming the path.
+    Explicit defaults suppress baseline discovery. Explicit override None
+    suppresses only the overlay. Every selected file has exact-byte provenance.
     """
-    defaults = read_document(defaults_path)
-    document = defaults
-    if override_path is _DISCOVER_OVERRIDE:
-        try:
-            override = overrides.read_json_object(pool_override_path(), missing_ok=True)
-        except overrides.OverrideError as exc:
-            raise PoolConfigError(f"{_PREFIX}{exc}") from exc
-        if override is not None:
-            document = _inherit_pool_billing(defaults, merge_documents(defaults, override))
-    elif override_path is not None:
-        document = _inherit_pool_billing(
-            defaults, merge_documents(defaults, read_document(override_path))
-        )
-    return validate_document(document)
+    if defaults_path is None:
+        raise PoolConfigError(f"{_PREFIX}defaults_path must be a file path, not None")
+    discover_defaults = defaults_path is _DISCOVER_DEFAULTS
+    seed_path = SHIPPED_DEFAULTS_PATH if discover_defaults else Path(defaults_path)
+    baseline_path = overrides.toolkit_override_path("pool-defaults.json") if discover_defaults else None
+    overlay_path = pool_override_path() if override_path is _DISCOVER_OVERRIDE else (
+        None if override_path is None else Path(override_path)
+    )
+    seed, seed_digest = _read_snapshot(seed_path)
+    _validate_layer(seed, "seed")
+    baseline, baseline_digest = (
+        _read_snapshot(baseline_path, missing_ok=True) if baseline_path is not None else (None, None)
+    )
+    if baseline is not None:
+        _validate_layer(baseline, "baseline")
+    overlay, overlay_digest = (
+        _read_snapshot(overlay_path, missing_ok=override_path is _DISCOVER_OVERRIDE)
+        if overlay_path is not None else (None, None)
+    )
+    if overlay is not None:
+        _validate_layer(overlay, "overlay")
+    document = seed
+    if baseline is not None:
+        document = _inherit_pool_billing(document, merge_documents(document, baseline))
+    if overlay is not None:
+        document = _inherit_pool_billing(document, merge_documents(document, overlay))
+    layers = (("seed", seed), ("baseline", baseline), ("overlay", overlay))
+    if not any(next(_retirement_placements(layer), None) is not None
+               for _name, layer in layers if layer is not None):
+        for _name, layer in layers:
+            if layer is not None:
+                _reject_unknown_keys(layer, TOP_LEVEL_KEYS, "the configuration document")
+        _reject_empty_inventory(document)
+    patterns = read_retired_pool_policy(model_selection_guard)
+    for name, layer in layers:
+        if layer is not None:
+            _reject_retired_pools(layer, patterns, name)
+    for _name, layer in layers:
+        if layer is not None:
+            _reject_unknown_keys(layer, TOP_LEVEL_KEYS, "the configuration document")
+    config = validate_document(document, retired_pool_patterns=patterns)
+    return replace(config, read_sources=(
+        ReadSource("seed", seed_path, seed_digest),
+        ReadSource("baseline", baseline_path, baseline_digest),
+        ReadSource("overlay", overlay_path, overlay_digest),
+    ))
 
 
 def resolve_eligible_models(config: PoolConfig, work_kind: str) -> Tuple[str, ...]:
@@ -1035,17 +1036,6 @@ def effective_policy(config: PoolConfig, pool_id: str, as_of: date) -> Effective
 
 REVIEW_KINDS = ("review", "second_review")
 UNKNOWN_FAMILY = "unknown"
-_FAMILY_PREFIXES = (
-    ("claude-", "anthropic"),
-    ("gpt-", "openai"),
-    ("chatgpt-", "openai"),
-    ("codex-", "openai"),
-    ("grok-", "xai"),
-    ("gemini-", "google"),
-    ("glm-", "zhipu"),
-    ("kimi-", "moonshot"),
-    ("deepseek-", "deepseek"),
-)
 
 
 @dataclass(frozen=True)
@@ -1061,19 +1051,82 @@ class Assurance:
         return "; ".join(self.reasons)
 
 
-def model_family(model_id: str) -> str:
-    """The family that trains a model, read from the model NAME after any
-    provider prefix, so the route that serves it never changes the answer. A
-    name that is not recognised is `unknown`, which never counts as an
-    outside family."""
-    name = model_id.rsplit("/", 1)[-1].lower()
-    for candidate in name.split("."):
-        for prefix, family in _FAMILY_PREFIXES:
-            if candidate.startswith(prefix):
-                return family
-        if len(candidate) > 1 and candidate[0] == "o" and candidate[1].isdigit():
-            return "openai"
-    return UNKNOWN_FAMILY
+def _guard_path(model_selection_guard) -> Path:
+    if model_selection_guard is None:
+        raise ModelSelectionGuardUnsetError(
+            "model_selection_guard: the path to the model-selection script is required"
+        )
+    return Path(model_selection_guard)
+
+
+def _safe_line(text: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", text).strip()
+
+
+def _run_guard(guard, operation: str, *args: str, statuses=(0,)):
+    path = _guard_path(guard)
+    prefix = f"{_PREFIX}guard {operation}: "
+    env = {key: os.environ[key] for key in (
+        "PATH", "HOME", "XDG_CONFIG_HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"
+    ) if key in os.environ}
+    program = (
+        'source "$1" || exit 125\n'
+        'declare -F "$2" >/dev/null || exit 126\n'
+        'operation=$2\nshift 2\n"$operation" "$@"'
+    )
+    try:
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", program, "pool-guard", str(path), operation, *args],
+            capture_output=True, env=env, timeout=_GUARD_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PoolConfigError(prefix + "timeout") from exc
+    except OSError as exc:
+        raise PoolConfigError(prefix + _safe_line(str(exc))) from exc
+    if result.returncode not in statuses:
+        diagnostic = result.stderr.decode("utf-8", errors="replace")
+        raise PoolConfigError(prefix + f"exit {result.returncode}: " + _safe_line(diagnostic))
+    try:
+        stdout = result.stdout.decode("utf-8")
+    except UnicodeError as exc:
+        raise PoolConfigError(prefix + "stdout is not valid UTF-8") from exc
+    return result.returncode, stdout
+
+
+def read_retired_pool_policy(model_selection_guard) -> Tuple[str, ...]:
+    operation = "model_retired_pool_policy"
+    _status, stdout = _run_guard(model_selection_guard, operation)
+    where = f"{_PREFIX}guard {operation}: "
+    if not stdout.startswith("{") or not stdout.endswith("}\n"):
+        raise PoolConfigError(where + "expected one JSON object plus newline")
+    document = _json_object(stdout, where)
+    if set(document) != {"version", "rules"}:
+        raise PoolConfigError(where + "expected exact version/rules keys")
+    if type(document["version"]) is not int or document["version"] != 1:
+        raise PoolConfigError(where + "version must be integer 1")
+    rules = document["rules"]
+    if not isinstance(rules, list) or len(rules) != 1:
+        raise PoolConfigError(where + "expected exactly one retired rule")
+    rule = rules[0]
+    if not isinstance(rule, dict) or set(rule) != {"kind", "patterns", "refusal"}:
+        raise PoolConfigError(where + "expected exact kind/patterns/refusal rule keys")
+    if rule["kind"] != "retired":
+        raise PoolConfigError(where + "expected retired rule")
+    if rule["refusal"] != RETIRED_POOL_REFUSAL:
+        raise PoolConfigError(where + "invalid retired refusal")
+    if not isinstance(rule["patterns"], list):
+        raise PoolConfigError(where + "patterns must be an array")
+    patterns = tuple(rule["patterns"])
+    _validate_patterns(patterns, where)
+    return patterns
+
+
+def model_family(model_id: str, *, model_selection_guard=None) -> str:
+    """Read exact training-family identity from the supplied trusted guard."""
+    _status, stdout = _run_guard(model_selection_guard, "model_identity_family", model_id)
+    if re.fullmatch(r"[a-z][a-z0-9-]*\n", stdout) is None:
+        raise PoolConfigError(f"{_PREFIX}guard model_identity_family: invalid family token")
+    return stdout[:-1]
 
 
 def _promoted_models(config: PoolConfig, shipped: PoolConfig, work_kind: str) -> Tuple[str, ...]:
@@ -1094,45 +1147,38 @@ def _promoted_models(config: PoolConfig, shipped: PoolConfig, work_kind: str) ->
     return tuple(promoted)
 
 
+def _guard_decision(guard: Path, operation: str, model_id: str) -> bool:
+    status, stdout = _run_guard(guard, operation, model_id, statuses=(0, 1))
+    if stdout != "":
+        raise PoolConfigError(f"{_PREFIX}guard {operation}: expected empty stdout")
+    return status == 0
+
+
 def _review_model_can_run(model_id: str, guard: Path) -> bool:
-    if not (
-        re.fullmatch(r"claude-[a-z0-9][a-z0-9.-]*(?:\[1m\])?", model_id)
-        or (
-            model_id != "provider/model"
-            and re.fullmatch(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._:-]*", model_id)
-        )
-    ):
-        return False
-    result = subprocess.run(
-        ["bash", "-c", 'source "$1"; model_selection_check "$2"', "review", str(guard), model_id],
-        capture_output=True,
-    )
-    return result.returncode == 0
+    if not re.fullmatch(r"claude-[a-z0-9][a-z0-9.-]*(?:\[1m\])?", model_id):
+        if not _guard_decision(guard, "model_selector_drivable", model_id):
+            return False
+    return _guard_decision(guard, "model_selection_check", model_id)
 
 
 def row_assurance(
     config: PoolConfig,
-    shipped: PoolConfig,
+    shipped: Optional[PoolConfig],
     work_kind: str,
     builder_model: str,
     unavailable_pools: Tuple[str, ...] = (),
     *,
     model_selection_guard: Union[str, Path, None] = None,
 ) -> Assurance:
-    """Label one row. Reduced when no review or second_review model outside the
-    builder's family can run, or when the user's configuration ranks a model
-    above the shipped order for the row's work kind. Never raises on a lost
-    assurance; an undeclared work kind still raises, and so does a missing
-    ``model_selection_guard`` (the caller supplies the path to the
-    model-selection script that decides whether a review model can run)."""
-    if model_selection_guard is None:
-        raise ModelSelectionGuardUnsetError(
-            "model_selection_guard: the path to the model-selection script is required"
-        )
-    guard = Path(model_selection_guard)
+    """Advisory independence and promotion checks against the effective baseline.
+
+    An absent baseline cannot prove promotion absence. Broken guard contracts
+    raise; reduced assurance alone never denies a valid configuration.
+    """
+    guard = _guard_path(model_selection_guard)
     resolve_eligible_models(config, work_kind)
     reasons: List[str] = []
-    builder_family = model_family(builder_model)
+    builder_family = model_family(builder_model, model_selection_guard=guard)
     outside: List[str] = []
     for kind in REVIEW_KINDS:
         if kind not in config.work_kinds_by_id:
@@ -1140,7 +1186,7 @@ def row_assurance(
         for model_id in resolve_eligible_models(config, kind):
             if config.models_by_id[model_id].pool in unavailable_pools or not _review_model_can_run(model_id, guard):
                 continue
-            family = model_family(model_id)
+            family = model_family(model_id, model_selection_guard=guard)
             if builder_family != UNKNOWN_FAMILY and family not in (builder_family, UNKNOWN_FAMILY):
                 outside.append(model_id)
             break
@@ -1152,7 +1198,11 @@ def row_assurance(
             reasons.append(
                 f"no review model outside the {builder_family} family can run"
             )
-    promoted = _promoted_models(config, shipped, work_kind)
+    if shipped is None:
+        reasons.append("promotion assurance unavailable without a configured baseline")
+        promoted = ()
+    else:
+        promoted = _promoted_models(config, shipped, work_kind)
     if promoted:
         safe_ids = (re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", model_id) for model_id in promoted)
         reasons.append(
@@ -1182,7 +1232,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--config",
         default=None,
-        help="optional user configuration merged over the shipped defaults",
+        help="explicit overlay merged over the instance baseline and neutral seed",
+    )
+    parser.add_argument(
+        "--model-selection-guard",
+        help="caller-supplied guard exporting retired policy and model identity",
     )
     return parser
 
@@ -1191,9 +1245,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         config = (
-            load_pool_config()
+            load_pool_config(model_selection_guard=args.model_selection_guard)
             if args.config is None
-            else load_pool_config(args.config)
+            else load_pool_config(args.config, model_selection_guard=args.model_selection_guard)
         )
         for model_id in resolve_eligible_models(config, args.work_kind):
             print(model_id)
