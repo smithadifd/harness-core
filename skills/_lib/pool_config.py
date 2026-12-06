@@ -1064,37 +1064,73 @@ def _safe_line(text: str) -> str:
 
 
 def _run_guard(guard, operation: str, *args: str, statuses=(0,)):
-    path = _guard_path(guard).absolute()
+    path = _guard_path(guard)
     prefix = f"{_PREFIX}guard {operation}: "
     env = {key: os.environ[key] for key in (
         "PATH", "HOME", "XDG_CONFIG_HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"
     ) if key in os.environ}
-    # Initialization exit 1 is an error, not an operation's clean rejection.
-    program = (
-        'trap \'if [ "$?" -eq 1 ]; then exit 125; fi\' EXIT\n'
-        'source "$1"\n'
-        'test "$?" -eq 0 || exit 125\n'
-        'trap - EXIT\n'
-        'declare -F "$2" >/dev/null || exit 126\n'
-        'operation=$2\nshift 2\n"$operation" "$@"'
-    )
+    read_fd = write_fd = None
     try:
-        result = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-c", program, "pool-guard", str(path), operation, *args],
-            capture_output=True, env=env, timeout=_GUARD_TIMEOUT_SECONDS,
+        path = path.absolute()
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+        nonce = os.urandom(32).hex().encode("ascii")
+        # This inherited descriptor is reserved for the runner. Capture all
+        # call inputs before sourcing: a guard may change the positional argv.
+        # The numeric close redirection also works on older Bash versions.
+        program = (
+            'builtin readonly _pool_guard_operation="$2" _pool_guard_fd="$3" _pool_guard_nonce="$4"\n'
+            '_pool_guard_args=("${@:5}")\n'
+            'builtin readonly -a _pool_guard_args\n'
+            'builtin source "$1"\n'
+            'builtin test "$?" -eq 0 || builtin exit 125\n'
+            'builtin declare -F "$_pool_guard_operation" >/dev/null || builtin exit 126\n'
+            'builtin printf \'%s\' "$_pool_guard_nonce" >&"$_pool_guard_fd" || builtin exit 125\n'
+            f'builtin exec {write_fd}>&-\n'
+            '"$_pool_guard_operation" "${_pool_guard_args[@]}"'
         )
+        with subprocess.Popen(
+            ["bash", "--noprofile", "--norc", "-c", program, "pool-guard",
+             str(path), operation, str(write_fd), nonce.decode("ascii"), *args],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, pass_fds=(write_fd,),
+        ) as child:
+            os.close(write_fd)
+            write_fd = None
+            try:
+                stdout_bytes, stderr = child.communicate(timeout=_GUARD_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate()
+                raise
+        # A background descendant may still hold the write end. Never wait for
+        # EOF; one nonblocking read distinguishes the exact marker from absence
+        # or extra bytes without touching the guard's own EXIT trap.
+        try:
+            marker = os.read(read_fd, len(nonce) + 1)
+        except BlockingIOError:
+            marker = b""
     except subprocess.TimeoutExpired as exc:
         raise PoolConfigError(prefix + "timeout") from exc
     except OSError as exc:
         raise PoolConfigError(prefix + _safe_line(str(exc))) from exc
-    if result.returncode not in statuses:
-        diagnostic = result.stderr.decode("utf-8", errors="replace")
-        raise PoolConfigError(prefix + f"exit {result.returncode}: " + _safe_line(diagnostic))
+    finally:
+        if write_fd is not None:
+            os.close(write_fd)
+        if read_fd is not None:
+            os.close(read_fd)
+    if marker != nonce:
+        diagnostic = stderr.decode("utf-8", errors="replace")
+        raise PoolConfigError(
+            prefix + f"initialization failed (exit {child.returncode}): " + _safe_line(diagnostic)
+        )
+    if child.returncode not in statuses:
+        diagnostic = stderr.decode("utf-8", errors="replace")
+        raise PoolConfigError(prefix + f"exit {child.returncode}: " + _safe_line(diagnostic))
     try:
-        stdout = result.stdout.decode("utf-8")
+        stdout = stdout_bytes.decode("utf-8")
     except UnicodeError as exc:
         raise PoolConfigError(prefix + "stdout is not valid UTF-8") from exc
-    return result.returncode, stdout
+    return child.returncode, stdout
 
 
 def read_retired_pool_policy(model_selection_guard) -> Tuple[str, ...]:

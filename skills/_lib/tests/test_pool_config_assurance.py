@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -295,10 +296,124 @@ def test_guard_errexit_initialization_refuses_review(tmp_path, monkeypatch, init
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(pool_config.PoolConfigError, match="guard model_selector_drivable: exit 125:"):
+    with pytest.raises(pool_config.PoolConfigError, match="guard model_selector_drivable: initialization failed"):
         pool_config._review_model_can_run(OUTSIDE, script)
-    with pytest.raises(pool_config.PoolConfigError, match="guard model_identity_family: exit 125:"):
+    with pytest.raises(pool_config.PoolConfigError, match="guard model_identity_family: initialization failed"):
         assurance(document(), script)
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_guard_owned_exit_trap_cannot_hide_initialization_failure(tmp_path, operation):
+    script = guard(tmp_path)
+    script.write_text(
+        script.read_text(encoding="utf-8") + "set -e\ntrap 'exit 0' EXIT\nfalse\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(pool_config.PoolConfigError, match=f"guard {operation}: initialization failed"):
+        invoke(script, operation)
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_healthy_guard_retains_exit_cleanup(tmp_path, operation):
+    cleanup = tmp_path / "cleanup"
+    script = guard(tmp_path)
+    script.write_text(
+        script.read_text(encoding="utf-8")
+        + "trap " + shlex.quote("printf 'released\\n' >> " + shlex.quote(str(cleanup))) + " EXIT\n",
+        encoding="utf-8",
+    )
+    expected = {"model_retired_pool_policy": ("old-forge", "old-forge/*"),
+                "model_identity_family": "forge"}.get(operation, True)
+    assert invoke(script, operation) == expected
+    assert cleanup.exists(), "guard-owned EXIT cleanup did not run"
+    assert cleanup.read_text(encoding="utf-8") == "released\n"
+    assert invoke(script, operation) == expected
+    assert cleanup.read_text(encoding="utf-8") == "released\nreleased\n"
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+@pytest.mark.parametrize("status", [0, 1])
+def test_initialization_exit_is_never_an_operation_verdict(tmp_path, operation, status):
+    script = guard(tmp_path)
+    script.write_text(script.read_text(encoding="utf-8") + f"exit {status}\n", encoding="utf-8")
+    with pytest.raises(pool_config.PoolConfigError, match=f"guard {operation}: initialization failed"):
+        invoke(script, operation)
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_initialization_exec_is_not_load_completion(tmp_path, operation):
+    script = guard(tmp_path)
+    script.write_text(script.read_text(encoding="utf-8") + "exec /usr/bin/true\n", encoding="utf-8")
+    with pytest.raises(pool_config.PoolConfigError, match=f"guard {operation}: initialization failed"):
+        invoke(script, operation)
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+@pytest.mark.parametrize("fault", ["closed", "junk"])
+def test_guard_reserved_descriptor_requires_exact_marker(tmp_path, operation, fault):
+    script = guard(tmp_path)
+    initialization = ('eval "exec ${_pool_guard_fd}>&-"\n' if fault == "closed"
+                      else 'builtin printf junk >&"$_pool_guard_fd"\nexit 0\n')
+    script.write_text(script.read_text(encoding="utf-8") + initialization, encoding="utf-8")
+    with pytest.raises(pool_config.PoolConfigError, match=f"guard {operation}: initialization failed"):
+        invoke(script, operation)
+
+
+@pytest.mark.parametrize("early_exit", [False, True], ids=["healthy", "init-exit"])
+def test_background_descriptor_holder_cannot_delay_verdict(tmp_path, early_exit):
+    script = guard(tmp_path)
+    script.write_text(
+        script.read_text(encoding="utf-8")
+        + "(sleep 0.2; sleep 0.2; sleep 0.2) >/dev/null 2>&1 &\n"
+        + ("exit 0\n" if early_exit else ""),
+        encoding="utf-8",
+    )
+    started = time.monotonic()
+    if early_exit:
+        with pytest.raises(pool_config.PoolConfigError, match="guard model_selection_check: initialization failed"):
+            invoke(script, "model_selection_check")
+    else:
+        assert invoke(script, "model_selection_check") is True
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.4, f"descriptor holder delayed verdict for {elapsed:.3f}s"
+
+
+@pytest.mark.parametrize("operation", ["model_selector_drivable", "model_selection_check"])
+@pytest.mark.parametrize("status", [0, 1, 2])
+def test_healthy_errexit_guard_owned_trap_preserves_decisions(tmp_path, operation, status):
+    script = guard(tmp_path, **{operation: f"return {status}"})
+    script.write_text(script.read_text(encoding="utf-8") + "set -e\ntrap ':' EXIT\n", encoding="utf-8")
+    if status == 2:
+        with pytest.raises(pool_config.PoolConfigError, match=f"guard {operation}: exit 2:"):
+            invoke(script, operation)
+    else:
+        assert invoke(script, operation) is (status == 0)
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_guard_load_positional_changes_preserve_original_call(tmp_path, operation):
+    log = tmp_path / "arguments"
+    script = guard(tmp_path)
+    body = script.read_text(encoding="utf-8")
+    body = body.replace(
+        f"{operation}() {{ ",
+        f"{operation}() {{ builtin printf '%s\\n' \"$#\" \"${{1-}}\" > " + shlex.quote(str(log)) + "; ",
+    )
+    script.write_text(body + "shift\nset -- replacement arguments\n", encoding="utf-8")
+    expected = {"model_retired_pool_policy": ("old-forge", "old-forge/*"),
+                "model_identity_family": "forge"}.get(operation, True)
+    assert invoke(script, operation) == expected
+    argument = "" if operation == "model_retired_pool_policy" else BUILDER if operation == "model_identity_family" else OUTSIDE
+    assert log.read_text(encoding="utf-8") == ("0\n\n" if not argument else f"1\n{argument}\n"), "guard did not receive original arguments"
+
+
+def test_relative_guard_in_deleted_cwd_is_named_error(tmp_path, monkeypatch):
+    deleted = tmp_path / "deleted"
+    deleted.mkdir()
+    monkeypatch.chdir(deleted)
+    deleted.rmdir()
+    with pytest.raises(pool_config.PoolConfigError, match="guard model_identity_family: "):
+        pool_config.model_family(BUILDER, model_selection_guard="./guard.sh")
 
 
 @pytest.mark.parametrize("ambient", ["BASH_ENV", "exported"])
@@ -432,7 +547,7 @@ def test_external_command_is_not_a_guard_function(tmp_path, monkeypatch, operati
     monkeypatch.setenv("PATH", str(binary_dir) + os.pathsep + os.environ["PATH"])
     empty = tmp_path / "empty.sh"
     empty.write_text("", encoding="utf-8")
-    with pytest.raises(pool_config.PoolConfigError, match="guard " + operation + ": exit 126"):
+    with pytest.raises(pool_config.PoolConfigError, match="guard " + operation + r": initialization failed \(exit 126\):"):
         invoke(empty, operation)
 
 
