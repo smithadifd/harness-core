@@ -49,7 +49,7 @@ PRECEDENCE (material — this is the contract)
                      against the running user's `HOME` when resolved).
 `delivery`         : `config["harness_root"]["delivery"]` > `"local"`. A
                      string or a list of adapter names (`local`, `desktop`,
-                     `discord`, or another delivery adapter's name).
+                     the notifier, or another delivery adapter's name).
                      Session-handoff is the consumer;
                      this module only carries the value through.
 
@@ -88,7 +88,8 @@ IMPORT STRATEGY (D2 — read before adding a new call site)
 into the Claude commands and agents folders under the home folder
 (`.claude/commands/`, `.claude/agents/`) by default — the `.py`
 siblings are never individually linked, so they keep running from the
-physical checkout. `--omp` exports the whole `skills/<name>/` directory.
+physical checkout. The second-harness export option of the install script
+exports the whole `skills/<name>/` directory.
 Either way, `Path(__file__).resolve()` inside a
 sibling `.py` file always canonicalizes back through any symlink to the
 PHYSICAL file, so `Path(__file__).resolve().parent.parent / "_lib" /
@@ -125,8 +126,9 @@ simplified):
     _spec.loader.exec_module(harness_root)
 
 `test_import_strategy.py` in this folder's tests proves this against a
-symlinked-whole-directory layout (the shape `--omp` produces), the
-way a linked skill would actually reach this file.
+symlinked-whole-directory layout (the shape the second-harness export option
+of the install script produces), the way a linked skill would actually reach
+this file.
 
 Python 3 stdlib only. No network, no third-party imports. Subprocesses:
 `git rev-parse --show-toplevel`, `git rev-parse --path-format=absolute

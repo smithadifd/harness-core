@@ -12,9 +12,22 @@ size and modification time are compared with what the index recorded, and
 only new or changed files are read again. There is no background job and no
 hook.
 
-The guard in ``recall.guard`` keeps room instances (``~/rooms/**``) and
-other systems' workspaces (``~/workspaces/<other>``) out of the index. A
-Claude Code project directory or OMP session directory whose name says so
+Transcript tags, session folders and layouts are declared once in the
+version-1 sibling ``transcript-sources.json``. The table is loaded lazily,
+validated without following symlinks and cached for the process. Missing or
+invalid declarations refuse refresh and search before opening the index.
+Readers stay in code; sources may share a reader. Compatibility tag exports
+use the first declared source for that reader.
+
+Removing a declaration retains clean indexed files and their text, but still
+rechecks their stored working folders on every run. Retired files are counted
+as ``scan.unknown_sources`` (``unknown source=N`` in text), never served and
+never counted toward search truncation. Rebuild deliberately to discard them.
+The index schema version remains ``3``.
+
+The guard in ``recall.guard`` keeps room instances (under the home folder's
+rooms folder) and other systems' workspaces (under its workspaces folder) out of the index. A
+Claude Code project directory or second-family session directory whose name says so
 is refused before anything in it is listed or opened. Every other transcript
 is judged, before any of it is indexed, by the working folder its session
 recorded (``cwd``, with links resolved), or, when it recorded none, by every
