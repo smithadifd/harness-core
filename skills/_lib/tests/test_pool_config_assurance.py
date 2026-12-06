@@ -359,6 +359,61 @@ def test_guard_reserved_descriptor_requires_exact_marker(tmp_path, operation, fa
         invoke(script, operation)
 
 
+@pytest.fixture(params=["/bin/bash", shutil.which("bash")], ids=["system-bash", "path-bash"])
+def guard_bash(request, monkeypatch):
+    shell = request.param
+    assert shell is not None, "Bash must be available on PATH"
+    popen = pool_config.subprocess.Popen
+
+    def with_shell(command, **kwargs):
+        return popen([shell, *command[1:]], **kwargs)
+
+    monkeypatch.setattr(pool_config.subprocess, "Popen", with_shell)
+    return shell
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_operation_cannot_write_reserved_descriptor(tmp_path, guard_bash, operation):
+    script = guard(tmp_path)
+    body = script.read_text(encoding="utf-8").replace(
+        f"{operation}() {{ ",
+        f'{operation}() {{ if builtin printf junk >&"$_pool_guard_fd"; then :; fi; ',
+    )
+    script.write_text(body + "set -e\n", encoding="utf-8")
+    expected = {"model_retired_pool_policy": ("old-forge", "old-forge/*"),
+                "model_identity_family": "forge"}.get(operation, True)
+    try:
+        actual = invoke(script, operation)
+    except pool_config.PoolConfigError as exc:
+        pytest.fail(f"normal operation verdict lost: {exc}")
+    assert actual == expected, "failed descriptor write changed the normal verdict"
+
+
+def test_strict_guard_zero_argument_policy(tmp_path, guard_bash):
+    script = guard(
+        tmp_path,
+        model_retired_pool_policy='test "$#" -eq 0; printf \'%s\\n\' ' + shlex.quote(json.dumps(POLICY)),
+    )
+    script.write_text(script.read_text(encoding="utf-8") + "set -eu\n", encoding="utf-8")
+    try:
+        patterns = pool_config.read_retired_pool_policy(script)
+    except pool_config.PoolConfigError as exc:
+        pytest.fail(f"strict zero-argument policy failed: {exc}")
+    assert patterns == ("old-forge", "old-forge/*")
+
+
+@pytest.mark.parametrize("argument", ["", "multi word"], ids=["empty", "multi-word"])
+def test_guard_preserves_single_argument(tmp_path, guard_bash, argument):
+    script = guard(
+        tmp_path,
+        model_identity_family='printf \'%s\\n\' "$#"; for argument in "$@"; do printf \'<%s>\\n\' "$argument"; done',
+    )
+    script.write_text(script.read_text(encoding="utf-8") + "set -eu\n", encoding="utf-8")
+    status, stdout = pool_config._run_guard(script, "model_identity_family", argument)
+    assert status == 0
+    assert stdout == f"1\n<{argument}>\n", "expected exactly one intact argument, including an empty string"
+
+
 @pytest.mark.parametrize("early_exit", [False, True], ids=["healthy", "init-exit"])
 def test_background_descriptor_holder_cannot_delay_verdict(tmp_path, early_exit):
     script = guard(tmp_path)

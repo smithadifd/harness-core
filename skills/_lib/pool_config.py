@@ -1075,9 +1075,10 @@ def _run_guard(guard, operation: str, *args: str, statuses=(0,)):
         read_fd, write_fd = os.pipe()
         os.set_blocking(read_fd, False)
         nonce = os.urandom(32).hex().encode("ascii")
-        # This inherited descriptor is reserved for the runner. Capture all
-        # call inputs before sourcing: a guard may change the positional argv.
-        # The numeric close redirection also works on older Bash versions.
+        # Capture call inputs before sourcing: a guard may change positional argv.
+        # Closing the descriptor is hygiene for an honest guard, not a security
+        # boundary: the guard is the trust root and can read the nonce and fd.
+        # The numeric exec is bare on purpose: builtin-prefixed redirection is undone.
         program = (
             'builtin readonly _pool_guard_operation="$2" _pool_guard_fd="$3" _pool_guard_nonce="$4"\n'
             '_pool_guard_args=("${@:5}")\n'
@@ -1086,8 +1087,8 @@ def _run_guard(guard, operation: str, *args: str, statuses=(0,)):
             'builtin test "$?" -eq 0 || builtin exit 125\n'
             'builtin declare -F "$_pool_guard_operation" >/dev/null || builtin exit 126\n'
             'builtin printf \'%s\' "$_pool_guard_nonce" >&"$_pool_guard_fd" || builtin exit 125\n'
-            f'builtin exec {write_fd}>&-\n'
-            '"$_pool_guard_operation" "${_pool_guard_args[@]}"'
+            f'exec {write_fd}>&-\n'
+            '"$_pool_guard_operation" ${_pool_guard_args[@]+"${_pool_guard_args[@]}"}'
         )
         with subprocess.Popen(
             ["bash", "--noprofile", "--norc", "-c", program, "pool-guard",
