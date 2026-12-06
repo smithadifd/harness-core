@@ -8,7 +8,7 @@ All paths below are relative to that repository; all modes are Git 100644.
 |---|---|---|---|
 | Existing policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `15fd50ed628b3e078ea5e9a58b8fe04f678b2ea6` | `78555c7c88025fe2a59df4bd079259dbabcd979aff9b5fcc24334aa87f5d5bfd` |
 | Historical adapter source | `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | `b77276352e7a07aed2951ab29eefcb85d36cd57d` | `e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb` |
-| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `713517ffc9df330edd82cb53158df703dd525ab883ee760eece74fe0e7ee6454` |
+| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `ddeee8f17ed12128dda298a37e0d03c480513e30ed32f8ae36a23cbc449340e0` |
 
 The historical adapter is a public source locator, not a second engine or a
 claim of byte identity. It and `adapters/omp.json` remain unchanged. The optional
@@ -25,7 +25,7 @@ Line references below identify the historical adapter at the baseline.
 | 1–46 | Deny-only coverage, explicit startup boundary and race limits; no raw capture or activation claim |
 | 48–78 | One module-relative regular engine file, live SHA-256 admission on every guarded call; eight-second child budget |
 | 79–120, 134–164 | No allow reason or fork-warning exception; fixed safe hints and generic unknown-code hint; current rm-root and cleanup log classes |
-| 175–286 | Armed-only bounded Perl audit, denials only, no home fallback; existing modes preserved |
+| 175–286 | Armed-only bounded Perl audit, denials only, no home fallback; append only through a single-link regular descriptor owned by the effective uid; existing modes preserved |
 | 299–349 | Explicit process-group cleanup outcomes and cycle-safe physical cwd metadata validation |
 | 369–400 | Exact lowercase Bash classification, required-field snapshots and strict optional input-cwd grammar |
 | 407–470 | Async bounded streams and group cleanup; privileged absolute Bash reads mode-0644 policy; anchored literal two-key verdict grammar |

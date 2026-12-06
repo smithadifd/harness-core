@@ -363,6 +363,21 @@ row('C41', ['symlink', 'FIFO', 'directory', 'writer missing', 'writer error', 'I
   const start = performance.now(); block(await (await load(options)).invoke(event()), 'unsafe_rm');
   assert.ok(performance.now() - start < 1600, 'logger did not remain bounded'); assert.equal(fs.readFileSync(victim, 'utf8'), 'unchanged');
 });
+row('C41', [['hard link outside scratch', 'hard link'], ['foreign owner', 'foreign owner']], async kind => {
+  const scratch = fs.mkdtempSync(path.join(storage, 'descriptor-log-'));
+  const log = path.join(scratch, 'guard.log');
+  const victim = kind === 'hard link' ? path.join(storage, 'outside-audit-victim') : log;
+  fs.writeFileSync(victim, 'unchanged');
+  if (kind === 'hard link') fs.linkSync(victim, log);
+  const options = { stdout: frame('deny', 'unsafe_rm'), env: { SEAT_SCRATCH: scratch } };
+  if (kind === 'foreign owner') options.writer = (exe, args, launch) => {
+    const prefix = 'BEGIN { *CORE::GLOBAL::stat = sub { my @s = CORE::stat($_[0]); $s[4] = $> + 1; return @s; }; }\n';
+    return cp.spawn(exe, [args[0], prefix + args[1], ...args.slice(2)], launch);
+  };
+  block(await (await load(options)).invoke(event()), 'unsafe_rm');
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'unchanged',
+    kind === 'hard link' ? 'hard-linked audit victim outside scratch was modified' : 'foreign-owned audit target was modified');
+});
 row('C42', [['hanging writer group', null]], async () => {
   const scratch = fs.mkdtempSync(path.join(storage, 'writer-')); const identity = path.join(scratch, 'pids'); let writer;
   const host = await load({ stdout: frame('deny', 'unsafe_rm'), env: { SEAT_SCRATCH: scratch }, kill: process.kill.bind(process), writer(exe, args, launch) {

@@ -74,9 +74,11 @@ cannot settle or append twice.
   capture. `guard.log` records exactly timestamp, deny event, code, class and
   cwd. Cwd is identifying local write authority. Absolute Perl runs with an
   empty environment, no-follow/nonblocking regular-file open and new-file
-  mode 0600; existing modes persist. Internal 0.45/0.5-second bounds and a
-  500-ms caller/group bound limit the writer. Writer faults never change a
-  denial; parent symlinks and filesystem races remain.
+  mode 0600. After opening, the descriptor must have exactly one link and be
+  owned by the effective uid; otherwise no append occurs. Existing modes
+  persist. Internal 0.45/0.5-second bounds and a 500-ms caller/group bound limit
+  the writer. Writer faults never change a denial; parent symlinks and
+  filesystem races remain.
 - **Cleanup:** only the existing public policy decides. Removed merged/pushed
   cleanup and lane-symlink routes are not restored. Registries remain dormant
   unless inherited environment arms them; account removal-root policy is
@@ -90,11 +92,14 @@ cannot settle or append twice.
   bodies being interpreted. Arbitrary scripts, interpreters, aliases, unlisted
   wrappers, other deleters and independent eval tools remain outside coverage.
   This is not historical source-policy parity.
-- **Races/bounds:** cwd and payload can change after checks. There is no
-  fd-bound execution or control over OMP's eventual spawn. New sessions/groups
-  can escape group kills; the policy has a separate cleanup bound. Synchronous
-  I/O, uninterruptible processes, event-loop stalls and host death prevent a
-  universal callback deadline. Eight seconds bounds the child runner only.
+- **Races/bounds:** cwd and payload can change after checks. The engine digest
+  check at adapter line 198 precedes Bash reopening its pathname at line 246;
+  a replacement between hash and run can execute unchecked bytes. No fd-bound
+  engine execution or control over OMP's eventual spawn is provided. New
+  sessions/groups can escape group kills; the policy has a separate cleanup
+  bound. Synchronous I/O, uninterruptible processes, event-loop stalls and host
+  death prevent a universal callback deadline. Eight seconds bounds the child
+  runner only.
 - **Startup:** target POSIX macOS/Linux, Node >= 22 with VM modules and rails
   prerequisites. The consumer must separately prove actual OMP callback and
   composition semantics, module loading, registration and fail-closed startup

@@ -41,7 +41,7 @@ function logClass(code) {
 // filesystem I/O; its parent and the caller each impose an independent bound.
 const WRITER = String.raw`
 use strict;
-use Fcntl qw(O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK);
+use Fcntl qw(O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK S_ISREG);
 use POSIX qw(strftime WNOHANG);
 use Time::HiRes ();
 my ($base, $code, $class, $cwd) = @ARGV;
@@ -64,7 +64,7 @@ if ($pid == 0) {
     . ",\"event\":\"deny\",\"code\":" . json_string($code)
     . ",\"class\":" . json_string($class) . ",\"cwd\":" . json_string($cwd) . "}\n";
   sysopen(my $fh, "$base/guard.log", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or POSIX::_exit(1);
-  POSIX::_exit(1) unless -f $fh;
+  my @st = stat($fh); POSIX::_exit(1) unless @st && S_ISREG($st[2]) && $st[3] == 1 && $st[4] == $>;
   my $wrote = syswrite($fh, $line);
   close($fh);
   POSIX::_exit((defined $wrote && $wrote == length $line) ? 0 : 1);
