@@ -557,3 +557,38 @@ def test_factory_passes_callbacks_to_notion_only():
     _refuses("unknown_ticket_source:other", lambda: ticket_source.get_ticket_source(
         {"TICKET_SOURCE": "other"}, **args,
     ))
+
+
+def test_taxonomy_rejects_mapping_with_result_attributes():
+    class MappingResult(dict):
+        kind = "tag"
+        tag = "BAU"
+        cell_text = ""
+        type_value = "maintenance"
+
+    taxonomy = types.SimpleNamespace(
+        UnknownTicketType=LookupError,
+        classify_type_value=lambda value: MappingResult(),
+    )
+    wrapped = _planner_source(loader=lambda: taxonomy).read_taxonomy()
+    _refuses("planner_taxonomy_invalid:result",
+             lambda: wrapped.classify_type_value("maintenance"))
+
+
+def test_taxonomy_accepted_tags_are_exactly_the_closed_set():
+    result = _taxonomy_result()
+    taxonomy = types.SimpleNamespace(
+        UnknownTicketType=LookupError,
+        classify_type_value=lambda value: result,
+    )
+    wrapped = _planner_source(loader=lambda: taxonomy).read_taxonomy()
+    accepted = set()
+    for tag in ("BAU", "GROWTH", "RECORDS", "OTHER", "X"):
+        result = _taxonomy_result(tag=tag)
+        try:
+            wrapped.classify_type_value("maintenance")
+        except ticket_source.TicketSourceRefused as error:
+            assert error.reason == "planner_taxonomy_invalid:tag"
+        else:
+            accepted.add(tag)
+    assert accepted == {"BAU", "GROWTH", "RECORDS"}

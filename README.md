@@ -1069,12 +1069,14 @@ To opt into `PlannerReadSource`, supply both keyword-only callbacks,
 Base reads and writes never invoke these callbacks.
 
 `pull_for_planning("Ready")` accepts only the `Ready` lane. The reader must
-return a list or tuple of frozen `PlannerTicket` objects with all twelve
+return a list or tuple of `PlannerTicket` objects with all twelve
 fields supplied, including separate `body` and `description` strings and
 tuples of `PlannerComment` objects and labels. The library snapshots the batch
-as a tuple, preserves its order and objects, and validates the entire batch
-before returning. It never fetches planner data itself or substitutes missing
-fields. Empty tuples mean known empty; optional `None` values mean known absent.
+as a tuple, preserves its order, returns the reader's own ticket objects, and
+validates the entire batch before returning. Frozen immutability holds for plain
+`PlannerTicket` instances only; subclasses pass the type check. It never fetches
+planner data itself or substitutes missing fields. Empty tuples mean known empty;
+optional `None` values mean known absent.
 The reader must raise if it cannot certify a complete read: the library checks
 shape and bounds, not completeness. A library release does not certify a callback;
 consumers pin their provider separately.
