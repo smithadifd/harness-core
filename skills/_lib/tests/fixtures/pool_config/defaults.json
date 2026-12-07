@@ -1,4 +1,26 @@
 {
   "version": 1,
-  "note": "A user who accepts every shipped default writes nothing but the version. Merged over pool-defaults.json this must resolve exactly as the shipped defaults do."
+  "pools": [
+    {"id": "p1", "tier": "primary", "billing": "quota", "windows": ["5h", "7d"]},
+    {"id": "p2", "tier": "primary", "billing": "quota", "windows": ["7d"]},
+    {"id": "s1", "tier": "secondary", "billing": "quota", "windows": ["7d"]},
+    {"id": "s2", "tier": "secondary", "billing": "quota", "windows": ["5h"]}
+  ],
+  "models": [
+    {"id": "forge::anvil.8", "pool": "p1"},
+    {"id": "forge::anvil.9", "pool": "p1"},
+    {"id": "glass::prism.2", "pool": "p2"},
+    {"id": "spark::tool.1", "pool": "s1"},
+    {"id": "mist::tool.1", "pool": "s2"}
+  ],
+  "work_kinds": [
+    {"id": "orchestration", "models": ["forge::anvil.8", "glass::prism.2"]},
+    {"id": "hard_build", "models": ["forge::anvil.8", "glass::prism.2"]},
+    {"id": "mechanical_build", "models": ["spark::tool.1", "glass::prism.2", "forge::anvil.8"]},
+    {"id": "docs", "models": ["spark::tool.1", "glass::prism.2", "forge::anvil.8"]},
+    {"id": "review", "models": ["forge::anvil.8", "glass::prism.2"]},
+    {"id": "second_review", "models": ["glass::prism.2", "forge::anvil.8"]},
+    {"id": "lint", "models": ["forge::anvil.8", "glass::prism.2"]},
+    {"id": "research", "models": ["glass::prism.2", "forge::anvil.8"]}
+  ]
 }

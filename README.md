@@ -176,6 +176,72 @@ Optional [OMP adapter artifacts](plugins/rails/adapters/README.md) are public,
 but the Claude plugin does not install them; no activation instructions are
 provided here.
 
+## Explicit pool inventory
+
+`skills/_lib/pool-defaults.json` is a neutral version-one seed: eight work-kind
+names, no pools, models, prices or preferences. A clean install refuses with
+`pool_config_unconfigured`; the CLI exits 2 with empty stdout. No installer
+creates an inventory.
+
+`load_pool_config(override_path=…, *, defaults_path=…, model_selection_guard=…)`
+reads these layers at call time:
+
+| Defaults argument | Override argument | Selected layers |
+|---|---|---|
+| omitted | omitted | packaged seed, optional instance baseline, optional discovered overlay |
+| omitted | `None` | packaged seed, optional instance baseline |
+| omitted | file | packaged seed, optional instance baseline, required overlay file |
+| file | omitted | required seed file, optional discovered overlay |
+| file | `None` | required seed file only |
+| file | file | required seed file, required overlay file |
+
+The baseline is `pool-defaults.json` and the overlay is `pool-config.json` in
+the shared config folder selected by `overrides.py`. Absolute `XDG_CONFIG_HOME`
+wins; relative values use the HOME fallback. Current/previous folder selection
+remains per filename, with the existing one-release transition unchanged.
+Explicit defaults never discover a baseline, even when they name the packaged
+seed; `defaults_path=None` is invalid. A present broken file never falls back.
+
+Entries replace whole by id in stable order; new ids append. Only omitted pool
+billing inherits from the preceding effective layer. Disabled-pool and policy
+override lists replace outright, including empty lists. Every enabled work kind
+retains a primary model and at most one secondary pool. Billing, price and
+dated-policy rules remain enforced.
+
+Configured inventory requires an explicit trusted guard path. Its shell
+`model_retired_pool_policy` function returns one version-one JSON object plus
+newline, with exact root keys `version`/`rules` and exactly one rule containing
+`kind: "retired"`, nonempty distinct `patterns`, and
+`refusal: "pool_config_retired_pool"`. Patterns must already be lowercase and
+normalized: printable ASCII without whitespace, `?`, brackets or backslash.
+Only `*` is special, matching zero or more characters including slash; other
+characters are literal. Direct `validate_document` instead requires a trusted
+explicit `retired_pool_patterns` tuple and never invokes a process.
+
+`model_family` requires the same supplied guard's `model_identity_family`
+operation: one lowercase family token plus newline. A serving route never
+establishes training-family independence; `unknown` cannot prove it. Non-Claude
+reviewers use `model_selector_drivable`, then `model_selection_check`: empty
+stdout, status 0 accepts, clean 1 rejects, every other status is an error.
+Transitive sourcing is supported; source failures and inherited functions
+cannot satisfy the contract. Guard errors are operation-prefixed. All operations
+have a ten-second deadline and receive only present PATH, HOME, XDG_CONFIG_HOME,
+TMPDIR and locale variables.
+These are caller-trusted scripts, not a script sandbox.
+
+The CLI takes `--config` and `--model-selection-guard`. Loaded configurations
+append immutable `read_sources`: seed/baseline/overlay records containing the
+selected path and SHA-256 of the exact bytes parsed. Missing optional files
+retain their candidate path with no digest; unselected layers have neither.
+Direct validation has no file provenance.
+
+This is a breaking consumer API and inventory change. At landing, the release
+owner assigns the version and writes its versioned CHANGELOG entry. Hold the
+switching tag until consumer callers and the real policy/identity/selector
+producer are ready together, including proof under the reduced environment.
+Vendor exact tagged bytes, never hand-edit a mirror. This source change does
+not install or activate a guard or live hook.
+
 ## Who it is for
 
 Someone who uses Claude Code on more than one project, sets their own rules,

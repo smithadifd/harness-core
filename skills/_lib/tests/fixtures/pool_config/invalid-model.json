@@ -4,7 +4,7 @@
   "work_kinds": [
     {
       "id": "docs",
-      "models": ["google-antigravity/gemini-3.9-ultra", "claude-sonnet-5-5"]
+      "models": ["missing::tool.1", "forge::anvil.8"]
     }
   ]
 }

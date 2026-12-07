@@ -1,17 +1,13 @@
-"""Pin the shipped pool registrations and model context windows."""
+"""Pin the independent model context-window table."""
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT / "skills" / "_lib"
-POOL_DEFAULTS = LIB / "pool-defaults.json"
 MODEL_WINDOWS = LIB / "model-windows.tsv"
 FABLE_52 = "claude-fable-5-2"
-CLAUDE_POOL = "claude"
 FABLE_52_WINDOW = 1000000
 SONNET_55 = "claude-sonnet-5-5"
 SONNET_55_WINDOW = 1000000
@@ -40,20 +36,6 @@ GEMINI_MODELS = (
 GEMINI_WINDOW = 1000000
 
 
-def _pool_config_module():
-    path = LIB / "pool_config.py"
-    spec = importlib.util.spec_from_file_location("core_model_registry_pool_config", path)
-    if spec is None or spec.loader is None:
-        raise AssertionError("cannot load pool_config from %s" % path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def _shipped_config():
-    assert POOL_DEFAULTS.is_file(), "missing shipped pool defaults: %s" % POOL_DEFAULTS
-    return _pool_config_module().load_pool_config(None, defaults_path=POOL_DEFAULTS)
 
 
 def _model_rows():
@@ -79,12 +61,6 @@ def _model_rows():
     return rows
 
 
-def test_shipped_pool_declares_fable_52_in_the_claude_pool():
-    config = _shipped_config()
-    assert FABLE_52 in config.models_by_id, "%s is not a declared model" % FABLE_52
-    assert config.models_by_id[FABLE_52].pool == CLAUDE_POOL, (
-        "%s pool is %r, not %r" % (FABLE_52, config.models_by_id[FABLE_52].pool, CLAUDE_POOL)
-    )
 
 
 def test_shipped_windows_give_fable_52_a_million_token_window():
@@ -124,8 +100,3 @@ def test_shipped_windows_give_every_gemini_model_a_million_token_window():
     assert mismatches == [], "Gemini window mismatches: %s" % "; ".join(mismatches)
 
 
-def test_every_claude_pool_model_has_a_window_row():
-    config = _shipped_config()
-    rows = _model_rows()
-    missing = [model.id for model in config.models if model.pool == CLAUDE_POOL and model.id not in rows]
-    assert missing == [], "claude-pool models with no window row: %s" % missing
