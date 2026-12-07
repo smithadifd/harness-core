@@ -1060,6 +1060,48 @@ the same way: `ledger-vendor.pin` pins its tag, commit and blob ids,
 this repository in two steps: a pin move here, then a pin move in the
 consumer.
 
+## Optional planner reads
+
+`skills/_lib/ticket_source.py` keeps the base `TicketSource` methods unchanged.
+To opt into `PlannerReadSource`, supply both keyword-only callbacks,
+`planner_reader` and `taxonomy_loader`, to `NotionTicketSource` or
+`get_ticket_source`. Check with `require_planner_read(source)` before use.
+Base reads and writes never invoke these callbacks.
+
+`pull_for_planning("Ready")` accepts only the `Ready` lane. The reader must
+return a list or tuple of `PlannerTicket` objects with all twelve
+fields supplied, including separate `body` and `description` strings and
+tuples of `PlannerComment` objects and labels. The library snapshots the batch
+as a tuple, preserves its order, returns the reader's own ticket objects, and
+validates the entire batch before returning. Frozen immutability holds for plain
+`PlannerTicket` instances only; subclasses pass the type check. It never fetches
+planner data itself or substitutes missing fields. Empty tuples mean known empty;
+optional `None` values mean known absent.
+The reader must raise if it cannot certify a complete read: the library checks
+shape and bounds, not completeness. A library release does not certify a callback;
+consumers pin their provider separately.
+
+Exported ceilings are `PLANNER_MAX_TICKETS` (1000), `PLANNER_MAX_COMMENTS`
+(1000 per ticket), `PLANNER_MAX_AI_LABELS` (100 per ticket),
+`PLANNER_MAX_TEXT` (1,000,000 characters for body, description and comment text),
+and `PLANNER_MAX_STRING` (2000 characters for other strings, except the fixed
+lane). Values at the ceiling pass; larger values refuse, never truncate.
+
+`read_taxonomy()` calls the loader on every call and returns a
+`ValidatedTaxonomy`, which validates each classifier result. Results use
+`tag`, `route_to_topic`, `route_to_direct` or `route_to_proposal`; only `tag`
+carries a tag, from the closed set `BAU`, `GROWTH`, `RECORDS`. This set mirrors
+the planner's current classifier. Reader and loader calls run under the
+adapter's transport and lock; classification runs directly, outside both.
+Classifier and callback exceptions propagate unchanged.
+
+Refusals are `TicketSourceRefused` with `planner_capability_unavailable`,
+`planner_lane_unsupported`, `planner_snapshot_invalid:<field>`,
+`planner_limit_exceeded:<field>` or `planner_taxonomy_invalid:<field>`.
+Invalid fields, duplicate ids and invalid taxonomy results refuse before
+return. Older or partial sources are unavailable; `WorkTrackerStub` reports
+unavailable and its planner methods refuse `work_tracker_not_implemented`.
+
 ## The default-tier load probe
 
 `scripts/probe-default-tier-load.sh` checks, on a live Claude Code account,
