@@ -158,6 +158,9 @@ denied "~ inside an absolute REPO denied" "$GUARD" "$NONREPO" "git -C $TMP/tl/~/
 denied "bare ~ denied" "$GUARD" "$NONREPO" "git -C ~ worktree remove $WT_CLEAN" seat-test "$PRIMARY"
 denied "~user denied" "$GUARD" "$NONREPO" "git -C ~root/primary-link worktree remove $WT_CLEAN"
 denied "a second ~ in the operand denied" "$GUARD" "$NONREPO" "git -C ~/~/primary-link worktree remove $WT_CLEAN"
+# HOME is the registered repository, so ~/ alone would reach it: the
+# operand is refused because ~/ with nothing after it is not admitted.
+denied "~/ with nothing after it denied" "$GUARD" "$NONREPO" "git -C ~/ worktree remove $WT_CLEAN" seat-test "$PRIMARY"
 denied "relative REPO denied" "$GUARD" "$TMP" "git -C primary worktree remove $WT_CLEAN"
 denied "\$HOME REPO denied" "$GUARD" "$NONREPO" "git -C \$HOME/primary-link worktree remove $WT_CLEAN"
 denied "\${HOME} REPO denied" "$GUARD" "$NONREPO" "git -C \${HOME}/primary-link worktree remove $WT_CLEAN"
@@ -177,6 +180,14 @@ denied "HOME whose name holds [ denied" "$GUARD" "$NONREPO" \
   "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "$BRACKET_HOME"
 denied "relative HOME denied" "$GUARD" "$NONREPO" \
   "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "link-home"
+# The hook runs with $TMP as its working folder here, so link-home/primary-link
+# really reaches the registered repository: only the check that HOME is
+# absolute refuses it.
+SUITE_PWD="$PWD"
+cd "$TMP" || exit 1
+denied "relative HOME that resolves from the hook's working folder denied" "$GUARD" "$NONREPO" \
+  "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "link-home"
+cd "$SUITE_PWD" || exit 1
 denied "HOME unset denied" "$GUARD" "$NONREPO" \
   "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test __UNSET__
 denied "HOME empty denied" "$GUARD" "$NONREPO" \
@@ -215,6 +226,10 @@ denied "redirected command denied" "$GUARD" "$NONREPO" "git -C ~/primary-link wo
 denied "git option before -C denied" "$GUARD" "$NONREPO" "git -c core.fsmonitor=false -C ~/primary-link worktree remove $WT_CLEAN"
 denied "command wrapper denied" "$GUARD" "$NONREPO" "command git -C ~/primary-link worktree remove $WT_CLEAN"
 denied "upper-case GIT denied" "$GUARD" "$NONREPO" "GIT -C ~/primary-link worktree remove $WT_CLEAN"
+# One segment, but the segment judged is not the typed one: the leading !
+# is stripped, or the git word is rewritten from its absolute spelling.
+denied "negated command denied" "$GUARD" "$NONREPO" "! git -C ~/primary-link worktree remove $WT_CLEAN"
+denied "absolute git spelling denied" "$GUARD" "$NONREPO" "/usr/bin/git -C ~/primary-link worktree remove $WT_CLEAN"
 
 printf '%s\n' '== rm keeps refusing ~ =='
 expect_policy "rm -rf ~/x denied" deny unsafe_rm "$GUARD" "$PRIMARY" "rm -rf ~/sub" seat-test "$PRIMARY"
@@ -274,6 +289,9 @@ emit('lane-rule-fed-expanded-repo',
 emit('expanded-path-forbidden-chars-dropped',
      r"""  case "$path" in */|*//*|*[\*\?\[\]\{\}\$\`\\\~\!\;\&\|\<\>\(\)\#]*) return 1 ;; esac""" + '\n',
      '  case "$path" in */|*//*) return 1 ;; esac\n')
+emit('home-absolute-check-dropped',
+     '      case "$home" in /*) ;; *) return 1 ;; esac\n      path="$home/',
+     '      path="$home/')
 emit('seat-compare-dropped',
      '    [ "$require_seat" -eq 0 ] || [ "${TSV_FIELDS[3]}" = "$seat" ] || continue\n',
      '')
@@ -329,6 +347,10 @@ expect_mutant "forbidden characters dropped from the expanded path: * in HOME" \
 expect_mutant "forbidden characters dropped from the expanded path: [ in HOME" \
   expanded-path-forbidden-chars-dropped "$ALLOW_JSON" "$NONREPO" \
   "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "$BRACKET_HOME"
+cd "$TMP" || exit 1
+expect_mutant "HOME-absolute check dropped: relative HOME" home-absolute-check-dropped "$ALLOW_JSON" "$NONREPO" \
+  "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "link-home"
+cd "$SUITE_PWD" || exit 1
 fi
 
 if [ "$FAILURES" -eq 0 ]; then
