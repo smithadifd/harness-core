@@ -113,6 +113,7 @@ the text itself.
 | `plugins/rails/tests/git-guard-unattended.test.sh` | tests of the git guard's dormant loop layer: the unattended deny, the owed record and the guard log |
 | `plugins/rails/tests/destructive-command-guard-carriers.test.sh` | tests, through the real hook form, of the removal-word rule: a removal word beside a code-carrying construct denies without the guard reading inside it, and a removal with none is judged as a plain top-level command |
 | `plugins/rails/tests/destructive-command-guard-cleanup-worktree.test.sh` | tests of the seat-bound cleanup-registry removal and its mutation audit |
+| `plugins/rails/tests/destructive-command-guard-cleanup-home-repo.test.sh` | tests of a cleanup-registry removal whose -C operand is a link or an unquoted leading ~/, what stays denied, and its mutation audit |
 | `plugins/rails/tests/destructive-command-guard-compound.test.sh` | tests, through the real hook form, of a redirection before the command word and of an rm in a compound command or delegated shell |
 | `plugins/rails/tests/destructive-command-guard-dependencies.test.sh` | tests that a missing program denies by name, that programs are found only in the trusted roots, the crash and signal traps, the hook entry, inherited git variables and interpreter startup state |
 | `plugins/rails/tests/destructive-command-guard-dormant.test.sh` | tests that the lane-registry layer and the guard log are dormant unarmed and deny by name when armed and broken |
