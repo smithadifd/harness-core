@@ -28,6 +28,7 @@ SUITES = [
     "destructive-command-guard.test.sh",
     "destructive-command-guard-carriers.test.sh",
     "destructive-command-guard-cleanup-worktree.test.sh",
+    "destructive-command-guard-cleanup-home-repo.test.sh",
     "destructive-command-guard-compound.test.sh",
     "destructive-command-guard-dependencies.test.sh",
     "destructive-command-guard-dormant.test.sh",

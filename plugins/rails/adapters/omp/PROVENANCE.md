@@ -8,12 +8,14 @@ All paths below are relative to that repository; all modes are Git 100644.
 |---|---|---|---|
 | Existing policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `15fd50ed628b3e078ea5e9a58b8fe04f678b2ea6` | `78555c7c88025fe2a59df4bd079259dbabcd979aff9b5fcc24334aa87f5d5bfd` |
 | Historical adapter source | `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | `b77276352e7a07aed2951ab29eefcb85d36cd57d` | `e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb` |
-| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `884f2830149b24f3e27c1c7d36da5a0e7b720c6a64390311875b5f888f2b3f00` |
-| Current pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | current engine `c9049ce7e1f30c0dc853c61245808c4fc9ae0bdb`, not a baseline blob | `c45db537f33fd9428464b97873299b7623ba6dfa0865a826f553f297d30a0e3a` |
+| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `cb11fbdfedb0465b2f03c162767fa993eb3e5b3ea6ae3913e8cee858e098ccf4` |
+| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `b27bc2a540d010d8340647bd5b743ba5a0d3d347` | `248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391` |
 
-The engine pin moved when the read-only pre-check changed the policy engine:
-the adapter now admits only the current engine row's bytes, and the baseline
-row records the engine the adapter was first bound to.
+The adapter pins the engine named in the pinned policy engine row; the
+existing policy engine row records the engine at the baseline. The engine
+moved once since the baseline: a registered cleanup removal's `-C` operand
+may now reach the registered repository through a link or an unquoted
+leading `~/`.
 
 The historical adapter is a public source locator, not a second engine or a
 claim of byte identity. It and `adapters/omp.json` remain unchanged. The optional
