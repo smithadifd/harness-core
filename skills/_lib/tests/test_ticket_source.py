@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -19,6 +20,22 @@ def _load_module():
 
 
 ticket_source = _load_module()
+
+
+def _load_overrides():
+    spec = importlib.util.spec_from_file_location(
+        "overrides_for_ticket_source_test", MODULE_PATH.with_name("overrides.py")
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+overrides = _load_overrides()
+NEW_DIR = "harness-core"
+# The previous folder name is read from the module so no test spells it out.
+PREVIOUS_DIR = overrides.PREVIOUS_TOOLKIT_CONFIG_DIRNAME
 
 
 def test_notion_source_requires_a_helper_path_with_a_named_refusal():
@@ -592,3 +609,27 @@ def test_taxonomy_accepted_tags_are_exactly_the_closed_set():
         else:
             accepted.add(tag)
     assert accepted == {"BAU", "GROWTH", "RECORDS"}
+
+
+def test_dangling_current_trackers_override_refuses_writeback_defaults(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    current = home / ".config" / NEW_DIR / "trackers.json"
+    current.parent.mkdir(parents=True)
+    current.symlink_to(tmp_path / "missing-trackers.json")
+    previous = home / ".config" / PREVIOUS_DIR / "trackers.json"
+    previous.parent.mkdir(parents=True)
+    previous.write_text(
+        json.dumps({"github": {"writeback": "auto"}}), encoding="utf-8"
+    )
+    with pytest.raises(ticket_source.WritebackPolicyError) as raised:
+        ticket_source.writeback_policy("github")
+    assert str(current) in str(raised.value)
+    assert type(raised.value.__cause__).__name__ == "OverrideError"
+
+    with pytest.raises(overrides.OverrideError) as raised:
+        overrides.load_toolkit_overrides("trackers", {"default": 1})
+    assert str(current) in str(raised.value)
