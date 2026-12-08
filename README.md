@@ -1037,11 +1037,16 @@ arguments:
   `GH_PROMPT_DISABLED=1`, in `/`. The two `gh api` reads build their path
   from the checked values and send an explicit GET.
 - **What search leaves out.** Files named `.env`, `.env.*`, `*.env`, `*.pem`
-  or `*.key`, the `.git` folder, devices, FIFOs, sockets, binary files, and
-  every symlink met inside the folder. A pattern file or folder whose
-  resolved path has one of those names is refused. The list goes by name and
-  is not a secrets boundary: a private SSH key, a netrc file or a token in an
-  ordinarily named file is not covered.
+  or `*.key`, every file in a folder with one of those names, and the `.git`
+  folder, all in any letter case (`.ENV`, `server.PEM`, `id.Key`, `.GIT`),
+  because the default macOS file system opens `.env` when asked for `.ENV`;
+  and devices, FIFOs, sockets, binary files and every symlink met inside the
+  folder. A pattern file or folder whose given or resolved path has one of
+  those names, in any letter case, is refused. The list goes by name and is
+  not a secrets boundary: a private SSH key, a netrc file or a token in an
+  ordinarily named file is not covered, and neither is a name spelled with a
+  non-ASCII letter that the file system folds to an ASCII one, such as the
+  Kelvin sign for `k`.
 - **The guards do not know it.** Neither hook names the helper or treats it
   differently; its calls get no opinion from either, as any ordinary read
   does. Use it as a first choice for a read, never as a way to retry a

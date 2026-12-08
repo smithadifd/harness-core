@@ -1,8 +1,9 @@
 #!/bin/bash
 # The read helper, plugins/rails/scripts/rails-read: its grammar and refusals,
 # the exact argv each verb hands gh, the children's working folder, PATH and
-# environment, the search verb's resolution, exclusions and skips, and the
-# helper's start (absolute interpreter, privileged mode).
+# environment, the search verb's resolution, exclusions (in any letter case,
+# and of excluded-named folders) and skips, and the helper's start (absolute
+# interpreter, privileged mode).
 #
 # Every behaviour row runs a scratch copy of the helper whose trusted roots
 # are a fixture folder: a stub gh (and, for the environment rows, a stub
@@ -367,6 +368,66 @@ expect_refusal "Q4 a missing DIR" dir_not_directory "$H_REAL" search "$PAT/needl
 expect_refusal "Q5 the .git folder as DIR" excluded_name "$H_REAL" search "$PAT/needle.txt" "$TREE/.git"
 expect_refusal "Q6 a link to the .git folder as DIR" excluded_name "$H_REAL" search "$PAT/needle.txt" "$T/git-link"
 expect_refusal "Q7 a DIR named like an excluded file" excluded_name "$H_REAL" search "$PAT/needle.txt" "$T/x.env"
+
+printf '%s\n' '== the exclusions in any letter case, and excluded-named folders =='
+# Every name below is its own file or folder on a case-sensitive file system
+# too, so a case-sensitive match fails these rows on Linux as on macOS. The
+# case tree and the folder tree are apart, so no two names in one folder
+# differ only in case.
+CASE_TREE="$T/casetree"
+DIR_TREE="$T/dirtree"
+PAT_CASE="$T/patcase"
+mkdir -p "$CASE_TREE/.GIT" "$DIR_TREE/sub" "$PAT_CASE" "$T/Upper.ENV"
+printf 'needle plain\n' >"$CASE_TREE/ok.txt"
+for name in .ENV .Env.Local prod.ENV server.PEM id.Key .GIT/config; do
+  printf 'needle secret in %s\n' "$name" >"$CASE_TREE/$name"
+done
+printf 'needle plain\n' >"$DIR_TREE/ok.txt"
+for folder in .env .env.d foo.env bar.pem baz.key Qux.ENV sub/.Env .Env.Old Cert.PEM Id.KEY; do
+  mkdir -p "$DIR_TREE/$folder"
+  printf 'needle secret in %s/in.txt\n' "$folder" >"$DIR_TREE/$folder/in.txt"
+done
+for name in .ENV .Env.Local Prod.Env X.PEM K.Key; do printf 'needle\n' >"$PAT_CASE/$name"; done
+ln -s "$PAT/needle.txt" "$T/alias.env"
+ln -s "$TREE" "$T/tree.env"
+
+run_helper "$H_REAL" search "$PAT/needle.txt" "$CASE_TREE"
+if [ "$RC" -eq 0 ] && [ "$(cat "$T/out")" = "$CASE_TREE/ok.txt:1:needle plain" ]; then
+  pass "F7 a tree of upper- and mixed-case excluded names prints only its plain match"
+else
+  fail "F7 search in the case tree (exit $RC, stderr '$(head -c 300 "$T/err")'): $(tr '\n' '|' <"$T/out")"
+fi
+for leak in .ENV .Env.Local prod.ENV server.PEM id.Key .GIT/config; do
+  if grep -qF -- "secret in $leak" "$T/out"; then
+    fail "F7 the excluded $leak (any letter case) is printed"
+  else
+    pass "F7 the excluded $leak (any letter case) is not printed"
+  fi
+done
+run_helper "$H_REAL" search "$PAT/needle.txt" "$DIR_TREE"
+if [ "$RC" -eq 0 ] && [ "$(cat "$T/out")" = "$DIR_TREE/ok.txt:1:needle plain" ]; then
+  pass "F8 a tree of excluded-named folders prints only its plain match"
+else
+  fail "F8 search in the folder tree (exit $RC, stderr '$(head -c 300 "$T/err")'): $(tr '\n' '|' <"$T/out")"
+fi
+for folder in .env .env.d foo.env bar.pem baz.key Qux.ENV sub/.Env .Env.Old Cert.PEM Id.KEY; do
+  if grep -qF -- "secret in $folder/in.txt" "$T/out"; then
+    fail "F8 a file inside the excluded-named folder $folder is printed"
+  else
+    pass "F8 a file inside the excluded-named folder $folder is not printed"
+  fi
+done
+for name in .ENV .Env.Local Prod.Env X.PEM K.Key; do
+  expect_refusal "P13 a pattern file named $name (any letter case)" excluded_name "$H_REAL" search "$PAT_CASE/$name" "$TREE"
+done
+expect_refusal "P13 a pattern file path spelled .ENV beside a stored .env" excluded_name "$H_REAL" search "$PAT/.ENV" "$TREE"
+expect_refusal "P14 a pattern file inside a .GIT folder" excluded_name "$H_REAL" search "$CASE_TREE/.GIT/config" "$TREE"
+expect_refusal "P15 a pattern file given through a link named like an excluded file" excluded_name "$H_REAL" \
+  search "$T/alias.env" "$TREE"
+expect_refusal "Q8 a .GIT folder as DIR" excluded_name "$H_REAL" search "$PAT/needle.txt" "$CASE_TREE/.GIT"
+expect_refusal "Q8 a DIR named Upper.ENV" excluded_name "$H_REAL" search "$PAT/needle.txt" "$T/Upper.ENV"
+expect_refusal "Q9 a DIR given through a link named like an excluded file" excluded_name "$H_REAL" \
+  search "$PAT/needle.txt" "$T/tree.env"
 
 printf 'rails-read suite: %s passed, %s failed\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

@@ -17,11 +17,15 @@
 #
 # What it promises. No verb runs a program chosen by an argument or an input
 # file, writes or deletes a file, or prints a file whose name is on the
-# excluded list: .env, .env.*, *.env, *.pem, *.key, and the .git folder. The
-# list is name-based and is not a secrets boundary: a private SSH key, a netrc
-# file or a token in an ordinarily named file is not covered. No verb takes a
-# filter (a jq expression, a template or a field list), and none may be added
-# without a new design review.
+# excluded list (.env, .env.*, *.env, *.pem, *.key, and the .git folder) or a
+# file inside a folder whose name is on it. A name matches in any ASCII letter
+# case (.ENV, server.PEM, id.Key, .GIT), because the default macOS file system
+# opens .env when asked for .ENV. The list is name-based and is not a secrets
+# boundary: a private SSH key, a netrc file or a token in an ordinarily named
+# file is not covered, and neither is a name spelled with a non-ASCII letter
+# that the file system folds to an ASCII one (the Kelvin sign for k). No verb
+# takes a filter (a jq expression, a template or a field list), and none may
+# be added without a new design review.
 #
 # Grammar. Exactly one listed verb with its fixed argument count. OWNER/REPO
 # is a full match of an ASCII allowlist with exactly one slash: the owner is
@@ -47,10 +51,12 @@
 #
 # search resolves PATTERNFILE and DIR, following every symlink, before any
 # name check, and passes grep the resolved paths after --. PATTERNFILE must be
-# a regular file and DIR a folder, and neither path may have an excluded name
-# as a component. grep skips devices, FIFOs and sockets (-D skip) and binary
-# files (-I), leaves out the excluded names and the .git folder, and with -r
-# follows no symlink it meets inside DIR, with GNU and BSD grep alike.
+# a regular file and DIR a folder, and neither the given nor the resolved path
+# may have an excluded name, in any letter case, as a component. grep skips
+# devices, FIFOs and sockets (-D skip) and binary files (-I), leaves out every
+# file with an excluded name and every folder with one (the .git folder among
+# them), in any letter case, and with -r follows no symlink it meets inside
+# DIR, with GNU and BSD grep alike.
 #
 # Residual. It trusts the installed gh and grep, the programs in the trusted
 # roots, and the user's gh configuration and login. A gh alias named pr, run
@@ -133,15 +139,16 @@ check_absolute() {
   esac
 }
 
-# A name on the excluded list.
+# A name on the excluded list, in any ASCII letter case. Each letter is
+# spelled as a [xX] pair, the same globs grep gets below.
 excluded_name() {
   case "$1" in
-    .env|.env.*|*.env|*.pem|*.key|.git) return 0 ;;
+    .[eE][nN][vV]|.[eE][nN][vV].*|*.[eE][nN][vV]|*.[pP][eE][mM]|*.[kK][eE][yY]|.[gG][iI][tT]) return 0 ;;
   esac
   return 1
 }
 
-# Refuses when any component of PATH is on the excluded list.
+# Refuses when any component of PATH is on the excluded list, in any case.
 check_components() {
   local rest="$1" part
   while [ -n "$rest" ]; do
@@ -309,8 +316,11 @@ case "$VERB" in
     check_components "$SEARCH_DIR"
     { [ -d "$SEARCH_DIR" ] && [ ! -L "$SEARCH_DIR" ]; } || refuse dir_not_directory
     run_child "$GREP" -rnE -I -D skip \
-      --exclude=.env '--exclude=.env.*' '--exclude=*.env' '--exclude=*.pem' '--exclude=*.key' \
-      --exclude-dir=.git -f "$PATTERN_FILE" -- "$SEARCH_DIR"
+      '--exclude=.[eE][nN][vV]' '--exclude=.[eE][nN][vV].*' '--exclude=*.[eE][nN][vV]' \
+      '--exclude=*.[pP][eE][mM]' '--exclude=*.[kK][eE][yY]' \
+      '--exclude-dir=.[eE][nN][vV]' '--exclude-dir=.[eE][nN][vV].*' '--exclude-dir=*.[eE][nN][vV]' \
+      '--exclude-dir=*.[pP][eE][mM]' '--exclude-dir=*.[kK][eE][yY]' '--exclude-dir=.[gG][iI][tT]' \
+      -f "$PATTERN_FILE" -- "$SEARCH_DIR"
     ;;
 esac
 refuse unknown_verb
