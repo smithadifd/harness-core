@@ -120,6 +120,7 @@ the text itself.
 | `plugins/rails/tests/destructive-command-guard-merged-remove.test.sh` | regressions of the removed merged-or-pushed route, the graft case among them |
 | `plugins/rails/tests/destructive-command-guard-never-allow.test.sh` | tests that the guard never allows or asks |
 | `plugins/rails/tests/destructive-command-guard-pins.test.sh` | pins of the temp roots, the strict-descendant rules and delegated shells |
+| `plugins/rails/tests/destructive-command-guard-readonly-gate.test.sh` | tests of the read-only pre-check: accepted and refused texts against the base verdict, static checks on the gate, bash and zsh runs of accepted texts with stub programs, and the gate's time on 6000-byte texts |
 | `plugins/rails/tests/destructive-command-guard-reasons.test.sh` | static checks of the guard's reason codes, hints and time budgets |
 | `plugins/rails/tests/destructive-command-guard-redirect.test.sh` | tests of the symlinked-redirect denial |
 | `plugins/rails/tests/destructive-command-guard-rm-roots.test.sh` | tests of the account's rm-roots file: the files it lets an rm from a folder in no repository remove, what it never does, and the untrusted, malformed and absent file |

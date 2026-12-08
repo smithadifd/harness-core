@@ -38,7 +38,10 @@
 # A removal word (rm, or git worktree remove) anywhere in the command text,
 # heredoc bodies included, beside any code-carrying construct denies without
 # the guard reading inside that construct (removal_word_in_text and
-# find_carrier); a command with no removal word gets no opinion.
+# find_carrier); a command with no removal word gets no opinion. So does a
+# command whose whole text fits the read-only pre-check's closed grammar
+# (readonly_gate: listed read-only programs after at most one leading cd to a
+# literal absolute folder); every other text keeps the path above.
 # rm accepts only r/R/f flags and literal targets; compounds that can
 # re-point path resolution fail closed.
 # From a working folder in no git repository (a workspace folder), only
@@ -4630,6 +4633,226 @@ deny_unsafe_redirections() {
   done
 }
 
+# The read-only pre-check (run_policy). A command whose text holds a removal
+# word is judged exactly like one with none (the redirect pass, then no
+# opinion) when, and only when, readonly_gate accepts its whole text. The
+# guard still never allows: an accepted text gets the guard's silence, and
+# Claude Code's own permission flow decides. Every text the gate does not
+# accept takes the unchanged path below, with today's verdict and reason.
+#
+# The closed grammar. Bytes: printable ASCII, TAB and LF only. Unquoted words
+# hold only letters, digits, _ . / : = , @ % + - and the globs * and ?, and
+# never begin with =. Single quotes hold any allowed byte but '. Double quotes
+# hold no backtick and no !, no backslash before $ ` " \ ! or a newline (a
+# backslash before any other byte stays as two bytes), and a $ only as $NAME
+# not followed by [ : { or (, or as a literal $ before " or a blank. No other
+# quoting form exists. Separators: && || ; | and newline; never & alone, ;;
+# ;& ;| |& &| or &!; every segment holds a word, a blank line is skipped, a
+# newline after && || or | continues the list, and the text neither starts
+# with a separator (a newline included) nor ends with && || or |.
+# Redirections: only the whole words 2>/dev/null and 2>&1, after the command
+# word. A segment's first word is unquoted, glob-free and exactly one of the
+# programs below, or cd. cd comes at most once, first, with exactly one
+# argument that has no glob and no $ and begins with / after quote removal,
+# and is followed by && or ; and another segment. After quote removal no word
+# is rm, ends in /rm or is worktree (in any letter case), and no word begins
+# with --libxo (wc's option that can load an output plugin by name).
+#
+# Both shells: bash and zsh cut an accepted text into the same segments and
+# start only listed programs, in the written order, with no code region. They
+# may hand a program different arguments (a glob, or a "$NAME"), and zsh
+# starts fewer programs when a glob matches nothing (it may skip the rest of
+# the line); that is allowed only because no listed program runs a program,
+# writes a file or deletes anything, whatever its arguments. Residual: an
+# accepted text still trusts the session's shell as it is set up (which
+# program a listed name finds on PATH, an alias or function with a listed
+# name, a zsh global alias, and code a shell runs when the folder changes),
+# as a plain cd or grep with no removal word already does today.
+#
+# The gate reads only its argument: no cwd, no file, no program. It calls no
+# other function of this file, assigns only locals, holds no command
+# substitution, and makes one forward pass in which every turn moves the
+# index forward. It prints accept as its last statement, only on accept.
+readonly_gate() { # TEXT
+  local rg_text="$1" rg_len rg_i=0 rg_step rg_c rg_next rg_sep rg_done rg_after
+  local rg_state=blank rg_val="" rg_inword=0 rg_quoted=0 rg_glob=0 rg_dollar=0
+  local rg_words=0 rg_cd=0 rg_first_cd=0 rg_segments=0 rg_last=start rg_need=0
+  rg_len=${#rg_text}
+  while [ "$rg_i" -le "$rg_len" ]; do
+    rg_sep=""
+    rg_step=1
+    rg_done=0
+    if [ "$rg_i" -eq "$rg_len" ]; then
+      case "$rg_state" in sq|dq|dqname) return 1 ;; esac
+      rg_sep=end
+    else
+      rg_c="${rg_text:rg_i:1}"
+      case "$rg_c" in
+        [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]) ;;
+        ' '|$'\t'|$'\n'|'!'|'"'|'#'|'$'|'%'|'&'|"'"|'('|')'|'*'|'+'|','|'-'|'.'|'/') ;;
+        ':'|';'|'<'|'='|'>'|'?'|'@'|'['|'\'|']'|'^'|'_'|'`'|'{'|'|'|'}'|'~') ;;
+        *) return 1 ;;
+      esac
+      if [ "$rg_state" = dqname ]; then
+        case "$rg_c" in
+          [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]) rg_val="$rg_val$rg_c"; rg_done=1 ;;
+          '['|':'|'{'|'(') return 1 ;;
+          *) rg_state=dq ;;
+        esac
+      fi
+      if [ "$rg_done" -eq 0 ]; then
+        case "$rg_state" in
+          sq)
+            if [ "$rg_c" = "'" ]; then rg_state=word; else rg_val="$rg_val$rg_c"; fi
+            ;;
+          dq)
+            case "$rg_c" in
+              '"') rg_state=word ;;
+              '`'|'!') return 1 ;;
+              '\')
+                rg_next="${rg_text:rg_i+1:1}"
+                case "$rg_next" in ''|'$'|'`'|'"'|'\'|'!'|$'\n') return 1 ;; esac
+                rg_val="$rg_val$rg_c"
+                ;;
+              '$')
+                rg_dollar=1
+                rg_next="${rg_text:rg_i+1:1}"
+                case "$rg_next" in
+                  [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_]) rg_val="$rg_val$rg_c"; rg_state=dqname ;;
+                  '"'|' ') rg_val="$rg_val$rg_c" ;;
+                  *) return 1 ;;
+                esac
+                ;;
+              *) rg_val="$rg_val$rg_c" ;;
+            esac
+            ;;
+          *)
+            if [ "$rg_state" = blank ] && [ "$rg_words" -gt 0 ]; then
+              if [ "${rg_text:rg_i:11}" = '2>/dev/null' ]; then
+                rg_step=11
+              elif [ "${rg_text:rg_i:4}" = '2>&1' ]; then
+                rg_step=4
+              fi
+              if [ "$rg_step" -gt 1 ]; then
+                rg_after="${rg_text:rg_i+rg_step:1}"
+                case "$rg_after" in ''|' '|$'\t'|$'\n'|';'|'&'|'|') ;; *) return 1 ;; esac
+                [ "$rg_cd" -eq 0 ] || return 1
+                rg_done=1
+              fi
+            fi
+            if [ "$rg_done" -eq 0 ]; then
+              case "$rg_c" in
+                ' '|$'\t') rg_sep=blank ;;
+                $'\n') rg_sep=newline ;;
+                ';')
+                  rg_next="${rg_text:rg_i+1:1}"
+                  case "$rg_next" in ';'|'&'|'|') return 1 ;; esac
+                  rg_sep=';'
+                  ;;
+                '&')
+                  rg_next="${rg_text:rg_i+1:1}"
+                  [ "$rg_next" = '&' ] || return 1
+                  rg_sep='&&'
+                  rg_step=2
+                  ;;
+                '|')
+                  rg_next="${rg_text:rg_i+1:1}"
+                  case "$rg_next" in
+                    '|') rg_sep='||'; rg_step=2 ;;
+                    '&') return 1 ;;
+                    *) rg_sep='|' ;;
+                  esac
+                  ;;
+                *)
+                  if [ "$rg_inword" -eq 0 ]; then
+                    [ "$rg_c" != '=' ] || return 1
+                    rg_inword=1
+                    rg_val=""
+                    rg_quoted=0
+                    rg_glob=0
+                    rg_dollar=0
+                  fi
+                  rg_state=word
+                  case "$rg_c" in
+                    "'") rg_quoted=1; rg_state=sq ;;
+                    '"') rg_quoted=1; rg_state=dq ;;
+                    '*'|'?') rg_glob=1; rg_val="$rg_val$rg_c" ;;
+                    [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:=,@%+-]) rg_val="$rg_val$rg_c" ;;
+                    *) return 1 ;;
+                  esac
+                  ;;
+              esac
+            fi
+            ;;
+        esac
+      fi
+    fi
+    if [ -n "$rg_sep" ]; then
+      if [ "$rg_inword" -eq 1 ]; then
+        case "$rg_val" in
+          [rR][mM]|*/[rR][mM]|[wW][oO][rR][kK][tT][rR][eE][eE]) return 1 ;;
+          --[lL][iI][bB][xX][oO]*) return 1 ;;
+        esac
+        if [ "$rg_words" -eq 0 ]; then
+          [ "$rg_quoted" -eq 0 ] && [ "$rg_glob" -eq 0 ] || return 1
+          case "$rg_val" in
+            grep|egrep|fgrep|cat|head|tail|wc|cut|tr|ls|echo|pwd) ;;
+            cd)
+              [ "$rg_segments" -eq 0 ] || return 1
+              rg_cd=1
+              rg_first_cd=1
+              ;;
+            *) return 1 ;;
+          esac
+        elif [ "$rg_cd" -eq 1 ]; then
+          [ "$rg_words" -eq 1 ] || return 1
+          [ "$rg_glob" -eq 0 ] && [ "$rg_dollar" -eq 0 ] || return 1
+          case "$rg_val" in /*) ;; *) return 1 ;; esac
+        fi
+        (( rg_words += 1 ))
+        rg_inword=0
+      fi
+      rg_state=blank
+      if [ "$rg_sep" != blank ]; then
+        if [ "$rg_words" -eq 0 ]; then
+          [ "$rg_last" != start ] || return 1
+          case "$rg_sep" in
+            newline) ;;
+            end)
+              [ "$rg_need" -eq 0 ] || return 1
+              [ "$rg_segments" -ne 1 ] || [ "$rg_first_cd" -eq 0 ] || return 1
+              ;;
+            *) return 1 ;;
+          esac
+        else
+          if [ "$rg_cd" -eq 1 ]; then
+            [ "$rg_words" -eq 2 ] || return 1
+            case "$rg_sep" in '&&'|';') ;; *) return 1 ;; esac
+            rg_cd=0
+          fi
+          (( rg_segments += 1 ))
+          rg_words=0
+          rg_last="$rg_sep"
+          case "$rg_sep" in '&&'|'||'|'|') rg_need=1 ;; *) rg_need=0 ;; esac
+        fi
+      fi
+    fi
+    (( rg_i += rg_step ))
+  done
+  printf '%s' accept
+}
+
+# True only when readonly_gate accepts TEXT. The gate runs in a child process
+# (command substitution), so it cannot change this engine's variables,
+# options, traps or open files; its stderr is discarded, so it adds no stderr
+# line; and only the exact output accept with status 0 counts. A refusal, a
+# gate error or any other output means not accepted.
+readonly_gate_accepts() { # TEXT
+  local gate_out
+  gate_out="$(readonly_gate "$1" 2>/dev/null)" || return 1
+  [ "$gate_out" = accept ]
+}
+
 MAX_COMMAND_CHARS=6000
 
 run_policy() {
@@ -4663,9 +4886,10 @@ run_policy() {
   [ "$command_len" -le "$MAX_COMMAND_CHARS" ] || policy_deny unsupported_syntax
 
   CONTEXT_READY=0
-  # A command whose text holds no removal word gets no opinion; only the
+  # A command whose text holds no removal word, or whose whole text the
+  # read-only pre-check accepts (readonly_gate), gets no opinion; only the
   # redirect pass judges it.
-  if ! removal_word_in_text "$command_raw"; then
+  if ! removal_word_in_text "$command_raw" || readonly_gate_accepts "$command_raw"; then
     split_command_segments "$command_raw"
     deny_unsafe_redirections
     policy_no_opinion
