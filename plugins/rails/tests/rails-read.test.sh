@@ -2,8 +2,8 @@
 # The read helper, plugins/rails/scripts/rails-read: its grammar and refusals,
 # the exact argv each verb hands gh, the children's working folder, PATH and
 # environment, the search verb's resolution, exclusions (in any letter case,
-# and of excluded-named folders) and skips, and the helper's start (absolute
-# interpreter, privileged mode).
+# and of excluded-named folders), refusal of non-ASCII paths, and skips, and
+# the helper's start (absolute interpreter, privileged mode).
 #
 # Every behaviour row runs a scratch copy of the helper whose trusted roots
 # are a fixture folder: a stub gh (and, for the environment rows, a stub
@@ -162,6 +162,11 @@ else
   fail "S3 the children's PATH or folder changed"
 fi
 if [ -x "$HELPER" ]; then pass "S4 the helper is executable"; else fail "S4 the helper is not executable"; fi
+if grep -qx 'LC_ALL=C' "$HELPER"; then
+  pass "S6 the helper sets LC_ALL=C, so its byte checks do not follow the caller's locale"
+else
+  fail "S6 the helper does not set LC_ALL=C"
+fi
 if [ "$(grep -c -- '--jq\|--template\|--field\|--raw-field\|--input\|--paginate\|--hostname' "$HELPER")" = 0 ]; then
   pass "S5 no gh filter or field flag appears in the helper"
 else
@@ -428,6 +433,51 @@ expect_refusal "Q8 a .GIT folder as DIR" excluded_name "$H_REAL" search "$PAT/ne
 expect_refusal "Q8 a DIR named Upper.ENV" excluded_name "$H_REAL" search "$PAT/needle.txt" "$T/Upper.ENV"
 expect_refusal "Q9 a DIR given through a link named like an excluded file" excluded_name "$H_REAL" \
   search "$PAT/needle.txt" "$T/tree.env"
+
+printf '%s\n' '== a pattern file or DIR whose given or resolved path is not ASCII =='
+# On the default macOS file system the Kelvin sign (U+212A) folds to k, so
+# k.<Kelvin>ey opens the stored k.key. On Linux that path and P18's do not
+# exist, so without the check they refuse with another reason
+# (pattern_file_not_regular); every other row names a file, folder or link
+# that exists under exactly that name. Each row therefore also fails on
+# Linux when its check is missing. A link with a non-ASCII name to an ASCII
+# target pins the check on the given path; an ASCII link to a non-ASCII
+# target pins the check on the resolved path. Each row runs with a cleared
+# environment and again with a UTF-8 caller locale.
+KELVIN=$'\xe2\x84\xaa'
+E_ACUTE=$'\xc3\xa9'
+NA_DIR="$T/caf$E_ACUTE"
+mkdir -p "$NA_DIR"
+printf 'needle\n' >"$NA_DIR/needle.txt"
+printf 'needle plain\n' >"$NA_DIR/ok.txt"
+ln -s "$PAT/needle.txt" "$T/link-$E_ACUTE.txt"
+ln -s "$TREE" "$T/link-$E_ACUTE-dir"
+ln -s "$NA_DIR/needle.txt" "$T/to-non-ascii.txt"
+ln -s "$NA_DIR" "$T/to-non-ascii-dir"
+for locale in '' C.UTF-8; do
+  if [ -n "$locale" ]; then
+    EXTRA_ENV=(LC_ALL="$locale" LC_CTYPE="$locale" LANG="$locale")
+    in=" (caller locale $locale)"
+  else
+    EXTRA_ENV=()
+    in=""
+  fi
+  expect_refusal "P16 a pattern file path spelled with the Kelvin sign beside a stored k.key$in" non_ascii_path \
+    "$H_REAL" search "$PAT/k.${KELVIN}ey" "$TREE"
+  expect_refusal "P17 a pattern file given through a link whose name is not ASCII$in" non_ascii_path \
+    "$H_REAL" search "$T/link-$E_ACUTE.txt" "$TREE"
+  expect_refusal "P18 a pattern file path holding a lone Latin-1 byte$in" non_ascii_path \
+    "$H_REAL" search "$PAT/caf"$'\xe9' "$TREE"
+  expect_refusal "P19 a pattern file given through an ASCII link to a non-ASCII path$in" non_ascii_path \
+    "$H_REAL" search "$T/to-non-ascii.txt" "$TREE"
+  expect_refusal "Q10 a DIR whose name is not ASCII$in" non_ascii_path \
+    "$H_REAL" search "$PAT/needle.txt" "$NA_DIR"
+  expect_refusal "Q11 a DIR given through a link whose name is not ASCII$in" non_ascii_path \
+    "$H_REAL" search "$PAT/needle.txt" "$T/link-$E_ACUTE-dir"
+  expect_refusal "Q12 a DIR given through an ASCII link to a non-ASCII path$in" non_ascii_path \
+    "$H_REAL" search "$PAT/needle.txt" "$T/to-non-ascii-dir"
+done
+EXTRA_ENV=()
 
 printf 'rails-read suite: %s passed, %s failed\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

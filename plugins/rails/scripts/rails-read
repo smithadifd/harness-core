@@ -20,12 +20,15 @@
 # excluded list (.env, .env.*, *.env, *.pem, *.key, and the .git folder) or a
 # file inside a folder whose name is on it. A name matches in any ASCII letter
 # case (.ENV, server.PEM, id.Key, .GIT), because the default macOS file system
-# opens .env when asked for .ENV. The list is name-based and is not a secrets
-# boundary: a private SSH key, a netrc file or a token in an ordinarily named
-# file is not covered, and neither is a name spelled with a non-ASCII letter
-# that the file system folds to an ASCII one (the Kelvin sign for k). No verb
-# takes a filter (a jq expression, a template or a field list), and none may
-# be added without a new design review.
+# opens .env when asked for .ENV. A PATTERNFILE or DIR whose given or
+# resolved path holds any byte outside ASCII is refused, so a non-ASCII
+# spelling that the file system folds to an excluded name (the Kelvin sign
+# for k, which opens k.key) cannot name the pattern file or the folder. The
+# list is name-based and is not a secrets boundary: a private SSH key, a
+# netrc file or a token in an ordinarily named file is not covered, and
+# neither is a file met inside DIR whose stored name holds a non-ASCII
+# letter. No verb takes a filter (a jq expression, a template or a field
+# list), and none may be added without a new design review.
 #
 # Grammar. Exactly one listed verb with its fixed argument count. OWNER/REPO
 # is a full match of an ASCII allowlist with exactly one slash: the owner is
@@ -33,9 +36,9 @@
 # long; the name is letters, digits, '.', '_' and '-', at most 100 long, and
 # not '.' or '..'. NUMBER, RUN and JOB are decimal digits with no leading
 # zero, at most 19 long. SHA is 40 lowercase hexadecimal digits. PATTERNFILE
-# and DIR are absolute paths. Anything else, and a missing program, prints
-# one line, "rails-read: refused: <reason>", on stderr, exits 2 and runs
-# nothing.
+# and DIR are absolute paths of ASCII bytes only. Anything else, and a
+# missing program, prints one line, "rails-read: refused: <reason>", on
+# stderr, exits 2 and runs nothing.
 #
 # Start. The interpreter is absolute and runs in privileged mode (-p), so no
 # BASH_ENV or ENV file is read, no function is imported from the environment,
@@ -51,8 +54,9 @@
 #
 # search resolves PATTERNFILE and DIR, following every symlink, before any
 # name check, and passes grep the resolved paths after --. PATTERNFILE must be
-# a regular file and DIR a folder, and neither the given nor the resolved path
-# may have an excluded name, in any letter case, as a component. grep skips
+# a regular file and DIR a folder, neither the given nor the resolved path
+# may hold a byte outside ASCII, and neither may have an excluded name, in
+# any letter case, as a component. grep skips
 # devices, FIFOs and sockets (-D skip) and binary files (-I), leaves out every
 # file with an excluded name and every folder with one (the .git folder among
 # them), in any letter case, and with -r follows no symlink it meets inside
@@ -136,6 +140,16 @@ check_absolute() {
   case "$1" in
     /*) ;;
     *) refuse path_not_absolute ;;
+  esac
+}
+
+# Refuses a path that holds any byte outside ASCII (0x80 to 0xFF). LC_ALL=C,
+# set above, makes every byte one character and the range plain byte order,
+# so the caller's locale does not change the match. No normalization or
+# case folding is tried: such a path is refused outright.
+check_ascii() {
+  case "$1" in
+    *[$'\200'-$'\377']*) refuse non_ascii_path ;;
   esac
 }
 
@@ -266,6 +280,8 @@ case "$VERB" in
     want 2
     check_absolute "$1"
     check_absolute "$2"
+    check_ascii "$1"
+    check_ascii "$2"
     ;;
 esac
 
@@ -308,11 +324,13 @@ case "$VERB" in
     check_components "$1"
     resolve_path "$1"
     PATTERN_FILE="$RESOLVED"
+    check_ascii "$PATTERN_FILE"
     check_components "$PATTERN_FILE"
     { [ -f "$PATTERN_FILE" ] && [ ! -L "$PATTERN_FILE" ]; } || refuse pattern_file_not_regular
     check_components "$2"
     resolve_path "$2"
     SEARCH_DIR="$RESOLVED"
+    check_ascii "$SEARCH_DIR"
     check_components "$SEARCH_DIR"
     { [ -d "$SEARCH_DIR" ] && [ ! -L "$SEARCH_DIR" ]; } || refuse dir_not_directory
     run_child "$GREP" -rnE -I -D skip \

@@ -1042,11 +1042,13 @@ arguments:
   because the default macOS file system opens `.env` when asked for `.ENV`;
   and devices, FIFOs, sockets, binary files and every symlink met inside the
   folder. A pattern file or folder whose given or resolved path has one of
-  those names, in any letter case, is refused. The list goes by name and is
-  not a secrets boundary: a private SSH key, a netrc file or a token in an
-  ordinarily named file is not covered, and neither is a name spelled with a
-  non-ASCII letter that the file system folds to an ASCII one, such as the
-  Kelvin sign for `k`.
+  those names, in any letter case, is refused, and so is one whose given or
+  resolved path holds any byte outside ASCII (`non_ascii_path`), so a
+  spelling the file system folds to an excluded name, such as the Kelvin
+  sign for `k` in `k.key`, cannot name it. The list goes by name and is not
+  a secrets boundary: a private SSH key, a netrc file or a token in an
+  ordinarily named file is not covered, and neither is a file met inside
+  the folder whose stored name holds a non-ASCII letter.
 - **The guards do not know it.** Neither hook names the helper or treats it
   differently; its calls get no opinion from either, as any ordinary read
   does. Use it as a first choice for a read, never as a way to retry a
