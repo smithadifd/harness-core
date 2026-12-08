@@ -1006,6 +1006,53 @@ or the fault (`push_main_branch`, `push_force`, `push_beside_substitution`,
 `commit_nonconventional`, `option_invalid_force_push`,
 `dependency_missing_git`, and so on); the hint never carries the command.
 
+### The read helper
+
+`plugins/rails/scripts/rails-read` is not a hook. It is a small read-only
+program for everyday repository, CI and tree reads, so that such a read needs
+no filter, pipe or pattern on the command line. Run it by its path in the
+installed plugin. Each call is one verb with a fixed number of plain-word
+arguments:
+
+| Call | What it reads |
+|---|---|
+| `rails-read pr OWNER/REPO NUMBER` | one pull request's state, draft flag, head commit, merge state and checks |
+| `rails-read prs OWNER/REPO` | open pull requests, at most 50 |
+| `rails-read runs OWNER/REPO SHA` | the workflow runs of one commit, named by its full 40-character SHA |
+| `rails-read run-jobs OWNER/REPO RUN` | the jobs of one workflow run |
+| `rails-read annotations OWNER/REPO JOB` | one check run's annotations |
+| `rails-read runners OWNER/REPO` | the repository's Actions runners |
+| `rails-read search PATTERNFILE DIR` | `grep -E` for the patterns in a file, below a folder; both paths absolute |
+
+- **Plain words only.** `OWNER/REPO`, the numbers and the SHA must match a
+  fixed ASCII allowlist in full, with exactly one slash in `OWNER/REPO`.
+  Anything else (an unknown verb, a missing or extra argument, a near miss,
+  a missing program) prints one line, `rails-read: refused: <reason>`, exits
+  2 and runs nothing. No verb takes a filter, a template or a field list.
+- **What it runs.** `gh`, `grep`, `readlink` and `env` come only from the
+  guards' trusted roots, never from `PATH`. The interpreter is `/bin/bash`
+  in privileged mode, so no `BASH_ENV` file or imported function runs. Every
+  child runs under `env -i` with only `HOME`, a fixed `PATH` that holds no
+  git, `GH_HOST=github.com`, `GH_PAGER=cat`, `PAGER=cat` and
+  `GH_PROMPT_DISABLED=1`, in `/`. The two `gh api` reads build their path
+  from the checked values and send an explicit GET.
+- **What search leaves out.** Files named `.env`, `.env.*`, `*.env`, `*.pem`
+  or `*.key`, the `.git` folder, devices, FIFOs, sockets, binary files, and
+  every symlink met inside the folder. A pattern file or folder whose
+  resolved path has one of those names is refused. The list goes by name and
+  is not a secrets boundary: a private SSH key, a netrc file or a token in an
+  ordinarily named file is not covered.
+- **The guards do not know it.** Neither hook names the helper or treats it
+  differently; its calls get no opinion from either, as any ordinary read
+  does. Use it as a first choice for a read, never as a way to retry a
+  command a guard denied.
+- **What it trusts.** The installed `gh` and `grep`, the trusted roots, and
+  your gh configuration and login under `HOME`. A gh alias named `pr`, `run`
+  or `api` does not replace the core command (checked with gh 2.95.0). A
+  `GH_CONFIG_DIR` or `XDG_CONFIG_HOME` you set is not passed on, and on Linux
+  a login kept only in a desktop keyring may not be reachable once the
+  environment is cleared; gh then fails and says so.
+
 ## For repositories that vendor the core
 
 This part is for someone who maintains a repository that copies the shared
@@ -1020,7 +1067,7 @@ files. If you only installed the plugins, you can skip it.
 | `skills/_lib/recall/` | a local full-text index over agent session transcripts, with a guard that refuses private folders |
 | `skills/_lib/ledger/` | the item ledger, itself vendored from the public ledger repository (see below) |
 | `.claude-plugin/marketplace.json`, `plugins/harness/` | the plugin marketplace and the `harness` plugin, including its setup skill and the script behind it (see "Install the default tier") |
-| `plugins/rails/` | the `rails` plugin: the destructive-command guard and git guard hooks and their tests (see "The rails plugin") |
+| `plugins/rails/` | the `rails` plugin: the destructive-command guard and git guard hooks, the read helper and their tests (see "The rails plugin") |
 | `scripts/`, `install-profiles/` | two maintenance scripts and an install profile |
 | `skills/_lib/tests/`, `skills/_lib/recall/tests/`, `scripts/tests/` | the tests of the vendored modules |
 

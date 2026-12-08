@@ -1,0 +1,316 @@
+#!/bin/bash -p
+# rails-read: a read-only helper for everyday repository, CI and tree reads.
+#
+# Each read is one listed verb with a fixed number of plain-word arguments, so
+# a read needs no filter, pipe or pattern on the command line:
+#
+#   rails-read pr OWNER/REPO NUMBER        one pull request's state and checks
+#   rails-read prs OWNER/REPO              open pull requests (at most 50)
+#   rails-read runs OWNER/REPO SHA         the workflow runs of one commit
+#   rails-read run-jobs OWNER/REPO RUN     the jobs of one workflow run
+#   rails-read annotations OWNER/REPO JOB  one check run's annotations
+#   rails-read runners OWNER/REPO          the repository's Actions runners
+#   rails-read search PATTERNFILE DIR      grep -E for the patterns in a file
+#
+# It is a first choice for these reads, not a retry after a guard denied a
+# command. No guard hook names it or treats it differently.
+#
+# What it promises. No verb runs a program chosen by an argument or an input
+# file, writes or deletes a file, or prints a file whose name is on the
+# excluded list: .env, .env.*, *.env, *.pem, *.key, and the .git folder. The
+# list is name-based and is not a secrets boundary: a private SSH key, a netrc
+# file or a token in an ordinarily named file is not covered. No verb takes a
+# filter (a jq expression, a template or a field list), and none may be added
+# without a new design review.
+#
+# Grammar. Exactly one listed verb with its fixed argument count. OWNER/REPO
+# is a full match of an ASCII allowlist with exactly one slash: the owner is
+# letters, digits and hyphens, does not start with a hyphen and is at most 39
+# long; the name is letters, digits, '.', '_' and '-', at most 100 long, and
+# not '.' or '..'. NUMBER, RUN and JOB are decimal digits with no leading
+# zero, at most 19 long. SHA is 40 lowercase hexadecimal digits. PATTERNFILE
+# and DIR are absolute paths. Anything else, and a missing program, prints
+# one line, "rails-read: refused: <reason>", on stderr, exits 2 and runs
+# nothing.
+#
+# Start. The interpreter is absolute and runs in privileged mode (-p), so no
+# BASH_ENV or ENV file is read, no function is imported from the environment,
+# and SHELLOPTS, BASHOPTS, CDPATH and GLOBIGNORE there are ignored. gh, grep,
+# readlink and env are found only in the fixed trusted roots below, never
+# through PATH. Every child runs under env -i with only HOME, a fixed PATH
+# that holds no git, GH_HOST=github.com, GH_PAGER=cat, PAGER=cat and
+# GH_PROMPT_DISABLED=1, and in the root folder, which must not be a
+# repository, so a git call a child might make fails closed. The gh api verbs
+# take no --repo: their path is built literally from the validated values,
+# never with {owner}/{repo} placeholders (which gh resolves through git in the
+# working folder), with an explicit GET and no field flags.
+#
+# search resolves PATTERNFILE and DIR, following every symlink, before any
+# name check, and passes grep the resolved paths after --. PATTERNFILE must be
+# a regular file and DIR a folder, and neither path may have an excluded name
+# as a component. grep skips devices, FIFOs and sockets (-D skip) and binary
+# files (-I), leaves out the excluded names and the .git folder, and with -r
+# follows no symlink it meets inside DIR, with GNU and BSD grep alike.
+#
+# Residual. It trusts the installed gh and grep, the programs in the trusted
+# roots, and the user's gh configuration and login. A gh alias named pr, run
+# or api in that configuration, with a ! body or not, does not replace the
+# core command (checked offline against gh 2.95.0). When a child runs, the
+# exit status is the child's; gh and grep also exit 2 on an error, so the
+# refusal line, not the status, marks a refusal.
+
+set -u
+LC_ALL=C
+
+# The trusted roots, in lookup order. The Linuxbrew root is spelled in two
+# quoted parts on purpose; it is the plain path.
+TRUSTED_ROOTS=(/usr/bin /bin /usr/local/bin /opt/homebrew/bin "/home""/linuxbrew/.linuxbrew/bin")
+# The children's PATH and working folder: no git in the one, no repository at
+# the other.
+CHILD_PATH=/var/empty
+CHILD_CWD=/
+PATH="$CHILD_PATH"
+
+refuse() {
+  printf 'rails-read: refused: %s\n' "$1" >&2
+  exit 2
+}
+
+# Sets TOOL to NAME's path in the first trusted root that holds it as a
+# runnable file, or refuses.
+find_tool() {
+  local root
+  TOOL=""
+  for root in "${TRUSTED_ROOTS[@]}"; do
+    if [ -x "$root/$1" ] && [ ! -d "$root/$1" ]; then
+      TOOL="$root/$1"
+      return 0
+    fi
+  done
+  refuse "missing_tool $1"
+}
+
+# OWNER/REPO: a full match, exactly one slash. Sets OWNER and NAME.
+check_repo() {
+  local value="$1"
+  case "$value" in
+    */*/*) refuse invalid_repo ;;
+    ?*/?*) ;;
+    *) refuse invalid_repo ;;
+  esac
+  OWNER="${value%%/*}"
+  NAME="${value#*/}"
+  case "$OWNER" in
+    -*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-]*) refuse invalid_repo ;;
+  esac
+  case "$NAME" in
+    .|..|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*) refuse invalid_repo ;;
+  esac
+  [ "${#OWNER}" -le 39 ] || refuse invalid_repo
+  [ "${#NAME}" -le 100 ] || refuse invalid_repo
+}
+
+# NUMBER, RUN, JOB: decimal digits, no leading zero, at most 19 long.
+check_number() {
+  case "$1" in
+    ''|0*|*[!0123456789]*) refuse invalid_number ;;
+  esac
+  [ "${#1}" -le 19 ] || refuse invalid_number
+}
+
+# SHA: exactly 40 lowercase hexadecimal digits.
+check_sha() {
+  case "$1" in
+    *[!0123456789abcdef]*) refuse invalid_sha ;;
+  esac
+  [ "${#1}" -eq 40 ] || refuse invalid_sha
+}
+
+check_absolute() {
+  case "$1" in
+    /*) ;;
+    *) refuse path_not_absolute ;;
+  esac
+}
+
+# A name on the excluded list.
+excluded_name() {
+  case "$1" in
+    .env|.env.*|*.env|*.pem|*.key|.git) return 0 ;;
+  esac
+  return 1
+}
+
+# Refuses when any component of PATH is on the excluded list.
+check_components() {
+  local rest="$1" part
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    case "$rest" in
+      */*) rest="${rest#*/}" ;;
+      *) rest="" ;;
+    esac
+    [ -z "$part" ] || ! excluded_name "$part" || refuse excluded_name
+  done
+}
+
+# Sets RESOLVED to the physical path of the absolute path PATH, following
+# every symlink (at most 40), or refuses. The final component may be absent.
+resolve_path() {
+  local path="$1" dir base target hops=0
+  while [ "$hops" -lt 40 ]; do
+    hops=$((hops + 1))
+    case "$path" in
+      /*) ;;
+      *) refuse path_unresolved ;;
+    esac
+    while [ "$path" != / ] && [ "${path%/}" != "$path" ]; do
+      path="${path%/}"
+    done
+    if [ "$path" = / ]; then
+      RESOLVED=/
+      return 0
+    fi
+    dir="${path%/*}"
+    base="${path##*/}"
+    [ -n "$dir" ] || dir=/
+    dir="$(cd -P -- "$dir" 2>/dev/null && pwd -P)" || refuse path_unresolved
+    [ -n "$dir" ] || refuse path_unresolved
+    case "$base" in
+      .|..)
+        RESOLVED="$(cd -P -- "$dir/$base" 2>/dev/null && pwd -P)" || refuse path_unresolved
+        return 0
+        ;;
+    esac
+    if [ "$dir" = / ]; then path="/$base"; else path="$dir/$base"; fi
+    if [ -L "$path" ]; then
+      target="$("$READLINK" -- "$path")" || refuse path_unresolved
+      [ -n "$target" ] || refuse path_unresolved
+      case "$target" in
+        /*) path="$target" ;;
+        *) path="$dir/$target" ;;
+      esac
+      continue
+    fi
+    RESOLVED="$path"
+    return 0
+  done
+  refuse path_unresolved
+}
+
+# Checks HOME, the children's PATH and working folder, then runs the child
+# under env -i there. Never returns.
+run_child() {
+  local rest dir
+  case "${HOME-}" in
+    /*) ;;
+    *) refuse home_invalid ;;
+  esac
+  rest="$CHILD_PATH"
+  while [ -n "$rest" ]; do
+    dir="${rest%%:*}"
+    case "$rest" in
+      *:*) rest="${rest#*:}" ;;
+      *) rest="" ;;
+    esac
+    [ ! -e "$dir/git" ] || refuse child_path_has_git
+  done
+  [ ! -e "$CHILD_CWD/.git" ] || refuse workdir_is_repository
+  cd -P -- "$CHILD_CWD" 2>/dev/null || refuse workdir_unavailable
+  exec "$ENV" -i HOME="$HOME" PATH="$CHILD_PATH" GH_HOST=github.com GH_PAGER=cat PAGER=cat \
+    GH_PROMPT_DISABLED=1 "$@"
+}
+
+want() {
+  [ "$ARGC" -eq "$1" ] || refuse argument_count
+}
+
+[ "$#" -ge 1 ] || refuse unknown_verb
+VERB="$1"
+shift
+ARGC="$#"
+
+case "$VERB" in
+  pr|prs|runs|run-jobs|annotations|runners|search) ;;
+  *) refuse unknown_verb ;;
+esac
+
+case "$VERB" in
+  pr)
+    want 2
+    check_repo "$1"
+    check_number "$2"
+    ;;
+  prs|runners)
+    want 1
+    check_repo "$1"
+    ;;
+  runs)
+    want 2
+    check_repo "$1"
+    check_sha "$2"
+    ;;
+  run-jobs|annotations)
+    want 2
+    check_repo "$1"
+    check_number "$2"
+    ;;
+  search)
+    want 2
+    check_absolute "$1"
+    check_absolute "$2"
+    ;;
+esac
+
+find_tool env
+ENV="$TOOL"
+
+case "$VERB" in
+  pr)
+    find_tool gh
+    run_child "$TOOL" pr view "$2" --repo "$OWNER/$NAME" \
+      --json state,isDraft,headRefOid,mergeStateStatus,statusCheckRollup
+    ;;
+  prs)
+    find_tool gh
+    run_child "$TOOL" pr list --repo "$OWNER/$NAME" --limit 50 \
+      --json number,title,state,isDraft,headRefName,headRefOid,updatedAt
+    ;;
+  runs)
+    find_tool gh
+    run_child "$TOOL" run list --repo "$OWNER/$NAME" --commit "$2" --limit 50 \
+      --json databaseId,workflowName,name,event,status,conclusion,headSha,createdAt
+    ;;
+  run-jobs)
+    find_tool gh
+    run_child "$TOOL" run view "$2" --repo "$OWNER/$NAME" --json jobs
+    ;;
+  annotations)
+    find_tool gh
+    run_child "$TOOL" api --method GET "repos/$OWNER/$NAME/check-runs/$2/annotations"
+    ;;
+  runners)
+    find_tool gh
+    run_child "$TOOL" api --method GET "repos/$OWNER/$NAME/actions/runners"
+    ;;
+  search)
+    find_tool grep
+    GREP="$TOOL"
+    find_tool readlink
+    READLINK="$TOOL"
+    check_components "$1"
+    resolve_path "$1"
+    PATTERN_FILE="$RESOLVED"
+    check_components "$PATTERN_FILE"
+    { [ -f "$PATTERN_FILE" ] && [ ! -L "$PATTERN_FILE" ]; } || refuse pattern_file_not_regular
+    check_components "$2"
+    resolve_path "$2"
+    SEARCH_DIR="$RESOLVED"
+    check_components "$SEARCH_DIR"
+    { [ -d "$SEARCH_DIR" ] && [ ! -L "$SEARCH_DIR" ]; } || refuse dir_not_directory
+    run_child "$GREP" -rnE -I -D skip \
+      --exclude=.env '--exclude=.env.*' '--exclude=*.env' '--exclude=*.pem' '--exclude=*.key' \
+      --exclude-dir=.git -f "$PATTERN_FILE" -- "$SEARCH_DIR"
+    ;;
+esac
+refuse unknown_verb

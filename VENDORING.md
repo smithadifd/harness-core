@@ -95,6 +95,10 @@ the text itself.
 | `plugins/rails/tests/test_destructive_guard_suites.py` | runs every destructive-command guard suite |
 | `plugins/rails/tests/test_git_guard_suites.py` | runs every git guard suite under pytest |
 | `plugins/rails/tests/test_rails_manifest.py` | checks the plugin's manifest, the git guard's three options and the two hook entries |
+| `plugins/rails/scripts/rails-read` | the read helper, not a hook: fixed read-only gh and grep reads whose arguments are plain words |
+| `plugins/rails/tests/test_rails_read_suites.py` | runs every read helper suite under pytest |
+| `plugins/rails/tests/rails-read.test.sh` | tests of the read helper: grammar and refusals, the exact gh argv, the children's folder, PATH and environment, search resolution and exclusions, and its start |
+| `plugins/rails/tests/rails-read-hook-pin.test.sh` | tests that each read helper call gets no opinion from either guard's policy mode and that no hook names the helper |
 | `plugins/rails/tests/destructive-command-guard.test.sh` | the guard's main suite: containment, wrappers, protocol faults, reason codes, redaction |
 | `plugins/rails/tests/git-guard-carriers.test.sh` | tests of the git guard's presumptions: a push beside a construct it does not read, rule G outside plain text, the data-consumer heredoc exemption and configuration on the command line, with the source suite's rows moved here |
 | `plugins/rails/tests/git-guard-commit.test.sh` | tests of the git guard's commit style check, with the source suite's commit rows moved here |
