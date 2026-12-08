@@ -197,6 +197,10 @@ refuse R41 "grep 'a|rm f.txt"
 refuse R42 'grep "a|rm f.txt'
 refuse R43 $'grep "a\t$\t|rm" f.txt'
 # 3.4 separators
+# R44 to R46 are refused twice over: by the look-ahead after ; and, with that
+# look-ahead removed, by the empty-segment rule (an && || ; or | that ends a
+# segment with no word) or, for ;&, by the lone-& rule. No text is refused by
+# the look-ahead alone, so no row goes red when only it is removed.
 refuse R44 "grep 'a|rm' f.txt ;; ls"
 refuse R45 "grep 'a|rm' f.txt ;& ls"
 refuse R46 "grep 'a|rm' f.txt ;| ls"
@@ -258,6 +262,9 @@ refuse R98 "cd ~/x && grep 'a|rm' f.txt"
 refuse R99 "cd \$X && grep 'a|rm' f.txt"
 refuse R100 'cd "$X" && grep '"'a|rm'"' f.txt'
 refuse R101 "cd x && grep 'a|rm' f.txt"
+# R102 is refused twice over: by the per-argument count in a cd segment and,
+# with that count removed, by the end-of-segment rule that a cd segment holds
+# exactly two words. No text is refused by the per-argument count alone.
 refuse R102 "cd /a /b && grep 'a|rm' f.txt"
 refuse R103 "cd /tm* && grep 'a|rm' f.txt"
 refuse R104 "cd /tmp 2>/dev/null && grep 'a|rm' f.txt"
