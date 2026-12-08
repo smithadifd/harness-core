@@ -110,7 +110,7 @@ accept A8 "cut -d '|' -f 2 f.txt | grep -v 'rm -f'"
 accept A9 "tr -d 'a|rm'"
 accept A10 "ls -la | grep 'a|rm'"
 accept A11 "echo 'a|rm'"
-accept A12 "jq -r '.a | .b, \"rm -f\"' f.json"
+# A12 is retired: jq left the program table, so its text is R147.
 accept A13 "pwd; echo 'a|rm'"
 accept A14 "cd /tmp && grep -n 'a|rm' f.txt"
 accept A15 "cd '/tmp/a dir'; grep 'a|rm' f.txt"
@@ -313,6 +313,13 @@ refuse R143 "(grep 'a|rm' f.txt)"
 refuse R144 "grep 'a|rm' f.txt; source x"
 refuse R145 "grep 'a|rm' f.txt; \$CMD x"
 refuse R146 "grep 'a|rm' f.txt; ls \${X}"
+# jq is not a listed program (it was not checked on a Linux install).
+refuse R147 "jq -r '.a | .b, \"rm -f\"' f.json"
+# The cleanup registry's home-relative -C operand (a tilde, written \x7e
+# here, then /r): a worktree removal is never accepted, alone or after a
+# cd, so it keeps the base verdict.
+refuse R148 $'git -C \x7e/r worktree remove /tmp/x'
+refuse R149 $'cd /tmp && git -C \x7e/r worktree remove /tmp/x; echo \'a|b\''
 
 printf '%s\n' '== S: static checks on readonly_gate =='
 FUNCTION_RE='^([A-Za-z_][A-Za-z0-9_]*)\(\) *\{'
@@ -414,7 +421,7 @@ SCR="$(cd "$SCR" && pwd -P)"
 printf 'a\n' >"$SCR/a.txt"
 printf 'b\n' >"$SCR/b.txt"
 printf '{}\n' >"$SCR/c.json"
-for name in grep egrep fgrep cat head tail wc cut tr ls echo jq pwd; do
+for name in grep egrep fgrep cat head tail wc cut tr ls echo pwd; do
   {
     printf '#!/bin/sh\n'
     printf 'printf %s %s "$#" >>"$RG_LOG"\n' "'%s %s\\n'" "$name"
@@ -474,7 +481,7 @@ else
   dual D4 same "cd \"$SCR\"; head -n 1 ?.txt; tail -n 1 'b.txt' 2>/dev/null; grep 'a;rm' a.txt"
   dual D5 same 'echo "$HOME|rm" && pwd'
   dual D6 same "grep 'a|rm' a.txt || fgrep 'b;rm' b.txt"
-  dual D7 same $'egrep \'a|rm\' a.txt\n\njq -r \'.a | .rm\' c.json\ncut -d \'|\' -f 1 a.txt &&\ntr \'a|rm\' \'b\' 2>&1'
+  dual D7 same $'egrep \'a|rm\' a.txt\n\nhead -n 1 c.json\ncut -d \'|\' -f 1 a.txt &&\ntr \'a|rm\' \'b\' 2>&1'
   dual D8 unordered "ls 2>&1 | grep 'a|rm'; echo done"
   dual D9 same "grep \"\$PATTERN\" 'a|rm' a.txt b.txt; wc -c *.json"
   dual D10 same "fgrep -c 'a|rm' \"a.txt\"; cut -f 1 'a b' *.t?t"

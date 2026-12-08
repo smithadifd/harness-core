@@ -4796,7 +4796,7 @@ readonly_gate() { # TEXT
         if [ "$rg_words" -eq 0 ]; then
           [ "$rg_quoted" -eq 0 ] && [ "$rg_glob" -eq 0 ] || return 1
           case "$rg_val" in
-            grep|egrep|fgrep|cat|head|tail|wc|cut|tr|ls|echo|jq|pwd) ;;
+            grep|egrep|fgrep|cat|head|tail|wc|cut|tr|ls|echo|pwd) ;;
             cd)
               [ "$rg_segments" -eq 0 ] || return 1
               rg_cd=1
