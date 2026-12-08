@@ -2471,6 +2471,33 @@ literal_cleanup_dir() {
   printf '%s' "$resolved"
 }
 
+# The -C operand of a registered cleanup removal. It is an absolute path, or a
+# bare ~/rest whose raw word equals its dequoted word (no quote or escape: bash
+# expands only an unquoted leading ~/), with ~/ taken from this process's HOME,
+# which must be set and absolute. On the expanded string, HOME included, the
+# forbidden characters, any . or .. component, // and a trailing slash refuse
+# before anything is resolved. The directory is then resolved physically, as
+# git's own chdir does, so the operand may hold links; the caller compares the
+# registry row's stored repository with this result. The typed word is never
+# used again.
+cleanup_repo_dir() { # WORD RAW-WORD
+  local word="$1" raw="$2" home="${HOME:-}" path resolved
+  case "$word" in
+    '~/'*)
+      [ "$raw" = "$word" ] || return 1
+      case "$home" in /*) ;; *) return 1 ;; esac
+      path="$home/${word#\~/}"
+      ;;
+    /*) path="$word" ;;
+    *) return 1 ;;
+  esac
+  case "$path" in */|*//*|*[\*\?\[\]\{\}\$\`\\\~\!\;\&\|\<\>\(\)\#]*) return 1 ;; esac
+  case "/$path/" in */../*|*/./*) return 1 ;; esac
+  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 1
+  case "$resolved" in /*) ;; *) return 1 ;; esac
+  printf '%s' "$resolved"
+}
+
 cleanup_raw_path_word_matches() { # RAW DEQUOTED
   [ "$1" = "$2" ] || [ "$1" = "'$2'" ] || [ "$1" = "\"$2\"" ]
 }
@@ -2746,7 +2773,7 @@ validate_registered_cleanup_worktree_remove() {
   cleanup_git_raw_shape "$raw_segment" || return 1
   [ "${#WORDS[@]}" -eq 6 ] && [ "${WORDS[0]}" = git ] && [ "${WORDS[1]}" = -C ] \
     && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || return 1
-  repo="$(literal_cleanup_dir "${WORDS[2]}")" || return 1
+  repo="$(cleanup_repo_dir "${WORDS[2]}" "${SPLIT_RAW[2]}")" || return 1
   target="$(literal_cleanup_dir "${WORDS[5]}")" || return 1
   cleanup_registry_worktree_row "$repo" "$target" 1 || return 1
   [ "$target" != "$repo" ] || return 1
@@ -2775,6 +2802,8 @@ validate_registered_lane_remove() {
     6)
       [ "${WORDS[1]}" = "-C" ] && [ "${WORDS[3]}" = "worktree" ] && [ "${WORDS[4]}" = "remove" ] || return 1
       repo_arg="${WORDS[2]}"
+      # A ~/ operand is admitted for the cleanup registry alone and is never
+      # expanded here: it is not absolute, so this rule refuses it.
       case "$repo_arg" in /*) ;; *) return 1 ;; esac
       repo="$(canonical_dir "$repo_arg")" || return 1
       target_arg="${WORDS[5]}"
@@ -3528,6 +3557,28 @@ initialize_context() {
   CONTEXT_READY=1
 }
 
+# The one ~ a worktree removal may hold: the leading ~/ of the -C operand of
+# the exact six-word whole command `git -C ~/rest worktree remove TARGET`.
+# parse_simple_command, which the rm checks share, still refuses every other
+# ~. The command must be the whole command, and with that leading ~ removed it
+# must parse as parse_simple_command reads any command, so a ~ anywhere else
+# (in rest, in TARGET, quoted or escaped) is still refused, as is a
+# redirection, a substitution or any other word. WORDS[2] keeps the ~/rest
+# spelling: only the cleanup registry validator expands it
+# (cleanup_repo_dir); every other rule reads a word that is not absolute.
+CLEANUP_HOME_REPO_RE='^git[[:blank:]]+-C[[:blank:]]+~/'
+parse_cleanup_home_repo_command() { # SEGMENT RAW-SEGMENT
+  local segment="$1" raw_segment="$2" head
+  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] && [ "$segment" = "$raw_segment" ] || return 1
+  [[ "$segment" =~ $CLEANUP_HOME_REPO_RE ]] || return 1
+  head="${BASH_REMATCH[0]}"
+  parse_simple_command "${head%\~/}/${segment#"$head"}" || return 1
+  [ "${#WORDS[@]}" -eq 6 ] && [ "${WORDS[0]}" = git ] && [ "${WORDS[1]}" = -C ] \
+    && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || return 1
+  case "${WORDS[2]}" in /?*) ;; *) return 1 ;; esac
+  WORDS[2]="~${WORDS[2]}"
+}
+
 # Judges one segment as a possible `git worktree remove`. Returns 0 when it is
 # an explicit removal that was validated (a deny exits here), 1 when the
 # segment is not a worktree removal.
@@ -3560,6 +3611,10 @@ judge_worktree_segment() {
     # authorizations. The cleanup path checks the untouched raw segment and
     # therefore refuses every spelling except the exact six-word form.
     [ "$NORMALIZE_UNSAFE" -eq 0 ] || policy_deny unsafe_worktree_remove
+    initialize_context
+    validate_git_worktree_remove "$raw_segment" || policy_deny unsafe_worktree_remove
+    return 0
+  elif parse_cleanup_home_repo_command "$segment" "$raw_segment"; then
     initialize_context
     validate_git_worktree_remove "$raw_segment" || policy_deny unsafe_worktree_remove
     return 0
