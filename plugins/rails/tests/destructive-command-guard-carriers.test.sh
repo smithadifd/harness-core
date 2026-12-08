@@ -422,7 +422,10 @@ deny L10 hidden_separator $'echo a\\\ngit worktree remove --force /etc'
 # An even run inside single quotes is text for echo (a newline inside quotes
 # beside a removal word denies, rule G), and code for sh -c; in a heredoc
 # body it is code for bash.
-deny L11 hidden_separator $'echo \'a\\\\\nrm -rf /etc/hosts\''
+deny L11 hidden_separator $'printf %s \'a\\\\\nrm -rf /etc/hosts\''
+# After echo, a program the read-only pre-check lists, the quoted text is
+# accepted by the pre-check (L11e).
+silent L11e $'echo \'a\\\\\nrm -rf /etc/hosts\''
 deny L12 removal_beside_shell $'sh -c \'echo a\\\\\nrm -rf /etc/hosts\''
 deny L13 removal_beside_heredoc $'bash <<\'EOF\'\necho a\\\\\nrm -rf /etc/hosts\nEOF'
 # CRLF line ends are refused before any reading.
@@ -493,7 +496,9 @@ deny S33 hidden_separator 'rm -rf build; echo "done; ok"'
 deny S34 hidden_separator "jq '.a | .b' f.json > out.json && rm -rf build"
 deny S35 hidden_separator 'curl -s "https://example.invalid/x?a=1&b=2" -o out && rm -rf build'
 deny S36 hidden_separator 'git commit -m "one" -m "rm the cache; add tests"'
-deny S37 hidden_separator "grep -nE 'unlink|rm' src/x.sh"
+# S37 fits the read-only pre-check (a listed program, no word rm), so it is
+# silent; the read-only-gate suite holds the pre-check's own rows.
+silent S37 "grep -nE 'unlink|rm' src/x.sh"
 deny S38 hidden_separator 'git log --oneline | grep -iE "worktree|remove"'
 deny S39 hidden_separator 'ssh host "cd x; rm -rf y"'
 deny S40 hidden_separator $'git commit -m "fix: tidy\n\nrm the old file"'

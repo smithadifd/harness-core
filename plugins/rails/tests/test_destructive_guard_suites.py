@@ -38,6 +38,7 @@ SUITES = [
     "destructive-command-guard-merged-remove.test.sh",
     "destructive-command-guard-never-allow.test.sh",
     "destructive-command-guard-pins.test.sh",
+    "destructive-command-guard-readonly-gate.test.sh",
     "destructive-command-guard-reasons.test.sh",
     "destructive-command-guard-redirect.test.sh",
     "destructive-command-guard-rm-roots.test.sh",
