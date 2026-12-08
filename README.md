@@ -853,7 +853,12 @@ v0.1.3 now reads as `ask`.
   plain `rm` with no option, an `rm` that carries a redirection, and an `rm`
   beside a `cd`, `mv`, `ln` or subshell on the same line. A
   `git worktree remove` with `--force`, or of a tree that no registry or
-  authorization accepts; a linked tree below a temp folder is accepted. An
+  authorization accepts; a linked tree below a temp folder is accepted. The
+  cleanup registry accepts only the whole command
+  `git -C REPO worktree remove TARGET` for a clean tree its row names for
+  this seat: REPO may reach the row's repository through a link or an
+  unquoted leading `~/` (taken from `HOME`), and TARGET must be the tree's
+  own literal path. An
   output redirection into an existing path reached through a symlink. Any rm
   or `git worktree remove` that shares the command with a `$(...)` or
   backtick substitution, a process substitution, a heredoc or here-string,
