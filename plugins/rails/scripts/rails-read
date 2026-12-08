@@ -25,9 +25,12 @@
 # spelling that the file system folds to an excluded name (the Kelvin sign
 # for k, which opens k.key) cannot name the pattern file or the folder. The
 # list is name-based and is not a secrets boundary: a private SSH key, a
-# netrc file or a token in an ordinarily named file is not covered, and
-# neither is a file met inside DIR whose stored name holds a non-ASCII
-# letter. No verb takes a filter (a jq expression, a template or a field
+# netrc file or a token in an ordinarily named file is not covered. Inside
+# DIR, a file or folder whose stored name spells the k of *.key with the
+# Kelvin sign is left out too, because that file system opens it as the
+# ASCII name. That is the only non-ASCII letter found to fold to a letter
+# of a listed name there, so any other stored non-ASCII name is an ordinary
+# name. No verb takes a filter (a jq expression, a template or a field
 # list), and none may be added without a new design review.
 #
 # Grammar. Exactly one listed verb with its fixed argument count. OWNER/REPO
@@ -59,8 +62,11 @@
 # any letter case, as a component. grep skips
 # devices, FIFOs and sockets (-D skip) and binary files (-I), leaves out every
 # file with an excluded name and every folder with one (the .git folder among
-# them), in any letter case, and with -r follows no symlink it meets inside
-# DIR, with GNU and BSD grep alike.
+# them), in any letter case, and the Kelvin-sign spelling of *.key, and with
+# -r follows no symlink it meets inside DIR, with GNU and BSD grep alike. The
+# Kelvin sign is spelled as its three UTF-8 bytes in octal, and grep runs
+# with no locale variable, so it matches those bytes literally whatever the
+# caller's locale.
 #
 # Residual. It trusts the installed gh and grep, the programs in the trusted
 # roots, and the user's gh configuration and login. A gh alias named pr, run
@@ -335,9 +341,10 @@ case "$VERB" in
     { [ -d "$SEARCH_DIR" ] && [ ! -L "$SEARCH_DIR" ]; } || refuse dir_not_directory
     run_child "$GREP" -rnE -I -D skip \
       '--exclude=.[eE][nN][vV]' '--exclude=.[eE][nN][vV].*' '--exclude=*.[eE][nN][vV]' \
-      '--exclude=*.[pP][eE][mM]' '--exclude=*.[kK][eE][yY]' \
+      '--exclude=*.[pP][eE][mM]' '--exclude=*.[kK][eE][yY]' $'--exclude=*.\342\204\252[eE][yY]' \
       '--exclude-dir=.[eE][nN][vV]' '--exclude-dir=.[eE][nN][vV].*' '--exclude-dir=*.[eE][nN][vV]' \
-      '--exclude-dir=*.[pP][eE][mM]' '--exclude-dir=*.[kK][eE][yY]' '--exclude-dir=.[gG][iI][tT]' \
+      '--exclude-dir=*.[pP][eE][mM]' '--exclude-dir=*.[kK][eE][yY]' $'--exclude-dir=*.\342\204\252[eE][yY]' \
+      '--exclude-dir=.[gG][iI][tT]' \
       -f "$PATTERN_FILE" -- "$SEARCH_DIR"
     ;;
 esac

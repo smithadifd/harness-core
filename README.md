@@ -1045,10 +1045,12 @@ arguments:
   those names, in any letter case, is refused, and so is one whose given or
   resolved path holds any byte outside ASCII (`non_ascii_path`), so a
   spelling the file system folds to an excluded name, such as the Kelvin
-  sign for `k` in `k.key`, cannot name it. The list goes by name and is not
-  a secrets boundary: a private SSH key, a netrc file or a token in an
-  ordinarily named file is not covered, and neither is a file met inside
-  the folder whose stored name holds a non-ASCII letter.
+  sign for `k` in `k.key`, cannot name it. Inside the folder, a file or
+  folder whose stored name spells the `k` of `*.key` with the Kelvin sign
+  is left out as well, since that file system opens it as the ASCII name;
+  it is the only non-ASCII letter found to fold to a letter of a listed
+  name. The list goes by name and is not a secrets boundary: a private SSH
+  key, a netrc file or a token in an ordinarily named file is not covered.
 - **The guards do not know it.** Neither hook names the helper or treats it
   differently; its calls get no opinion from either, as any ordinary read
   does. Use it as a first choice for a read, never as a way to retry a

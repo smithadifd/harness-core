@@ -2,8 +2,9 @@
 # The read helper, plugins/rails/scripts/rails-read: its grammar and refusals,
 # the exact argv each verb hands gh, the children's working folder, PATH and
 # environment, the search verb's resolution, exclusions (in any letter case,
-# and of excluded-named folders), refusal of non-ASCII paths, and skips, and
-# the helper's start (absolute interpreter, privileged mode).
+# and of excluded-named folders, and the Kelvin-sign spelling of *.key),
+# refusal of non-ASCII paths, and skips, and the helper's start (absolute
+# interpreter, privileged mode).
 #
 # Every behaviour row runs a scratch copy of the helper whose trusted roots
 # are a fixture folder: a stub gh (and, for the environment rows, a stub
@@ -476,6 +477,42 @@ for locale in '' C.UTF-8; do
     "$H_REAL" search "$PAT/needle.txt" "$T/link-$E_ACUTE-dir"
   expect_refusal "Q12 a DIR given through an ASCII link to a non-ASCII path$in" non_ascii_path \
     "$H_REAL" search "$PAT/needle.txt" "$T/to-non-ascii-dir"
+done
+EXTRA_ENV=()
+
+printf '%s\n' '== a stored name that spells the k of *.key with the Kelvin sign =='
+# The default macOS file system opens id.<Kelvin>ey as id.key, so the tree
+# search leaves such files and folders out. The rows hold the stored bytes,
+# not a fold, so they fail on Linux too when an exclude is missing. No two
+# names in the tree differ only in case.
+K_TREE="$T/kelvintree"
+mkdir -p "$K_TREE/certs.${KELVIN}ey" "$K_TREE/More.${KELVIN}EY"
+printf 'needle plain\n' >"$K_TREE/ok.txt"
+printf 'needle secret in id.<K>ey\n' >"$K_TREE/id.${KELVIN}ey"
+printf 'needle secret in UP.<K>EY\n' >"$K_TREE/UP.${KELVIN}EY"
+printf 'needle secret in certs.<K>ey/in.txt\n' >"$K_TREE/certs.${KELVIN}ey/in.txt"
+printf 'needle secret in More.<K>EY/in.txt\n' >"$K_TREE/More.${KELVIN}EY/in.txt"
+for locale in '' C.UTF-8; do
+  if [ -n "$locale" ]; then
+    EXTRA_ENV=(LC_ALL="$locale" LC_CTYPE="$locale" LANG="$locale")
+    in=" (caller locale $locale)"
+  else
+    EXTRA_ENV=()
+    in=""
+  fi
+  run_helper "$H_REAL" search "$PAT/needle.txt" "$K_TREE"
+  if [ "$RC" -eq 0 ] && [ "$(cat "$T/out")" = "$K_TREE/ok.txt:1:needle plain" ]; then
+    pass "F9 a tree of Kelvin-sign *.key names prints only its plain match$in"
+  else
+    fail "F9 search in the Kelvin tree$in (exit $RC, stderr '$(head -c 300 "$T/err")'): $(tr '\n' '|' <"$T/out")"
+  fi
+  for leak in 'id.<K>ey' 'UP.<K>EY' 'certs.<K>ey/in.txt' 'More.<K>EY/in.txt'; do
+    if grep -qF -- "secret in $leak" "$T/out"; then
+      fail "F9 the Kelvin-sign spelling $leak is printed$in"
+    else
+      pass "F9 the Kelvin-sign spelling $leak is not printed$in"
+    fi
+  done
 done
 EXTRA_ENV=()
 
