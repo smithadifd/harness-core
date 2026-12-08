@@ -76,6 +76,16 @@ ln -s "$TMP/anchor" "$TMP/up/link"
 # A ~ inside an absolute operand: $TMP/tl/~/primary-link reaches $PRIMARY.
 mkdir -p "$TMP/tl/~"
 ln -s "$PRIMARY" "$TMP/tl/~/primary-link"
+# HOMEs whose own names hold a character the guard forbids but a file name
+# allows. Each holds a link to the registered repository, so ~/primary-link
+# under either one really reaches it: only the check of the expanded path,
+# HOME included, refuses the removal.
+STAR_HOME="$TMP/star*home"
+BRACKET_HOME="$TMP/bracket[home"
+for h in "$STAR_HOME" "$BRACKET_HOME"; do
+  mkdir -p "$h" || exit 1
+  ln -s "$PRIMARY" "$h/primary-link" || exit 1
+done
 
 HEADER=$'repo\tpath\tkind\tseat\trow\tcreated_at'
 {
@@ -161,6 +171,10 @@ denied "HOME with a trailing slash denied" "$GUARD" "$NONREPO" \
   "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "$LINK_HOME/"
 denied "HOME with a .. component denied" "$GUARD" "$NONREPO" \
   "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "$TMP/trees/../link-home"
+denied "HOME whose name holds * denied" "$GUARD" "$NONREPO" \
+  "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "$STAR_HOME"
+denied "HOME whose name holds [ denied" "$GUARD" "$NONREPO" \
+  "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "$BRACKET_HOME"
 denied "relative HOME denied" "$GUARD" "$NONREPO" \
   "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "link-home"
 denied "HOME unset denied" "$GUARD" "$NONREPO" \
@@ -257,6 +271,9 @@ emit('lane-rule-fed-expanded-repo',
      '      case "$repo_arg" in /*) ;; *) return 1 ;; esac\n      repo="$(canonical_dir "$repo_arg")" || return 1\n',
      '      case "$repo_arg" in \'~/\'*) repo_arg="$HOME/${repo_arg#\\~/}" ;; esac\n'
      '      case "$repo_arg" in /*) ;; *) return 1 ;; esac\n      repo="$(canonical_dir "$repo_arg")" || return 1\n')
+emit('expanded-path-forbidden-chars-dropped',
+     r"""  case "$path" in */|*//*|*[\*\?\[\]\{\}\$\`\\\~\!\;\&\|\<\>\(\)\#]*) return 1 ;; esac""" + '\n',
+     '  case "$path" in */|*//*) return 1 ;; esac\n')
 emit('seat-compare-dropped',
      '    [ "$require_seat" -eq 0 ] || [ "${TSV_FIELDS[3]}" = "$seat" ] || continue\n',
      '')
@@ -306,6 +323,12 @@ expect_mutant "lane rule fed the expanded REPO" lane-rule-fed-expanded-repo "$AL
   "git -C ~/primary-link worktree remove $WT_UNREG"
 expect_mutant "seat compare dropped" seat-compare-dropped "$ALLOW_JSON" "$NONREPO" \
   "git -C ~/primary-link worktree remove $WT_CLEAN" seat-other
+expect_mutant "forbidden characters dropped from the expanded path: * in HOME" \
+  expanded-path-forbidden-chars-dropped "$ALLOW_JSON" "$NONREPO" \
+  "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "$STAR_HOME"
+expect_mutant "forbidden characters dropped from the expanded path: [ in HOME" \
+  expanded-path-forbidden-chars-dropped "$ALLOW_JSON" "$NONREPO" \
+  "git -C ~/primary-link worktree remove $WT_CLEAN" seat-test "$BRACKET_HOME"
 fi
 
 if [ "$FAILURES" -eq 0 ]; then
