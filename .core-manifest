@@ -204,7 +204,6 @@ skills/_lib/recall/tests/test_recall_hardening.py
 skills/_lib/recall/tests/test_recall_index.py
 skills/_lib/recall/tests/test_recall_open.py
 skills/_lib/recall/tests/test_transcript_sources.py
-skills/_lib/recall/transcript-sources.json
 skills/_lib/standards/README.md
 skills/_lib/standards/ci.md
 skills/_lib/standards/deploy.md
