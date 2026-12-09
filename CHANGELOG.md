@@ -3,6 +3,75 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.11
+
+Seven changes since v0.3.10:
+
+- Rails gains an optional deny-only OMP adapter in
+  `plugins/rails/adapters/omp/`, with its provenance record, its limits in
+  `KNOWN-LIMITS.md` and callback and relocated-package tests (#69). It hands
+  each `bash` call to the existing destructive-command guard and returns a
+  block or no objection, never an allow, and it blocks when the guard's bytes
+  do not match its pinned digest. It is available, not activated:
+  `hooks/hooks.json` does not load it, `adapters/omp.json` does not declare it,
+  and the two inert copies from v0.3.10 are unchanged.
+- The destructive-command guard's dependencies suite isolates its two
+  missing-`stat` cases from the running account's rm-roots file (#54). Test
+  only.
+- **Breaking for consumers of the pool inventory** (#70).
+  `skills/_lib/pool-defaults.json` is now a neutral version 1 seed: eight
+  work-kind names and no pools or models. Inventory comes from an optional
+  baseline `pool-defaults.json` and overlay `pool-config.json` in the shared
+  config folder, or from explicit file arguments; with none configured, loading
+  refuses `pool_config_unconfigured` (the CLI exits 2 with empty stdout). A
+  configured inventory needs a caller-supplied model-selection guard
+  (`model_selection_guard`, or `--model-selection-guard` on the CLI), which now
+  answers what the module used to hold: the retired pools and a model's
+  training family. A review model that is not a Claude model must also pass the
+  guard's selector check. `validate_document` now requires
+  `retired_pool_patterns`, `model_family` requires the guard, loaded
+  configurations record each file read with its SHA-256, and duplicate JSON
+  keys and non-finite numbers refuse. Take these files only when your callers
+  and your guard are ready together; the README's "Explicit pool inventory"
+  section gives the contract.
+- `skills/_lib/ticket_source.py` gains an optional planner-read capability
+  (#71). A caller opts in by supplying both `planner_reader` and
+  `taxonomy_loader`. It reads the `Ready` lane only, validates the whole batch
+  and each taxonomy result, and refuses an over-limit value instead of
+  truncating it. The base read and write methods never call these callbacks,
+  and the work-tracker stub reports the capability unavailable.
+- The test of a dangling trackers override refusing write-back moves from
+  `test_overrides.py` to `test_ticket_source.py` (#74). Test only.
+- The destructive-command guard accepts two more spellings of the repository in
+  a cleanup-registry removal, `git -C REPO worktree remove TARGET` (#75): REPO
+  may reach the registered repository through a symlink, or start with an
+  unquoted `~/`, taken from `HOME`. Both were denied before. TARGET must still
+  be the tree's own literal path, and the row, seat and clean-tree checks stay.
+  The optional OMP adapter's pinned digest and provenance move to the new guard.
+- Rails gains `plugins/rails/scripts/rails-read`, a read-only helper that is not
+  a hook (#73). It runs seven fixed reads (`pr`, `prs`, `runs`, `run-jobs`,
+  `annotations`, `runners` and `search`) with plain-word arguments and refuses
+  anything else with exit 2. `search` leaves out files and folders by name
+  (`.env`, `*.pem`, `*.key`, `.git` and the like), which is not a secrets
+  boundary. Neither guard hook names it or treats it differently.
+- `.core-manifest` is unchanged from v0.3.10. A consumer that vendors the shared
+  library re-copies `skills/_lib/pool-defaults.json`,
+  `skills/_lib/pool_config.py`, `skills/_lib/ticket_source.py`, the nine files
+  in `skills/_lib/tests/fixtures/pool_config/`, and `test_overrides.py`,
+  `test_pool_config.py`, `test_pool_config_assurance.py`,
+  `test_pool_config_billing.py` and `test_ticket_source.py` in
+  `skills/_lib/tests/`. Other manifest-listed files, including the vendored
+  ledger, need no re-copy. The rails files are repository-only, outside the
+  manifest: a consumer copying them takes the changed guard
+  `plugins/rails/hooks/destructive-command-guard.sh`,
+  `plugins/rails/adapters/`, `plugins/rails/scripts/rails-read` and their new
+  and changed tests under `plugins/rails/tests/`. Claude hook registration is
+  unchanged.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0, and `rails`
+moves from 0.2.0 to 0.2.1. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.7.0`. The README's named current tag moves to `v0.3.11`.
+
 ## v0.3.10
 
 Four changes since v0.3.9:

@@ -1060,10 +1060,11 @@ def test_the_readme_says_what_to_answer_to_the_sandbox_switch_and_the_deny_rules
 
 def test_the_readme_version_labels_match_the_manifests_and_the_pin():
     text = one_line(README.read_text(encoding="utf-8"))
-    own = re.search(r"`harness` and `rails` show (\d+\.\d+\.\d+), the version in their manifests",
-                    text)
+    own = re.search(r"`harness` shows (\d+\.\d+\.\d+) and `rails` shows (\d+\.\d+\.\d+), "
+                    r"the versions in their manifests", text)
     assert own, "the README does not say what harness and rails show"
-    assert own.group(1) == plugin_version("harness") == plugin_version("rails")
+    assert own.group(1) == plugin_version("harness"), "the README harness version is stale"
+    assert own.group(2) == plugin_version("rails"), "the README rails version is stale"
     skills = re.search(r"`sdlc` shows (\d+\.\d+\.\d+), which is the skills release `(v[^`]+)` "
                        r"at the pinned commit", text)
     assert skills, "the README does not say what sdlc shows"
