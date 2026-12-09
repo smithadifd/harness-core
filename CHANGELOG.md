@@ -3,6 +3,27 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.12
+
+One change since v0.3.11:
+
+- `skills/_lib/model-windows.tsv` drops the 18 `gemini-*` rows that v0.3.7
+  added. The table now holds only the `[1m]` suffix and the six `claude-*`
+  models, each at the window it had before. The table no longer answers for a
+  non-Claude model id: a consumer that needs such a window takes it from that
+  model's own catalog. A Claude id that is not in the table keeps the 200,000
+  default. The Gemini window test in `scripts/tests/test_core_model_registry.py`
+  is replaced by `test_shipped_windows_name_only_primary_family_ids`, which
+  checks every row: a model key must match `^claude-[a-z0-9][a-z0-9.-]*$` and a
+  suffix key must be `[1m]`.
+- `.core-manifest` is unchanged from v0.3.11. A consumer that vendors the file
+  re-copies `skills/_lib/model-windows.tsv`; other
+  manifest-listed files need no re-copy.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0 and `rails`
+at 0.2.1. The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The
+README's named current tag moves to `v0.3.12`.
+
 ## v0.3.11
 
 Seven changes since v0.3.10:
