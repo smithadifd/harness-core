@@ -173,8 +173,12 @@ copy a version from this page, because a version written here would age.
 
 Lanes, loop, seats and jobs are not public parts yet and have no install line.
 Optional [OMP adapter artifacts](plugins/rails/adapters/README.md) are public,
-but the Claude plugin does not install them; no activation instructions are
-provided here.
+but the Claude plugin does not install them. The deny-only adapter's opt-in
+line, copied from [its README](plugins/rails/adapters/omp/README.md):
+
+```
+export ROLL_HOOK=<rails plugin root>/adapters/omp/destructive-command-guard.mjs
+```
 
 ## Explicit pool inventory
 
