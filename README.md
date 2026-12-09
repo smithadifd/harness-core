@@ -387,7 +387,7 @@ claude plugin list
 ```
 
 `vX.Y.Z` is a release tag of this repository: use the current one, which is
-`v0.3.12`. Each release moves it, so if this text may be older than the
+`v0.3.13`. Each release moves it, so if this text may be older than the
 repository, read the newest tag on the repository's Tags page on GitHub, or run
 one command and take the highest version it lists:
 
