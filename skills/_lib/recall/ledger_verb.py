@@ -166,7 +166,7 @@ def run(args, ctx: Context) -> Result:
     try:
         load_sources()
     except TranscriptSourceError as exc:
-        raise _refuse(exc.code) from exc
+        raise _refuse(exc.code if exc.path is None else f"{exc.code}: {exc.path}") from exc
     try:
         conn = open_index(index_path, system)
     except RecallIndexError as exc:
