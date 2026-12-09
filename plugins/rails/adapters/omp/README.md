@@ -1,9 +1,29 @@
 # Optional deny-only OMP destructive-command adapter
 
 Available source, not activated protection. The Claude plugin does not install
-this module. No activation instructions are provided here. `../omp.json` and
+this module. Opt-in activation is the next section. `../omp.json` and
 the two historical hook copies remain inert and unchanged; this is a separate
 adapter, not a compatibility claim for those copies.
+
+## Opt-in activation
+
+With `rails` installed at a tag that holds the adapter, set this before
+launching a lane. The placeholder is an absolute path:
+
+```
+export ROLL_HOOK=<rails plugin root>/adapters/omp/destructive-command-guard.mjs
+```
+
+The lane launcher reads `ROLL_HOOK` into its hook path. When `ROLL_HOOK` is
+unset or empty, that path is
+`$HOME/.claude/hooks/destructive-command-guard.omp-hook.mjs`. A review lane
+and a blind lane pass the path as `--hook`. If the path is not a regular file,
+that launch writes `lane_launch_review_guard_missing` to stderr and exits 2. A
+build lane does not pass `--hook` and does not check the path.
+
+The adapter loads the guard script from the hooks folder two levels above
+this file (`../../hooks/destructive-command-guard.sh`). Keep the rails folder
+layout.
 
 ## Contract
 
