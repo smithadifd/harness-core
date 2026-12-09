@@ -3,6 +3,37 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.13
+
+One change to the recall package:
+
+- **Breaking for consumers of recall.** The transcript-source table is now
+  supplied data, not a packaged file. `skills/_lib/recall/transcript-sources.json`
+  is gone, and `recall.sources` reads `transcript-sources.json` from the shared
+  configuration folder, `harness-core` under `$XDG_CONFIG_HOME` or `$HOME/.config`,
+  through `overrides.toolkit_override_path`. With no file there, loading
+  refuses `transcript_source_table_absent`; a linked, unreadable, malformed or
+  schema-invalid file refuses with the same codes as before. `load_sources()`
+  keeps its signature, and a table byte-identical to the old packaged file gives
+  every recall reader the same answers. The error gains a `path` attribute (its
+  text is still the bare code), and `ledger recall` prints the path after the
+  code. As before, a failed load is never cached, and a process keeps the one
+  snapshot of its first successful load. The new
+  `install-profiles/transcript-sources.example.json` is a starting table with
+  the `claude` source only; the README's new "Supplying the recall transcript
+  sources" section says how to install it. Put the table in place before
+  taking this tag, or every recall command refuses.
+- `.core-manifest` drops `skills/_lib/recall/transcript-sources.json`. A consumer
+  that vendors the recall folder re-copies `sources.py`, `ledger_verb.py`,
+  `__init__.py` and the recall tests (`conftest.py`, `recall_fixtures.py` and
+  `test_transcript_sources.py`) at this tag and removes the packaged table.
+  `skills/_lib/overrides.py` is unchanged, and recall now imports it. The
+  example and its test are repository-only, outside the manifest.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0 and `rails`
+at 0.2.1. The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The
+README's named current tag moves to `v0.3.13`.
+
 ## v0.3.12
 
 One change since v0.3.11:

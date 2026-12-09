@@ -64,6 +64,7 @@ the text itself.
 | `README.md` | what this repository is and how it is vendored |
 | `SECURITY.md` | how to report a vulnerability |
 | `VENDORING.md` | this file |
+| `install-profiles/transcript-sources.example.json` | a starting transcript-source table for recall: the claude source only, to copy into the shared configuration folder |
 | `ledger-vendor.pin` | the vendored ledger's pin: repository, tag, commit and one blob id per file |
 | `plugins/harness/.claude-plugin/plugin.json` | the harness plugin's manifest: its version and the plugins it depends on |
 | `plugins/harness/files/harness-local.md` | the override starter: HTML comments only, grants nothing |
@@ -158,6 +159,7 @@ the text itself.
 | `scripts/tests/test_harness_setup.py` | fixture-home tests of the harness plan, apply, remove and update script, with a hard stop and an injected exception at every step |
 | `scripts/tests/test_marketplace_manifest.py` | tests of the marketplace check (folders, manifests, expected sources, full-commit pins, tag against pin with a fake API fetch and with urllib's opener over a local transport) and of the plugin validation job |
 | `scripts/tests/test_probe_default_tier_load.py` | tests of the load probe, against a stubbed claude and git |
+| `scripts/tests/test_transcript_sources_example.py` | tests that the shipped transcript-source example loads and declares the claude source alone |
 
 ## Carve record
 

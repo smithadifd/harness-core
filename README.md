@@ -387,7 +387,7 @@ claude plugin list
 ```
 
 `vX.Y.Z` is a release tag of this repository: use the current one, which is
-`v0.3.12`. Each release moves it, so if this text may be older than the
+`v0.3.13`. Each release moves it, so if this text may be older than the
 repository, read the newest tag on the repository's Tags page on GitHub, or run
 one command and take the highest version it lists:
 
@@ -1085,6 +1085,26 @@ files. If you only installed the plugins, you can skip it.
 | `plugins/rails/` | the `rails` plugin: the destructive-command guard and git guard hooks, the read helper and their tests (see "The rails plugin") |
 | `scripts/`, `install-profiles/` | two maintenance scripts and an install profile |
 | `skills/_lib/tests/`, `skills/_lib/recall/tests/`, `scripts/tests/` | the tests of the vendored modules |
+
+### Supplying the recall transcript sources
+
+The recall index reads which session folders to index from one table,
+`transcript-sources.json`. The table is supplied data, not a vendored file:
+recall reads it from the shared configuration folder, `harness-core` under
+`$XDG_CONFIG_HOME` (or `$HOME/.config` when that is unset or not absolute).
+With no file there, recall refuses `transcript_source_table_absent` and prints
+the path it tried. The file must be a regular file: a link, an unreadable file,
+invalid JSON or a table that breaks the schema refuses by name too, and a
+failed load is never cached. To start from the shipped example, which declares
+the `claude` source only, copy it there as a regular file:
+
+```text
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/harness-core"
+cp install-profiles/transcript-sources.example.json "${XDG_CONFIG_HOME:-$HOME/.config}/harness-core/transcript-sources.json"
+```
+
+Add one row per further source; each row names a reader that exists in
+`skills/_lib/recall/extract.py`.
 
 ### Vendored, byte for byte
 
