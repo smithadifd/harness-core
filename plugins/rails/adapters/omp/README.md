@@ -1,14 +1,45 @@
 # Optional deny-only OMP destructive-command adapter
 
-Available source, not activated protection. The Claude plugin does not install
-this module. Opt-in activation is the next section. `../omp.json` and
+Available source, not activated protection. Installing the `rails` Claude
+plugin copies this module with the plugin's folder and does not load it. Opt-in
+activation is the next section. `../omp.json` and
 the two historical hook copies remain inert and unchanged; this is a separate
 adapter, not a compatibility claim for those copies.
 
 ## Opt-in activation
 
-With `rails` installed at a tag that holds the adapter, set this before
-launching a lane. The placeholder is an absolute path:
+These lines make this module the hook of a review or blind lane started by the
+lane launcher, `lane-launch.sh`. This repository ships neither the launcher nor
+a second-family engine.
+
+### Prerequisites
+
+- `rails` installed from tag `v0.3.11` or later, the first to hold the adapter.
+- A second-family engine declaration at
+  `${XDG_CONFIG_HOME:-$HOME/.config}/harness-core/second-family-engine.json`
+  (a relative `XDG_CONFIG_HOME` is ignored). The launcher verifies it before
+  the guard check; with none it refuses `lane_engine_unconfigured`, exit 2.
+- `codex` on `PATH`. The launcher also looks for it before the guard check and
+  refuses `lane_launch_codex_missing`, exit 69, without it.
+- `omp` on `PATH`: the lane is an `omp -p` run inside `codex sandbox`. The
+  guard check does not need it, so a `--dry-run` passes without it.
+- Node 22 or later, the adapter's target (see Startup below). The launcher does
+  not check for Node.
+
+### Find the installed rails root
+
+```sh
+claude plugin list --json
+```
+
+The rails plugin root is the `installPath` value of the entry whose `id` is
+`rails@harness-core`. The folder is named by the plugin version, so read it
+again after an update.
+
+### Set the hook
+
+Set this in the shell that launches the lane. The placeholder is an absolute
+path:
 
 ```
 export ROLL_HOOK=<rails plugin root>/adapters/omp/destructive-command-guard.mjs
@@ -19,11 +50,31 @@ unset or empty, that path is
 `$HOME/.claude/hooks/destructive-command-guard.omp-hook.mjs`. A review lane
 and a blind lane pass the path as `--hook`. If the path is not a regular file,
 that launch writes `lane_launch_review_guard_missing` to stderr and exits 2. A
-build lane does not pass `--hook` and does not check the path.
+build lane does not pass `--hook` and does not check the path. A relative
+`ROLL_HOOK` is refused earlier, as `lane_engine_request_invalid`.
+
+That file test is all the launcher does with the module. It does not open or
+load it, so an empty file at the path passes. A launch that passes the guard
+check therefore does not show that the module loads in OMP or blocks a command.
+Neither has been shown by a run in OMP.
+
+To check the setting without starting a lane, add `--dry-run` to the launch
+command. It runs the engine, `codex` and guard file checks, and the command it
+prints carries `--hook` with the path.
 
 The adapter loads the guard script from the hooks folder two levels above
 this file (`../../hooks/destructive-command-guard.sh`). Keep the rails folder
 layout.
+
+### Remove
+
+```sh
+unset ROLL_HOOK
+```
+
+The hook path goes back to the default above. A review or blind lane then
+refuses `lane_launch_review_guard_missing` unless a regular file is there, and
+passes that file if one is.
 
 ## Contract
 

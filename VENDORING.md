@@ -85,7 +85,7 @@ the text itself.
 | `plugins/rails/tests/destructive-command-guard-omp-hook.test.mjs` | the copied destructive adapter's callback and failure fixtures against colocated policies, with source verdict parity reporting |
 | `plugins/rails/tests/git-guard-omp-hook.test.mjs` | the copied git adapter's callback and failure fixtures against colocated policies, with source verdict parity reporting |
 | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | optional deny-only OMP adapter for the existing rails destructive-command guard |
-| `plugins/rails/adapters/omp/README.md` | optional OMP adapter availability, contract and limits; no activation instructions |
+| `plugins/rails/adapters/omp/README.md` | optional OMP adapter availability, opt-in activation and removal, contract and limits |
 | `plugins/rails/adapters/omp/PROVENANCE.md` | public harness-core source identity, adaptation map and engine and adapter digests |
 | `plugins/rails/tests/omp-destructive-command-guard.test.mjs` | callback, cwd, process, protocol and logging tests for the optional OMP adapter |
 | `plugins/rails/tests/omp-destructive-command-guard-package.test.mjs` | relocated-package callback tests for the optional OMP adapter |
