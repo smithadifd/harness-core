@@ -123,6 +123,7 @@ def test_api_inventory_fixture_is_complete(guard):
         model_selection_guard=guard,
     )
     assert config.pools_by_id["work-api"].billing == "api"
+    assert config.pools_by_id["work-api"].label == "API budget"
     assert pool_config.cheapest_within_ceiling(
         config, "work-api", pool_config.resolve_eligible_models(config, "hard_build")
     ) == ("forge::anvil.9", "forge::anvil.8")
@@ -208,6 +209,38 @@ def test_valid_api_pool_carries_no_windows_and_a_ceiling():
     assert config.pools_by_id["home"].billing == "quota"
     assert config.models_by_id["claude-cheap"].price.usd_per_mtok == 3.0
     assert config.models_by_id["claude-cheap"].price.as_of.isoformat() == "2026-10-21"
+    assert pool.label is None, "an api pool without a label must remain unlabelled"
+
+
+@pytest.mark.parametrize("label", ["API budget", "🚀" * 80], ids=["text", "80-code-points"])
+def test_api_label_is_preserved(label):
+    document = api_document()
+    document["pools"][1]["label"] = label
+    assert validate(document).pools_by_id["work-api"].label == label, (
+        "api label must be preserved exactly"
+    )
+
+
+@pytest.mark.parametrize("label", [42, "x" * 81, None], ids=["number", "too-long", "null"])
+def test_invalid_api_label_fails_named(label):
+    document = api_document()
+    document["pools"][1]["label"] = label
+    assert_named_error(
+        lambda: validate(document), names="pools[1] ('work-api').label",
+        condition="invalid api label must fail closed",
+    )
+
+
+@pytest.mark.parametrize("billing", ["quota", "api"])
+def test_label_only_overlay_does_not_inherit_pool_fields(tmp_path, guard, billing):
+    document = api_document()
+    pool_id = "home" if billing == "quota" else "work-api"
+    defaults = write_json(tmp_path / "defaults.json", document)
+    overlay = write_json(tmp_path / "overlay.json", {"pools": [{"id": pool_id, "label": "Display"}]})
+    assert_named_error(
+        lambda: pool_config.load_pool_config(overlay, defaults_path=defaults, model_selection_guard=guard),
+        names="'tier'", condition="a label-only overlay must not inherit the rest of a pool",
+    )
 
 
 def test_api_pool_ceiling_is_optional():

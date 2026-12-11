@@ -1,7 +1,7 @@
 {
   "version": 1,
   "pools": [
-    {"id": "p1", "tier": "primary", "billing": "quota", "windows": ["5h", "7d"]},
+    {"id": "p1", "label": "Primary quota", "tier": "primary", "billing": "quota", "windows": ["5h", "7d"]},
     {"id": "p2", "tier": "primary", "billing": "quota", "windows": ["7d"]},
     {"id": "s1", "tier": "secondary", "billing": "quota", "windows": ["7d"]},
     {"id": "s2", "tier": "secondary", "billing": "quota", "windows": ["5h"]}

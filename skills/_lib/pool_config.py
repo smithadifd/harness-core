@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 from fnmatch import fnmatchcase
@@ -62,7 +63,7 @@ ENTRY_SECTIONS = ("pools", "models", "work_kinds")
 TOP_LEVEL_KEYS = ("version", "note", "pools", "models", "work_kinds", "disabled_pools", "overrides")
 POOL_KEYS = (
     "id", "tier", "billing", "windows", "protected_headroom_percent", "policy",
-    "ceiling", "note",
+    "ceiling", "note", "label",
 )
 QUOTA_ONLY_POOL_KEYS = ("windows", "policy", "protected_headroom_percent")
 POLICIES = ("spend-down", "pace", "protect")
@@ -110,6 +111,7 @@ class Pool:
     policy: str = "pace"
     billing: str = QUOTA
     ceiling: Optional[float] = None
+    label: Optional[str] = None
 
     @property
     def is_api(self) -> bool:
@@ -338,6 +340,23 @@ def _optional_note(mapping: Mapping[str, Any], where: str) -> Optional[str]:
     return note
 
 
+def _optional_label(mapping: Mapping[str, Any], where: str) -> Optional[str]:
+    if "label" not in mapping:
+        return None
+    label = mapping["label"]
+    if (
+        not isinstance(label, str)
+        or not 1 <= len(label) <= 80
+        or label != label.strip()
+        or any(unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp") for char in label)
+    ):
+        raise PoolConfigError(
+            f"{_PREFIX}{where}.label must be a non-empty single-line string of at most "
+            "80 characters, with no surrounding whitespace or control/format characters"
+        )
+    return label
+
+
 def _reject_duplicate(seen: Dict[str, int], value: str, where: str, what: str) -> None:
     if value in seen:
         raise PoolConfigError(
@@ -395,6 +414,14 @@ def _validate_layer(document: Mapping[str, Any], layer: str) -> None:
             for index, entry in enumerate(document.get(section, ())):
                 _reject_duplicate(seen, entry["id"], f"{section}[{index}]", what)
                 seen[entry["id"]] = index
+    except PoolConfigError as exc:
+        raise PoolConfigError(f"{_PREFIX}{layer} layer: {exc}") from exc
+
+
+def _validate_layer_labels(document: Mapping[str, Any], layer: str) -> None:
+    try:
+        for index, entry in enumerate(document.get("pools", ())):
+            _optional_label(entry, f"pools[{index}] ({entry['id']!r})")
     except PoolConfigError as exc:
         raise PoolConfigError(f"{_PREFIX}{layer} layer: {exc}") from exc
 
@@ -502,6 +529,7 @@ def _validate_pools(document: Mapping[str, Any]) -> Tuple[Pool, ...]:
         where = f"pools[{index}] ({pool_id!r})"
         _reject_duplicate(seen, pool_id, where, "pool id")
         seen[pool_id] = index
+        label = _optional_label(entry, where)
 
         tier = _require_string(entry, "tier", where)
         if tier not in POOL_TIERS:
@@ -521,6 +549,7 @@ def _validate_pools(document: Mapping[str, Any]) -> Tuple[Pool, ...]:
                     policy=API_POLICY,
                     billing=API,
                     ceiling=ceiling,
+                    label=label,
                 )
             )
             continue
@@ -545,6 +574,7 @@ def _validate_pools(document: Mapping[str, Any]) -> Tuple[Pool, ...]:
                 protected_headroom_percent=protected,
                 note=_optional_note(entry, where),
                 policy=policy,
+                label=label,
             )
         )
 
@@ -952,6 +982,9 @@ def load_pool_config(
     for name, layer in layers:
         if layer is not None:
             _reject_retired_pools(layer, patterns, name)
+    for name, layer in layers:
+        if layer is not None:
+            _validate_layer_labels(layer, name)
     for _name, layer in layers:
         if layer is not None:
             _reject_unknown_keys(layer, TOP_LEVEL_KEYS, "the configuration document")

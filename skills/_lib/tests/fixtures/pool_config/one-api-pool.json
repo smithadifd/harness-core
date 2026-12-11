@@ -4,6 +4,7 @@
   "pools": [
     {
       "id": "work-api",
+      "label": "API budget",
       "tier": "primary",
       "billing": "api",
       "ceiling": 20
