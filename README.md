@@ -212,6 +212,24 @@ override lists replace outright, including empty lists. Every enabled work kind
 retains a primary model and at most one secondary pool. Billing, price and
 dated-policy rules remain enforced.
 
+Each pool may carry an optional `label` for display; its `id` remains the
+identity for matching, grouping and routing. Labels may be duplicated. A label
+must be a string of 1–80 Unicode code points, with no leading or trailing
+whitespace, control characters, format characters, surrogates, or Unicode line
+or paragraph separators. Accepted text is preserved exactly; omission loads
+as `None`, while explicit `null` refuses. Every selected layer is checked,
+including labels shadowed by later replacements. A replacing pool without a
+label is unlabelled: labels never inherit, and a label-only entry is not a
+field overlay.
+
+Roll out the reader before the data: release this loader, update consumer vendor
+pins, then deploy it to every active reader (including copied installs and
+restarted long-lived importers) before adding labels to any selected baseline or
+overlay. Older readers refuse the new field. A display consumer can then use
+the label with an id fallback. Before rolling readers back, remove labels from
+every selected data file. The neutral shipped seed remains unlabelled; the
+release owner chooses the label strings and cuts the tag and Release.
+
 Configured inventory requires an explicit trusted guard path. Its shell
 `model_retired_pool_policy` function returns one version-one JSON object plus
 newline, with exact root keys `version`/`rules` and exactly one rule containing

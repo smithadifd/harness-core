@@ -3,6 +3,16 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## Unreleased
+
+- Pool inventory entries accept an optional display `label` on quota and API
+  pools. Labels preserve 1–80 Unicode code points exactly, without surrounding
+  whitespace, control/format characters, surrogates, or line/paragraph
+  separators; invalid labels refuse by pool and field, even when a later layer
+  replaces them. Omitted labels load as `None` and do not inherit on whole-entry
+  replacement. Deploy the new reader everywhere before adding labels to data;
+  older readers refuse the field. The neutral shipped seed is unchanged.
+
 ## v0.3.13
 
 One change to the recall package:
