@@ -1595,6 +1595,26 @@ def test_retirement_precedes_unknown_at_both_boundaries(tmp_path, guard, boundar
             pool_config.load_pool_config(None, defaults_path=fixture, model_selection_guard=guard)
 
 
+@pytest.mark.parametrize("retired_layer", ["seed", "baseline", "overlay"])
+@pytest.mark.parametrize("label_layer", ["seed", "baseline", "overlay"])
+def test_retirement_precedes_bad_label_across_selected_layers(
+    tmp_path, monkeypatch, guard, retired_layer, label_layer
+):
+    layers = {name: instance_document() for name in ("seed", "baseline", "overlay")}
+    layers[retired_layer]["pools"][0]["id"] = "old-forge"
+    layers[label_layer]["pools"][0]["label"] = 42
+    seed = write_json(tmp_path / "seed.json", layers["seed"])
+    monkeypatch.setattr(pool_config, "SHIPPED_DEFAULTS_PATH", seed)
+    install_baseline(monkeypatch, layers["baseline"])
+    overlay = write_json(tmp_path / "overlay.json", layers["overlay"])
+    message = assert_named_error(
+        lambda: pool_config.load_pool_config(overlay, model_selection_guard=guard),
+        names="pool_config_retired_pool",
+        condition="retirement must precede bad labels in every selected layer",
+    )
+    assert f"{retired_layer}: pools[0].id" in message
+
+
 @pytest.mark.parametrize("number", ["NaN", "Infinity", "1e999"])
 def test_literal_reader_rejects_nonfinite_json(tmp_path, number):
     path = tmp_path / "nonfinite.json"

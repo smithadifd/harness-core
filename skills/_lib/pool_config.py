@@ -414,8 +414,14 @@ def _validate_layer(document: Mapping[str, Any], layer: str) -> None:
             for index, entry in enumerate(document.get(section, ())):
                 _reject_duplicate(seen, entry["id"], f"{section}[{index}]", what)
                 seen[entry["id"]] = index
-                if section == "pools":
-                    _optional_label(entry, f"{section}[{index}] ({entry['id']!r})")
+    except PoolConfigError as exc:
+        raise PoolConfigError(f"{_PREFIX}{layer} layer: {exc}") from exc
+
+
+def _validate_layer_labels(document: Mapping[str, Any], layer: str) -> None:
+    try:
+        for index, entry in enumerate(document.get("pools", ())):
+            _optional_label(entry, f"pools[{index}] ({entry['id']!r})")
     except PoolConfigError as exc:
         raise PoolConfigError(f"{_PREFIX}{layer} layer: {exc}") from exc
 
@@ -976,6 +982,9 @@ def load_pool_config(
     for name, layer in layers:
         if layer is not None:
             _reject_retired_pools(layer, patterns, name)
+    for name, layer in layers:
+        if layer is not None:
+            _validate_layer_labels(layer, name)
     for _name, layer in layers:
         if layer is not None:
             _reject_unknown_keys(layer, TOP_LEVEL_KEYS, "the configuration document")
