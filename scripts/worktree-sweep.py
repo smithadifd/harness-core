@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
 """Register seat-created worktrees and print policy-approved removal plans.
 
-``register`` and ``transfer`` are the only operations that write a registry. With
-``--adopt-legacy``, ``register`` first proves an existing linked worktree is
-clean and merged or pushed, then asks the removal policy to approve a
-prospective registry row. ``transfer`` runs at a seat handoff: it appends to the
-successor seat's registry a re-seated copy of each ``worktree`` row the
-predecessor seat owns, so the successor may remove those worktrees after the
-predecessor retires. A row whose path lies outside the predecessor's own
-roots (see ``seat_roots``) is not carried; transfer names it on a
-``transfer_foreign_row: <path>`` line instead. Each carried path is also
-recorded in the successor's ``inherited-roots.tsv``, so the successor's own
-later transfer still counts it as one of its roots. ``plan`` prints commands
-for the calling seat to execute separately; it never removes a worktree.
+``register`` records a linked checkout. ``--adopt-legacy`` also requires
+cleanliness, recoverability and approval of the prospective registry row.
+``transfer`` copies predecessor claims regardless of location, preserving
+conflicts and recording successor provenance. Exit 1 means committed with
+conflicts; 2 means incomplete. ``--reclaim-predecessor`` asserts the caller
+has independently confirmed retirement. ``reconcile-gone`` and transfer
+with ``--volume-proof`` discharge only verified absent, unregistered paths.
+These are metadata transitions, never authority to remove a tree. ``plan``
+prints commands for separate execution and never changes ownership.
 Each worktree ``plan`` keeps is also appended, with its reason, as one
 timestamped line to ``cleanup.log`` beside the registry (or at
 ``--cleanup-log``); a line that cannot be written
 is dropped and changes nothing else. A row whose path no longer exists on
 disk is reported (and logged) as ``gone <path>``; plan never writes the
-registry, so the row stays until it is pruned.
+registry, so the row stays until reconciliation.
 
 ``report`` inventories both volumes' lane directories without contacting a
 remote or changing any files. Exit 1 means unowned trees or artifacts, 2
@@ -28,12 +25,14 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shlex
 import shutil
@@ -44,6 +43,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import uuid
 
 HEADER = "repo\tpath\tkind\tseat\trow\tcreated_at"
 STAMP = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
@@ -53,7 +53,8 @@ REGISTRY_BASENAME = "cleanup-items.tsv"
 LANE_ROOTS_BASENAME = "lane-roots.tsv"
 LANE_ROOTS_HEADER = "path\trepo\tbranch\tcreated_at"
 LIFECYCLE_BASENAME = "seat-lifecycle.tsv"
-LIFECYCLE_FIELDS = 13
+JOURNAL = "cleanup-registry-txn.json"
+OUTCOMES = "cleanup-transitions.jsonl"
 INHERITED_ROOTS_BASENAME = "inherited-roots.tsv"
 INHERITED_ROOTS_HEADER = "path\tfrom\trow\tcreated_at"
 GH_TIMEOUT_SECONDS = 2.0
@@ -67,7 +68,7 @@ class Refused(ValueError):
 
 
 def field(value: str, name: str) -> str:
-    if not value or any(char in value for char in "\t\r\n"):
+    if not value or any(char in value for char in "\0\t\r\n"):
         raise Refused(f"{name} must be non-empty and free of tabs and newlines")
     return value
 
@@ -122,23 +123,18 @@ def is_linked_worktree(repo: str, path: str) -> bool:
     )
 
 
-def validate_row(parts: list[str]) -> tuple[str, str, str, str, str, str]:
-    if len(parts) != 6:
-        raise Refused("registry row must have six TSV fields")
-    repo, path, kind, seat, row, created = parts
-    for value, name in zip(
-        parts, ("repo", "path", "kind", "seat", "row", "created_at")
-    ):
-        field(value, name)
-    if kind != "worktree":
-        raise Refused("kind must be worktree")
-    if not os.path.isabs(repo) or os.path.realpath(repo) != repo:
-        raise Refused("repo must be an absolute realpath")
-    if not os.path.isabs(path) or os.path.realpath(path) != path:
-        raise Refused("path must be an absolute realpath")
-    if STAMP.fullmatch(created) is None:
-        raise Refused("created_at must be UTC YYYY-MM-DDTHH:MM:SSZ")
-    return repo, path, kind, seat, row, created
+def check_reader(registry, fd):
+    if not os.path.samestat(os.fstat(fd), os.lstat(registry)):
+        raise Refused("registry identity_changed")
+    reject_pending(registry)
+
+
+def reject_pending(registry):
+    try:
+        os.lstat(Path(registry).with_name(JOURNAL))
+    except FileNotFoundError:
+        return
+    raise Refused("recovery_required: pending registry transaction")
 
 
 def read_registry(registry: str) -> list[tuple[str, str, str, str, str, str]]:
@@ -147,20 +143,13 @@ def read_registry(registry: str) -> list[tuple[str, str, str, str, str, str]]:
     except OSError as exc:
         raise Refused(f"cannot read registry: {exc.strerror or exc}") from exc
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_SH)
-        with os.fdopen(os.dup(descriptor), encoding="utf-8") as stream:
-            lines = stream.read().splitlines()
+        lock_registry(descriptor, fcntl.LOCK_SH, registry)
+        check_reader(registry, descriptor)
+        return parse_transfer_registry(read_descriptor(descriptor, registry), registry)
     except (OSError, UnicodeError) as exc:
         raise Refused(f"cannot read registry: {exc}") from exc
     finally:
         os.close(descriptor)
-    if not lines or lines[0] != HEADER:
-        raise Refused("malformed registry header")
-    rows = [validate_row(line.split("\t")) for line in lines[1:]]
-    paths = [item[1] for item in rows]
-    if len(paths) != len(set(paths)):
-        raise Refused("duplicate path in registry")
-    return rows
 
 
 def register(args: argparse.Namespace) -> int:
@@ -179,26 +168,24 @@ def register(args: argparse.Namespace) -> int:
     if not is_linked_worktree(repo, path):
         raise Refused("worktree path is not a linked worktree of repo")
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not os.path.exists(registry):
+        reject_pending(registry)
     descriptor = os.open(
         registry, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
     )
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        lock_registry(descriptor, fcntl.LOCK_EX, registry)
+        check_reader(registry, descriptor)
         os.fchmod(descriptor, 0o600)
-        with os.fdopen(os.dup(descriptor), "r", encoding="utf-8") as stream:
-            existing = stream.read()
-        lines = existing.splitlines()
-        if existing and (not lines or lines[0] != HEADER):
-            raise Refused("malformed registry header")
-        prior = [validate_row(line.split("\t")) for line in lines[1:]]
+        existing = read_descriptor(descriptor, registry)
+        prior = parse_transfer_registry(existing or HEADER, registry)
         if any(item[1] == path for item in prior):
             raise Refused("duplicate path")
         prefix = "" if existing.endswith("\n") or not existing else "\n"
         if not existing:
             prefix = HEADER + "\n"
         record = "\t".join((repo, path, "worktree", seat, row, created)) + "\n"
-        os.lseek(descriptor, 0, os.SEEK_END)
-        os.write(descriptor, (prefix + record).encode("utf-8"))
+        append_block(descriptor, (prefix + record).encode(), registry)
     finally:
         os.close(descriptor)
     return 0
@@ -749,6 +736,8 @@ def legacy_adoption_reason(repo: str, path: str) -> str | None:
 
 def adopt_legacy(args: argparse.Namespace) -> int:
     registry = registry_path(args.registry)
+    if os.path.lexists(Path(registry).with_name(JOURNAL)):
+        read_registry(registry)
     repo = absolute_real(args.repo, "repo")
     path = absolute_real(args.path, "path")
     seat = field(args.seat, "seat")
@@ -777,15 +766,12 @@ def adopt_legacy(args: argparse.Namespace) -> int:
         existing = ""
     else:
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_SH)
-            with os.fdopen(os.dup(descriptor), "r", encoding="utf-8") as stream:
-                existing = stream.read()
+            lock_registry(descriptor, fcntl.LOCK_SH, registry)
+            check_reader(registry, descriptor)
+            existing = read_descriptor(descriptor, registry)
         finally:
             os.close(descriptor)
-    lines = existing.splitlines()
-    if existing and (not lines or lines[0] != HEADER):
-        raise Refused("malformed registry header")
-    prior = [validate_row(line.split("\t")) for line in lines[1:]]
+    prior = parse_transfer_registry(existing or HEADER, registry)
     matches = [item for item in prior if item[1] == path]
     if matches:
         if matches[0][:5] == (repo, path, "worktree", seat, row):
@@ -826,20 +812,17 @@ def adopt_legacy(args: argparse.Namespace) -> int:
             print(f"refused {path}: {reason}", flush=True)
             return 0
 
+        if not os.path.exists(registry):
+            reject_pending(registry)
         descriptor = os.open(
             registry, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
         )
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            lock_registry(descriptor, fcntl.LOCK_EX, registry)
+            check_reader(registry, descriptor)
             os.fchmod(descriptor, 0o600)
-            with os.fdopen(os.dup(descriptor), "r", encoding="utf-8") as stream:
-                current = stream.read()
-            current_lines = current.splitlines()
-            if current and (not current_lines or current_lines[0] != HEADER):
-                raise Refused("malformed registry header")
-            current_prior = [
-                validate_row(item.split("\t")) for item in current_lines[1:]
-            ]
+            current = read_descriptor(descriptor, registry)
+            current_prior = parse_transfer_registry(current or HEADER, registry)
             current_matches = [item for item in current_prior if item[1] == path]
             if current_matches:
                 if current_matches[0][:5] == (repo, path, "worktree", seat, row):
@@ -853,8 +836,7 @@ def adopt_legacy(args: argparse.Namespace) -> int:
             current_prefix = "" if current.endswith("\n") or not current else "\n"
             if not current:
                 current_prefix = HEADER + "\n"
-            os.lseek(descriptor, 0, os.SEEK_END)
-            os.write(descriptor, (current_prefix + record).encode("utf-8"))
+            append_block(descriptor, (current_prefix + record).encode(), registry)
         finally:
             os.close(descriptor)
     print(f"adopted {path}", flush=True)
@@ -898,14 +880,14 @@ def open_trusted_registry(registry: str, role: str, flags: int) -> int:
             f"{name}: directory mode {stat.S_IMODE(parent.st_mode):04o}, expected 0700"
         )
     try:
-        descriptor = os.open(registry, flags | os.O_NOFOLLOW)
+        descriptor = os.open(registry, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError as exc:
         raise Refused(f"{name}: missing") from exc
     except OSError as exc:
         raise Refused(f"{name}: cannot open: {exc.strerror or exc}") from exc
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise Refused(f"{name}: not a regular file")
         if info.st_uid != uid:
             raise Refused(f"{name}: not owned by the current user")
@@ -945,8 +927,12 @@ def read_descriptor(descriptor: int, name: str) -> str:
         raise Refused(f"{name}: not UTF-8") from exc
 
 
-def validate_other_row(parts: list[str]) -> tuple[str, str, str, str, str, str]:
-    """Hold a row of any other kind to the grammar the guard reads every row by."""
+def validate_other_row(parts, *, claim=False):
+    """Lifecycle claims keep their recorded spelling if a symlink appears later.
+
+    A changed path is never followed for absence proof. Plan still checks
+    live canonical paths before consulting policy.
+    """
     repo, path, kind, seat, row, created = parts
     for value, label in zip(
         parts, ("repo", "path", "kind", "seat", "row", "created_at")
@@ -956,7 +942,8 @@ def validate_other_row(parts: list[str]) -> tuple[str, str, str, str, str, str]:
         raise Refused("kind is malformed")
     if not os.path.isabs(repo) or os.path.realpath(repo) != repo:
         raise Refused("repo must be an absolute realpath")
-    if not os.path.isabs(path) or os.path.realpath(path) != path:
+    canonical = os.path.normpath if claim and kind == "worktree" else os.path.realpath
+    if not os.path.isabs(path) or canonical(path) != path or path.startswith("//"):
         raise Refused("path must be an absolute realpath")
     if STAMP.fullmatch(created) is None:
         raise Refused("created_at must be UTC YYYY-MM-DDTHH:MM:SSZ")
@@ -964,14 +951,9 @@ def validate_other_row(parts: list[str]) -> tuple[str, str, str, str, str, str]:
 
 
 def parse_transfer_registry(
-    text: str, name: str
+    text: str, name: str, *, claim=False
 ) -> list[tuple[str, str, str, str, str, str]]:
-    """Parse every row of every kind before anything is written.
-
-    A worktree row must pass the full ``validate_row``; a row of any other kind
-    must carry the same absolute canonical repo and path. No path may appear on
-    two rows, whatever their kinds.
-    """
+    """Validate all kinds and reject duplicate paths before selection."""
     body = text[:-1] if text.endswith("\n") else text
     lines = body.split("\n")
     if lines[0] != HEADER:
@@ -982,10 +964,7 @@ def parse_transfer_registry(
         try:
             if len(parts) != 6:
                 raise Refused("registry row must have six TSV fields")
-            if parts[2] == "worktree":
-                rows.append(validate_row(parts))
-            else:
-                rows.append(validate_other_row(parts))
+            rows.append(validate_other_row(parts, claim=claim))
         except Refused as exc:
             raise Refused(f"{name}: line {number}: {exc}") from exc
     seen: set[str] = set()
@@ -1032,8 +1011,8 @@ def parse_inherited_roots(text: str) -> list[tuple[str, str, str, str]] | None:
     """The entries of an inherited-roots record, or ``None`` when malformed.
 
     ``inherited-roots.tsv`` sits beside a seat's registry
-    (``<scratch>/watch-<label>/``); only ``transfer`` writes it, under the
-    exclusive lock of that registry. Its grammar is exactly:
+    (``<scratch>/watch-<label>/``); lifecycle writers hold the exclusive
+    registry lock. Its grammar is exactly:
 
     - an empty file (created, never written): no entries; otherwise
     - the line ``path<TAB>from<TAB>row<TAB>created_at``, then one line per
@@ -1055,6 +1034,7 @@ def parse_inherited_roots(text: str) -> list[tuple[str, str, str, str]] | None:
     if lines[0] != INHERITED_ROOTS_HEADER:
         return None
     entries = []
+    seen = set()
     for line in lines[1:]:
         parts = line.split("\t")
         if len(parts) != 4:
@@ -1068,54 +1048,18 @@ def parse_inherited_roots(text: str) -> list[tuple[str, str, str, str]] | None:
         if (
             not os.path.isabs(path)
             or os.path.normpath(path) != path
+            or path in seen
             or SEAT_LABEL.fullmatch(origin) is None
             or STAMP.fullmatch(created) is None
         ):
             return None
         entries.append((path, origin, row, created))
+        seen.add(path)
     return entries
 
 
-def read_inherited_roots(path: str) -> frozenset[str]:
-    """The exact roots a seat inherited, from its inherited-roots record.
-
-    The record must be a regular file reached without a final symlink, owned
-    by the current user with mode 0600, UTF-8 and in the grammar of
-    ``parse_inherited_roots``. Anything else (missing, symlinked, another
-    owner or mode, unreadable, malformed) gives no inherited roots, so the
-    rows only it would vouch for are named, never carried.
-    """
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return frozenset()
-    try:
-        info = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
-        ):
-            return frozenset()
-        with os.fdopen(os.dup(descriptor), encoding="utf-8") as stream:
-            entries = parse_inherited_roots(stream.read())
-    except (OSError, UnicodeError):
-        return frozenset()
-    finally:
-        os.close(descriptor)
-    if entries is None:
-        return frozenset()
-    return frozenset(entry[0] for entry in entries)
-
-
-def open_inherited_record(path: str, name: str) -> int:
-    """Open the successor's inherited-roots record read-write.
-
-    A missing record is created empty with mode 0600; its directory is the
-    successor registry's, which the registry checks hold to the current user
-    and mode 0700. An existing record must be a regular file, not a symlink,
-    owned by the current user with mode 0600, or the transfer is refused.
-    """
+def open_metadata(path: str, name: str) -> int:
+    """Create or open a private sidecar beside a locked registry."""
     try:
         descriptor = os.open(
             path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
@@ -1137,7 +1081,7 @@ def open_inherited_record(path: str, name: str) -> int:
         raise Refused(f"{name}: cannot open: {exc.strerror or exc}") from exc
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise Refused(f"{name}: not a regular file")
         if info.st_uid != os.getuid():
             raise Refused(f"{name}: not owned by the current user")
@@ -1168,83 +1112,558 @@ def append_block(descriptor: int, payload: bytes, name: str) -> int:
     return size
 
 
-def seat_roots(
-    scratch: str, label: str
-) -> tuple[str, frozenset[str], frozenset[str]]:
-    """The predecessor seat's own roots, derived from its scratch.
-
-    Never read from a cleanup row, so a row cannot vouch for itself:
-
-    - the scratch root: the realpath of ``scratch``, the lifecycle scratch
-      that holds ``watch-<label>/cleanup-items.tsv``;
-    - the worktree roots, each resolved with realpath:
-      - every ``path`` in ``<scratch>/lane-roots.tsv`` (lane_roots.py's record
-        of the lane worktrees dispatched under that scratch), and
-      - the cwd field of every ``launch`` row for ``label`` in
-        ``<scratch>/seat-lifecycle.tsv`` (the directory launch-seat started
-        the seat in, which is the worktree it registers for the seat);
-    - the inherited roots: every path in
-      ``<scratch>/watch-<label>/inherited-roots.tsv``, the record an earlier
-      transfer into this seat wrote beside its registry (see
-      ``read_inherited_roots``). Each is an exact root: it vouches for a row
-      at that path only, never for a path below it.
-
-    A file that is missing, a symlink, not a regular file, unreadable, or not
-    in its writer's format gives no roots, and a lane-roots or lifecycle line
-    that is not well formed is skipped: fewer roots only means more rows are
-    named, never fewer.
-    """
-    scratch_root = os.path.realpath(scratch)
-    roots: set[str] = set()
-    lanes = read_private_text(os.path.join(scratch_root, LANE_ROOTS_BASENAME))
-    if lanes is not None:
-        lines = lanes.splitlines()
-        if lines and lines[0] == LANE_ROOTS_HEADER:
-            for line in lines[1:]:
-                path = line.split("\t")[0]
-                if path and os.path.isabs(path):
-                    roots.add(os.path.realpath(path))
-    lifecycle = read_private_text(os.path.join(scratch_root, LIFECYCLE_BASENAME))
-    if lifecycle is not None:
-        for line in lifecycle.splitlines():
-            parts = line.split("\t")
-            if (
-                len(parts) == LIFECYCLE_FIELDS
-                and parts[1] == "launch"
-                and parts[2] == label
-                and os.path.isabs(parts[4])
-            ):
-                roots.add(os.path.realpath(parts[4]))
-    inherited = read_inherited_roots(
-        os.path.join(scratch_root, f"watch-{label}", INHERITED_ROOTS_BASENAME)
-    )
-    return scratch_root, frozenset(roots), inherited
+def require(condition, reason="invalid metadata"):
+    if not condition:
+        raise Refused(reason)
 
 
-def own_row(
-    path: str,
-    scratch_root: str,
-    worktree_roots: frozenset[str],
-    inherited_roots: frozenset[str] = frozenset(),
-) -> bool:
-    """True when a row's resolved ``path`` belongs to the seat's own roots.
+def strict_json(text):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "duplicate JSON key")
+        return obj
 
-    A path that is exactly one of the seat's worktree roots or inherited
-    roots is its own, even when it lies inside another of its worktrees (a
-    linked worktree nested in another). Otherwise a path is the seat's own
-    when it lies under its scratch root and is not strictly inside one of
-    its worktree roots: a tree nested inside a seat worktree is a test
-    fixture or another tool's output, never a worktree the seat created. A
-    worktree root that holds the scratch itself (a launch directory above
-    it) is left out of that nesting test, or it would disown every row under
-    the scratch.
-    """
-    if path in worktree_roots or path in inherited_roots:
+    try:
+        return json.loads(text, object_pairs_hook=unique)
+    except (ValueError, RecursionError) as exc:
+        raise Refused("invalid metadata JSON") from exc
+
+
+def shape(value, keys):
+    require(isinstance(value, dict) and value.keys() == set(keys.split()))
+    if "version" in value:
+        require(type(value["version"]) is int and value["version"] == 1)
+
+
+def private_json(path):
+    require(os.path.isabs(path) and os.path.realpath(path) == str(path), "noncanonical metadata path")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600,
+                "untrusted metadata file")
+        return strict_json(read_descriptor(fd, str(path)))
+    finally:
+        os.close(fd)
+
+
+def volume_manifest(path):
+    if path is None:
+        return {}
+    data = private_json(path)
+    shape(data, "version volumes")
+    require(isinstance(data["volumes"], list))
+    volumes = {}
+    for entry in data["volumes"]:
+        shape(entry, "root id")
+        root, expected = entry["root"], entry["id"]
+        require(isinstance(root, str) and absolute_real(root, "root") == root
+                and root not in volumes and isinstance(expected, str) and expected.strip(),
+                "invalid volume proof")
+        volumes[root] = field(expected, "volume id")
+    return volumes
+
+
+def mounted_id(root):
+    if sys.platform != "darwin":
+        return None
+    result = subprocess.run(["/usr/sbin/diskutil", "info", "-plist", root],
+                            capture_output=True, timeout=5)
+    if result.returncode == 0:
+        info = plistlib.loads(result.stdout)
+        if isinstance(info, dict) and info.get("MountPoint") == root:
+            return info.get("VolumeUUID")
+    return None
+
+
+def inode(info):
+    return [info.st_dev, info.st_ino]
+
+
+def directory_id(path):
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ProbeFailed("not a directory")
+    return inode(info)
+
+
+def inventory(repo):
+    """Strict local inventory plus admin entries Git can omit from a listing."""
+    if report_git(repo, "rev-parse", "--show-toplevel") != repo + "\n":
+        raise ProbeFailed("repository unavailable")
+    common = report_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n")
+    if not os.path.isabs(common) or os.path.realpath(common) != common:
+        raise ProbeFailed("invalid common directory")
+    identity = [common, *directory_id(common)]
+    listing = report_git(repo, "worktree", "list", "--porcelain", "-z")
+    if not listing.endswith("\0\0"):
+        raise ProbeFailed("incomplete inventory")
+    registrations = {}
+    for record in listing[:-2].split("\0\0"):
+        path = record.partition("\0")[0].removeprefix("worktree ")
+        if not record.startswith("worktree ") or not os.path.isabs(path):
+            raise ProbeFailed("invalid inventory")
+        registrations[os.path.realpath(path)] = []
+    admins = Path(common) / "worktrees"
+    try:
+        directory_id(admins)
+    except FileNotFoundError:
+        return identity, registrations
+    for admin in admins.iterdir():
+        admin_id = directory_id(admin)
+        link = admin / "gitdir"
+        if not stat.S_ISREG(link.lstat().st_mode):
+            raise ProbeFailed("invalid admin pointer")
+        pointer = link.read_text(encoding="utf-8").removesuffix("\n")
+        if not pointer.endswith("/.git") or "\n" in pointer:
+            raise ProbeFailed("invalid admin pointer")
+        path = os.path.realpath(admin / os.path.dirname(pointer))
+        registrations.setdefault(path, []).append([str(admin), *admin_id])
+    return identity, registrations
+
+
+def absent_parent(path, root):
+    """Require a reachable parent on the expected mount; never follow a link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        fd = os.open("/", flags)
+        stack.callback(os.close, fd)
+        device = os.fstat(fd).st_dev if root == "/" else None
+        current = Path("/")
+        for component in Path(path).parent.parts[1:]:
+            current /= component
+            fd = os.open(component, flags, dir_fd=fd)
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            if str(current) == root:
+                device = info.st_dev
+            if device is not None and info.st_dev != device:
+                return None
+        if device is not None:
+            try:
+                os.stat(os.path.basename(path), dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return inode(os.fstat(fd))
+    return None
+
+
+def observe(row, volumes, cache):
+    repo, path = row[:2]
+    root = max((r for r in volumes if under(path, r)), key=len, default=None)
+    evidence = dict(common=None, admin=None, tree=None, volume=None, parent=None)
+    try:
+        evidence["tree"] = inode(os.lstat(path))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return "absence_unverified", evidence
+    if repo not in cache:
+        try:
+            cache[repo] = inventory(repo)
+        except (OSError, ValueError, ProbeFailed):
+            cache[repo] = None
+    if cache[repo] is not None:
+        common, registered = cache[repo]
+        evidence.update(common=common, admin=registered.get(path))
+    try:
+        if root is None or mounted_id(root) != volumes[root]:
+            return "volume_unverified", evidence
+    except (OSError, subprocess.TimeoutExpired, plistlib.InvalidFileException, ValueError):
+        return "volume_unverified", evidence
+    evidence["volume"] = [root, volumes[root]]
+    try:
+        evidence["parent"] = absent_parent(path, root)
+    except OSError:
+        return "absence_unverified", evidence
+    if evidence["parent"] is None or evidence["tree"] is not None:
+        return "absence_unverified", evidence
+    if evidence["common"] is None:
+        return "inventory_unknown", evidence
+    if evidence["admin"] is not None:
+        return "git_metadata_remaining", evidence
+    return "verified_absent", evidence
+
+
+CARRIED = ("carried", "held", "reseated")
+CONFLICTS = ("repository_mismatch", "kind_mismatch", "owner_mismatch",
+             "predecessor_row_mismatch", "retirement_unproven", "identity_changed")
+PENDING = ("volume_unverified", "absence_unverified", "inventory_unknown", "git_metadata_remaining")
+
+
+def classify(source, existing, successor, reclaim):
+    if existing is None:
+        return "carried", None
+    if existing[0] != source[0]:
+        return "conflict", "repository_mismatch"
+    if existing[2] != source[2]:
+        return "conflict", "kind_mismatch"
+    if existing[3] == successor:
+        return "held", None
+    if existing[3] != source[3]:
+        return "conflict", "owner_mismatch"
+    if existing != source:
+        return "conflict", "predecessor_row_mismatch"
+    if not reclaim:
+        return "conflict", "retirement_unproven"
+    return "reseated", None
+
+
+def validate_tuple(row):
+    require(isinstance(row, list) and len(row) == 6 and all(isinstance(x, str) for x in row))
+    for value in row:
+        field(value, "row field")
+    require(all(os.path.isabs(p) and os.path.normpath(p) == p for p in row[:2])
+            and ROW_KIND.fullmatch(row[2]) and STAMP.fullmatch(row[5]))
+
+
+def valid_inode(value):
+    return isinstance(value, list) and len(value) == 2 and all(type(n) is int for n in value)
+
+
+def validate_outcomes(text):
+    require(not text or text.endswith("\n"), "torn transition record")
+    seen = set()
+    for line in text.split("\n")[:-1]:
+        item = strict_json(line)
+        shape(item, "version transaction source target state reason evidence")
+        tx, row, target = item["transaction"], item["source"], item["target"]
+        require(isinstance(tx, str) and re.fullmatch("[0-9a-f]{32}", tx))
+        validate_tuple(row)
+        require(row[2] == "worktree" and (tx, row[1]) not in seen)
+        seen.add((tx, row[1]))
+        if target is not None:
+            validate_tuple(target)
+            require(row[1] == target[1])
+        state, reason = item["state"], item["reason"]
+        require((state == "gone" and reason == "verified_absent")
+                or (state == "conflict" and reason in CONFLICTS)
+                or (state in (*CARRIED, "retained") and reason in (*PENDING, "identity_changed")))
+        e = item["evidence"]
+        shape(e, "tree common admin volume parent")
+        for key in ("tree", "parent"):
+            require(e[key] is None or valid_inode(e[key]))
+        if e["volume"] is not None:
+            v = e["volume"]
+            require(isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) and x for x in v)
+                    and os.path.isabs(v[0]) and under(row[1], v[0]))
+        require(e["admin"] is None or isinstance(e["admin"], list))
+        for entry in (e["admin"] or []) + ([e["common"]] if e["common"] is not None else []):
+            require(isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str)
+                    and os.path.isabs(entry[0]) and valid_inode(entry[1:]))
+        if state == "gone":
+            require(e["volume"] and e["parent"] and e["common"]
+                    and e["tree"] is None and e["admin"] is None)
+        yield item
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish_journal(path, journal):
+    # Only the journal is replaced. The registry inode is the lock.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(json.dumps(dict(journal, checksum=digest(json.dumps(journal)))).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(stream.name, path)
+    sync_directory(path.parent)
+
+
+def write_image(fd, before, after, name):
+    if after.startswith(before):
+        append_block(fd, after[len(before):], name)
+    else:
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        if os.write(fd, after) != len(after):
+            raise Refused(f"{name}: short rewrite")
+    os.fsync(fd)
+
+
+class Registry:
+    """One registry transaction. All descriptors live until both seats finish."""
+
+    def __init__(self, path, role, stack):
+        self.path = Path(path)
+        self.role = role
+        self.journal = self.path.with_name(JOURNAL)
+        self.stack = stack
+        self.directory = inode(self.path.parent.lstat())
+        fd = open_trusted_registry(path, role, os.O_RDWR)
+        stack.callback(os.close, fd)
+        self.files = {REGISTRY_BASENAME: fd}
+        self.names = {REGISTRY_BASENAME: f"{role} registry {path}"}
+
+    def verify(self):
+        parent = self.path.parent.lstat()
+        require(self.directory == inode(parent) and parent.st_uid == os.getuid()
+                and stat.S_IMODE(parent.st_mode) == 0o700 and self.path.resolve() == self.path,
+                "registry directory identity_changed")
+        for key, fd in self.files.items():
+            info = os.fstat(fd)
+            require(os.path.samestat(info, self.path.with_name(key).lstat())
+                    and info.st_nlink == 1 and info.st_uid == os.getuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600, "registry identity_changed")
+
+    def sidecars(self, recovering=False):
+        for key in (INHERITED_ROOTS_BASENAME, OUTCOMES):
+            if key in self.files:
+                continue
+            path = self.path.with_name(key)
+            if recovering:
+                path.lstat()
+            label = "inherited-roots record" if key == INHERITED_ROOTS_BASENAME else key
+            self.names[key] = f"{self.role} {label} {path}"
+            fd = open_metadata(str(path), self.names[key])
+            self.stack.callback(os.close, fd)
+            self.files[key] = fd
+        self.verify()
+
+    def load(self):
+        self.verify()
+        try:
+            self.journal.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            self.recover()
+        self.text = read_descriptor(self.files[REGISTRY_BASENAME], self.names[REGISTRY_BASENAME])
+        self.rows = parse_transfer_registry(self.text, self.names[REGISTRY_BASENAME], claim=True)
+
+    def preflight(self):
+        self.sidecars()
+        self.roots = read_descriptor(self.files[INHERITED_ROOTS_BASENAME], self.names[INHERITED_ROOTS_BASENAME])
+        self.entries = parse_inherited_roots(self.roots)
+        require(self.entries is not None, self.names[INHERITED_ROOTS_BASENAME] + ": malformed record")
+        self.history = read_descriptor(self.files[OUTCOMES], OUTCOMES)
+        for _ in validate_outcomes(self.history):
+            pass
+
+    def check_snapshot(self):
+        self.verify()
+        require(read_descriptor(self.files[REGISTRY_BASENAME], self.path) == self.text,
+                "registry identity_changed")
+
+    def recover(self):
+        try:
+            data = private_json(self.journal)
+            shape(data, "version registry directory state transaction files checksum")
+            require(data.pop("checksum") == digest(json.dumps(data)))
+            require(data["registry"] == str(self.path) and valid_inode(data["directory"])
+                    and data["directory"] == self.directory and data["state"] in ("prepared", "committed"))
+            self.sidecars(recovering=True)
+            images = data["files"]
+            require(isinstance(images, dict) and images.keys() == self.files.keys())
+            restore = []
+            for key in (INHERITED_ROOTS_BASENAME, REGISTRY_BASENAME, OUTCOMES):
+                fd, image = self.files[key], images[key]
+                shape(image, "inode before after old_hash new_hash")
+                require(valid_inode(image["inode"]) and image["inode"] == inode(os.fstat(fd)))
+                old, new = image["before"], image["after"]
+                require(isinstance(old, str) and isinstance(new, str)
+                        and digest(old) == image["old_hash"] and digest(new) == image["new_hash"])
+                if key == REGISTRY_BASENAME:
+                    for text in (old, new):
+                        parse_transfer_registry(text, self.names[key], claim=True)
+                elif key == INHERITED_ROOTS_BASENAME:
+                    require(all(parse_inherited_roots(text) is not None for text in (old, new)))
+                else:
+                    require(new.startswith(old) and new != old)
+                    for _ in validate_outcomes(old):
+                        pass
+                    cache = {}
+                    for item in validate_outcomes(new[len(old):]):
+                        require(item["transaction"] == data["transaction"])
+                        e = item["evidence"]
+                        volumes = dict([e["volume"]]) if e["volume"] else {}
+                        if item["state"] in (*CARRIED, "gone"):
+                            require(observe(item["source"], volumes, cache)[1] == e)
+                current = os.pread(fd, os.fstat(fd).st_size, 0)
+                before, after = old.encode(), new.encode()
+                if after.startswith(before):
+                    require(current.startswith(before) and after.startswith(current))
+                else:
+                    require(before.startswith(current) or after.startswith(current))
+                desired = after if data["state"] == "committed" else before
+                if current != desired:
+                    restore.append((fd, current, desired, self.names[key]))
+            self.verify()
+            for args in restore:
+                fd, current, desired, name = args
+                if current.startswith(desired):
+                    os.ftruncate(fd, len(desired))
+                else:
+                    write_image(fd, current, desired, name)
+            for fd in self.files.values():
+                os.fsync(fd)
+            self.finish()
+        except (OSError, ValueError, ProbeFailed) as exc:
+            raise Refused(f"recovery_required: {exc}") from exc
+
+    def finish(self):
+        self.journal.unlink()
+        sync_directory(self.path.parent)
+
+    def commit(self, outcomes, successor, check):
+        """Record provenance first, then claims, then outcomes; recover on retry."""
+        gone = {i["source"][1] for i in outcomes if i["state"] == "gone"
+                and (successor is None or i["target"] is not None)}
+        carried = {i["source"][1]: i for i in outcomes if i["state"] in CARRIED}
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = {row[1]: row for row in self.rows if row[1] not in gone}
+        discharged = {(row[1], row[4]) for row in self.rows if row[1] in gone}
+        entries = {e[0]: e for e in self.entries if (e[0], e[2]) not in discharged}
+        for path, item in carried.items():
+            src = item["source"]
+            if item["state"] != "held":
+                created = stamp if item["state"] == "carried" else src[5]
+                rows[path] = (*src[:3], successor, src[4], created)
+            row_id = rows[path][4]
+            if path not in entries or entries[path][1:3] != (src[3], row_id):
+                entries[path] = (path, src[3], row_id, stamp)
+        registry = "\n".join([HEADER, *("\t".join(row) for row in rows.values())])
+        if self.text.endswith("\n") or any(i["state"] == "carried" for i in outcomes):
+            registry += "\n"
+        roots = self.roots
+        if entries or self.entries:
+            roots = INHERITED_ROOTS_HEADER + "\n" + "".join("\t".join(e) + "\n" for e in entries.values())
+        tx = uuid.uuid4().hex
+        history = self.history + "".join(json.dumps(dict(i, version=1, transaction=tx)) + "\n"
+                                         for i in outcomes)
+        images = {}
+        for key, before, after in ((INHERITED_ROOTS_BASENAME, self.roots, roots),
+                                   (REGISTRY_BASENAME, self.text, registry),
+                                   (OUTCOMES, self.history, history)):
+            fd = self.files[key]
+            require(read_descriptor(fd, self.names[key]) == before, "identity_changed")
+            images[key] = dict(inode=inode(os.fstat(fd)), before=before, after=after,
+                               old_hash=digest(before), new_hash=digest(after))
+        journal = dict(version=1, state="prepared", transaction=tx, registry=str(self.path),
+                       directory=self.directory, files=images)
+        self.verify()
+        reject_pending(self.path)
+        publish_journal(self.journal, journal)
+        try:
+            # Check immediately before exposing claims, after provenance
+            # is durable. A swap rolls back only our own provenance bytes.
+            for key, image in images.items():
+                if key == REGISTRY_BASENAME and not check(outcomes):
+                    roots_image = images[INHERITED_ROOTS_BASENAME]
+                    if roots_image["before"] != roots_image["after"]:
+                        fd = self.files[INHERITED_ROOTS_BASENAME]
+                        self.verify()
+                        require(read_descriptor(fd, self.path) == roots_image["after"], "identity_changed")
+                        if roots.startswith(self.roots):
+                            os.ftruncate(fd, len(self.roots.encode()))
+                            os.fsync(fd)
+                        else:
+                            write_image(fd, roots.encode(), self.roots.encode(),
+                                        self.names[INHERITED_ROOTS_BASENAME])
+                    self.finish()
+                    return False
+                if image["before"] != image["after"]:
+                    self.verify()
+                    require(read_descriptor(self.files[key], self.names[key]) == image["before"],
+                            "identity_changed")
+                    write_image(self.files[key], image["before"].encode(),
+                                image["after"].encode(), self.names[key])
+            self.verify()
+            for key, image in images.items():
+                require(read_descriptor(self.files[key], self.names[key]) == image["after"],
+                        "identity_changed")
+            journal["state"] = "committed"
+            publish_journal(self.journal, journal)
+        except (OSError, Refused):
+            self.recover()
+            raise
+        self.finish()
+        self.text = registry
         return True
-    enclosing = [root for root in worktree_roots if not under(scratch_root, root)]
-    if any(under(path, root) for root in enclosing):
-        return False
-    return under(path, scratch_root)
+
+
+@contextmanager
+def locked_registries(source, target=None):
+    with ExitStack() as stack:
+        src = Registry(source, "predecessor" if target else "source", stack)
+        dst = Registry(target, "successor", stack) if target else None
+        stores = [src, dst] if dst else [src]
+        for store in sorted(stores, key=lambda s: s.path):
+            lock_registry(store.files[REGISTRY_BASENAME], fcntl.LOCK_EX, store.names[REGISTRY_BASENAME])
+        for store in stores:
+            store.load()
+        yield src, dst
+
+
+def transition(src, dst, owned, volumes, successor=None, reclaim=False):
+    if not owned:
+        return []
+    present = {row[1]: row for row in dst.rows} if dst else {}
+    initial = {}
+    outcomes = []
+    for row in owned:
+        target = present.get(row[1])
+        state, reason = classify(row, target, successor, reclaim) if dst else ("retained", None)
+        pending, evidence = observe(row, volumes, initial)
+        if not reason:
+            reason = pending
+            if pending == "verified_absent":
+                state = "gone"
+        outcomes.append(dict(source=row, target=target, state=state, reason=reason, evidence=evidence))
+    (dst or src).preflight()
+    if dst and any(i["state"] == "gone" for i in outcomes):
+        src.preflight()
+
+    def check(batch):
+        src.check_snapshot()
+        if dst:
+            dst.check_snapshot()
+        current = {}
+        unchanged = True
+        for item in batch:
+            if (item["state"] in (*CARRIED, "gone")
+                    and observe(item["source"], volumes, current)[1] != item["evidence"]):
+                item.update(state="conflict" if dst else "retained", reason="identity_changed")
+                unchanged = False
+        return unchanged
+
+    # Target first: a stop between commits leaves the source available for
+    # retry. Never retire the only remaining claim on an incomplete target.
+    # Each retry converts at least one changing path to a retained conflict.
+    while not (dst or src).commit(outcomes, successor, check):
+        continue
+    if dst:
+        gone = [i for i in outcomes if i["state"] == "gone"]
+        if gone:
+            while not src.commit(gone, None, check):
+                # A replacement after the target committed must not inherit
+                # its absence proof. Record the conflict and keep the source.
+                pass
+    return outcomes
+
+
+def reconcile(args):
+    volumes = volume_manifest(args.volume_proof)
+    paths = set(args.path or ())
+    for path in paths:
+        require(os.path.isabs(path), "path must be absolute")
+    field(args.seat or args.row or "", "selector")
+    with locked_registries(args.registry) as (src, _):
+        selected = [r for r in src.rows if r[2] == "worktree" and (r[3] == args.seat or r[4] == args.row)
+                    and (not paths or r[1] in paths)]
+        outcomes = transition(src, None, selected, volumes)
+    for item in outcomes:
+        print("cleanup_reconcile_result:", json.dumps(item))
+    return int(any(i["state"] != "gone" for i in outcomes))
 
 
 def transfer_rows(args: argparse.Namespace) -> int:
@@ -1263,143 +1682,19 @@ def transfer_rows(args: argparse.Namespace) -> int:
             raise Refused("caller registry does not rebuild from its scratch and seat (canonical path required)")
     if source == target:
         raise Refused("predecessor and successor share one registry")
-    source_name = f"predecessor registry {source}"
-    target_name = f"successor registry {target}"
-    source_fd = open_trusted_registry(source, "predecessor", os.O_RDONLY)
-    try:
-        target_fd = open_trusted_registry(target, "successor", os.O_RDWR)
-        try:
-            # One global order (by path) so two concurrent transfers never
-            # wait on each other's locks in opposite orders.
-            for _, descriptor, operation, name in sorted(
-                (
-                    (source, source_fd, fcntl.LOCK_SH, source_name),
-                    (target, target_fd, fcntl.LOCK_EX, target_name),
-                )
-            ):
-                lock_registry(descriptor, operation, name)
-            owned = [
-                item
-                for item in parse_transfer_registry(
-                    read_descriptor(source_fd, source_name), source_name
-                )
-                if item[2] == "worktree" and item[3] == predecessor
-            ]
-            # A row the predecessor did not create under its own roots (a
-            # test fixture written through an inherited registry, say) is not
-            # carried; it is named once the transfer has succeeded.
-            scratch_root, worktree_roots, inherited_roots = seat_roots(
-                args.scratch, predecessor
-            )
-            foreign = [
-                item[1] for item in owned
-                if not own_row(
-                    item[1], scratch_root, worktree_roots, inherited_roots
-                )
-            ]
-            owned = [item for item in owned if item[1] not in foreign]
-            current = read_descriptor(target_fd, target_name)
-            # Every successor row, whatever its kind, claims its path: only
-            # the exact row an earlier transfer wrote may already hold it.
-            present = {
-                item[1]: item
-                for item in parse_transfer_registry(current, target_name)
-            }
-            created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            records = []
-            for repo, path, kind, _, row, _ in owned:
-                existing = present.get(path)
-                if existing is not None and existing[:5] == (
-                    repo, path, kind, successor, row
-                ):
-                    continue
-                if existing is not None:
-                    raise Refused(
-                        f"{target_name}: {path} already registered with different "
-                        f"ownership ({existing[2]} row {existing[4]} of {existing[3]})"
-                    )
-                records.append("\t".join((repo, path, kind, successor, row, created)))
-            if owned:
-                # Every carried path, already present or appended now, is
-                # recorded as an inherited root of the successor, so its own
-                # later transfer still carries the row. The record is written
-                # first, still under the successor registry's exclusive lock,
-                # and cut back if the registry append then fails: a carried
-                # row never lands without its record. A registry row with no
-                # record (written before this record existed) is named at the
-                # successor's next transfer; rerunning this transfer records
-                # it.
-                carry_inherited(
-                    os.path.join(os.path.dirname(target), INHERITED_ROOTS_BASENAME),
-                    owned, predecessor, created, target_fd, current, records,
-                    target_name,
-                )
-        finally:
-            os.close(target_fd)
-    finally:
-        os.close(source_fd)
-    for path in foreign:
-        print(f"transfer_foreign_row: {path}", flush=True)
-    print(
-        f"cleanup_transfer: {len(records)} rows from {predecessor} to {successor}",
-        flush=True,
-    )
+    volumes = volume_manifest(args.volume_proof)
+    with locked_registries(source, target) as (src, dst):
+        owned = [item for item in src.rows if item[2] == "worktree" and item[3] == predecessor]
+        outcomes = transition(src, dst, owned, volumes, successor, args.reclaim_predecessor)
+    for item in outcomes:
+        print("cleanup_transfer_result:", json.dumps(item))
+    count = sum(i["state"] == "carried" for i in outcomes)
+    print(f"cleanup_transfer: {count} rows from {predecessor} to {successor}")
     if args.report_paths:
-        # Internal line grammar for retire's plan selector. Report all carried
-        # paths, not only new appends, so a repeated transfer plans the same set.
-        for _, path, _, _, _, _ in owned:
-            print(f"cleanup_transfer_path: {path}", flush=True)
-    return 0
-
-
-def carry_inherited(
-    inherited: str,
-    owned: list[tuple[str, str, str, str, str, str]],
-    predecessor: str,
-    created: str,
-    target_fd: int,
-    current: str,
-    records: list[str],
-    target_name: str,
-) -> None:
-    """Record ``owned``'s paths as inherited roots, then append ``records``.
-
-    Runs under the successor registry's exclusive lock. A malformed record
-    refuses the transfer before anything is written. Each block is one write
-    (``append_block``); when the registry append fails, the record is cut
-    back to its size before this transfer. The registry block is appended in
-    place rather than renamed over the registry, because other writers lock
-    the registry's own inode.
-    """
-    name = f"successor inherited-roots record {inherited}"
-    descriptor = open_inherited_record(inherited, name)
-    try:
-        text = read_descriptor(descriptor, name)
-        entries = parse_inherited_roots(text)
-        if entries is None:
-            raise Refused(f"{name}: malformed record")
-        known = {entry[0] for entry in entries}
-        lines = [
-            "\t".join((path, predecessor, row, created))
-            for _, path, _, _, row, _ in owned
-            if path not in known
-        ]
-        before = None
-        if lines:
-            header = INHERITED_ROOTS_HEADER + "\n" if text == "" else ""
-            payload = (header + "".join(line + "\n" for line in lines)).encode("utf-8")
-            before = append_block(descriptor, payload, name)
-        if records:
-            prefix = "" if current.endswith("\n") else "\n"
-            payload = (prefix + "\n".join(records) + "\n").encode("utf-8")
-            try:
-                append_block(target_fd, payload, target_name)
-            except BaseException:
-                if before is not None:
-                    os.ftruncate(descriptor, before)
-                raise
-    finally:
-        os.close(descriptor)
+        for item in outcomes:
+            if item["state"] in CARRIED:
+                print("cleanup_transfer_path:", item["source"][1])
+    return int(any(i["state"] == "conflict" for i in outcomes))
 
 
 def transfer(args: argparse.Namespace) -> int:
@@ -1487,7 +1782,7 @@ def plan(args: argparse.Namespace) -> int:
     selected = [
         item
         for item in rows
-        if ((args.row is not None and item[4] == args.row)
+        if item[2] == "worktree" and ((args.row is not None and item[4] == args.row)
             or (args.seat is not None and item[3] == args.seat))
         and (paths is None or item[1] in paths)
     ]
@@ -1597,7 +1892,7 @@ def report_size(path, boundaries):
 def report_inputs(roots, errors):
     """Keep maximal artifact subtrees, not every file in a handback."""
     metadata = {REGISTRY_BASENAME, INHERITED_ROOTS_BASENAME, "cleanup.log",
-                LANE_ROOTS_BASENAME, LIFECYCLE_BASENAME}
+                LANE_ROOTS_BASENAME, LIFECYCLE_BASENAME, JOURNAL, OUTCOMES}
     records, trees, children = set(), set(), {}
     pending = list(roots)
     while pending:
@@ -1636,12 +1931,20 @@ def report_records(records, errors):
     repos = set()
     complete = True
     for file in sorted(records):
-        if file.name == LIFECYCLE_BASENAME:
+        if file.name in (LIFECYCLE_BASENAME, JOURNAL, OUTCOMES):
             continue
         before = len(errors)
         registry_rows = []
         with report_deadline(file, errors):
-            text = read_private_text(str(file))
+            if file.name in (REGISTRY_BASENAME, INHERITED_ROOTS_BASENAME):
+                registry = file.with_name(REGISTRY_BASENAME)
+                fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as stream:
+                    lock_registry(stream.fileno(), fcntl.LOCK_SH, str(registry))
+                    check_reader(registry, stream.fileno())
+                    text = read_private_text(str(file))
+            else:
+                text = read_private_text(str(file))
             if text is None:
                 raise ProbeFailed("unreadable record")
             if file.name == INHERITED_ROOTS_BASENAME:
@@ -1817,7 +2120,17 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     select.add_argument("--seat")
     show.add_argument("--cleanup-log")
     show.add_argument("--path", action="append", help="limit selected rows to these exact paths (repeatable)")
-    move = commands.add_parser("transfer")
+    gone = commands.add_parser("reconcile-gone", allow_abbrev=False)
+    gone.add_argument("--registry", required=True)
+    selector = gone.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--row")
+    selector.add_argument("--seat")
+    gone.add_argument("--path", action="append")
+    gone.add_argument("--volume-proof", required=True)
+    move = commands.add_parser("transfer", allow_abbrev=False)
+    move.add_argument("--reclaim-predecessor", action="store_true",
+                      help="assert independently confirmed retirement for exact predecessor rows")
+    move.add_argument("--volume-proof")
     move.add_argument("--scratch", required=True)
     move.add_argument("--successor-scratch")
     move.add_argument("--from", dest="from_label", required=True)
@@ -1836,7 +2149,11 @@ def main(argv: list[str] | None = None) -> int:
             return adopt_legacy(args) if args.adopt_legacy else register(args)
         if args.command == "transfer":
             return transfer(args)
-        return plan(args)
+        if args.command == "reconcile-gone":
+            return reconcile(args)
+        if args.command == "plan":
+            return plan(args)
+        raise Refused("unknown command")
     except (Refused, OSError) as exc:
         print(f"worktree-sweep: {exc}", file=sys.stderr)
         return 2
