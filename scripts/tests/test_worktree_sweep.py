@@ -673,6 +673,295 @@ def test_adopt_legacy_refuses_if_the_worktree_becomes_dirty_during_guard(cleanup
     assert not case["registry"].exists()
 
 
+def creation(c, verb="create", branch="build", seat="seat", path=None):
+    args = [verb, "--registry", str(c["registry"])]
+    if verb != "validate-state":
+        args += ["--repo", str(c["repo"]), "--path", str(path or c["repo"].parent / branch),
+                 "--seat", seat, "--row", "ROW"]
+    if verb == "create":
+        args += ["--branch", branch, "--new-branch", "main"]
+    return args
+
+
+def births(c):
+    return c["registry"].with_name("cleanup-creations.jsonl")
+
+
+def events(c):
+    return [json.loads(line) for line in births(c).read_text().splitlines()]
+
+
+def registration(result, created=False, provenance="created"):
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("cleanup_registration: ")
+    data = json.loads(result.stdout.split(": ", 1)[1])
+    assert data == dict(version=1, attempt=data["attempt"], claim=data["claim"],
+                        created_this_call=created, provenance=provenance)
+    return data
+
+
+def pause_add(c):
+    marker, release = c["tmp"] / "entered", c["tmp"] / "release"
+    wrapper = c["tmp"] / "bin/git"
+    wrapper.write_text(f"""#!{sys.executable}
+import os, sys, time, pathlib
+if 'worktree' in sys.argv and 'add' in sys.argv:
+    pathlib.Path({str(marker)!r}).touch()
+    for _ in range(1500):
+        if pathlib.Path({str(release)!r}).exists(): break
+        time.sleep(.01)
+    else: sys.exit(1)
+os.execv({shutil.which('git')!r}, sys.argv)
+""")
+    wrapper.chmod(0o700)
+    child = subprocess.Popen([sys.executable, str(SWEEP), *creation(c)], env=c["env"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for _ in range(500):
+        if marker.exists():
+            return child, release
+        assert child.poll() is None, child.communicate()
+        time.sleep(.01)
+    pytest.fail("add never entered")
+
+
+def test_create_intent_is_durable_before_git(cleanup_case):
+    c = cleanup_case
+    child, release = pause_add(c)
+    try:
+        assert births(c).exists(), "missing pre-add intent"
+        intent, = events(c)
+        assert intent["event"] == "intent" and intent["identity"] is None
+        assert not registry_rows(c) and not (c["tmp"] / "build").exists()
+        assert not (c["repo"] / ".git/worktrees/build").exists()
+        assert not run_git(c["repo"], "branch", "--list", "build")
+    finally:
+        release.touch()
+        out, err = child.communicate(timeout=10)
+    result = subprocess.CompletedProcess([], child.returncode, out, err)
+    assert registration(result, True)["claim"] == intent["claim"]
+
+
+@pytest.mark.parametrize("fault", ["intent-write", "intent-sync", "observation", "binding", "tsv", "sync"])
+def test_create_bind_failure_never_succeeds(cleanup_case, monkeypatch, capsys, fault):
+    c, s = cleanup_case, load_sweep()
+    tree = c["tmp"] / "build"
+    write, sync = os.write, os.fsync
+
+    def fail_write(fd, data):
+        if fault == "intent-write" and b'"event": "intent"' in data:
+            return write(fd, data[:8])
+        if (fault == "binding" and b'"event": "bound"' in data or
+                fault == "tsv" and b"\tworktree\t" in data):
+            raise OSError("write failed")
+        return write(fd, data)
+
+    def fail_sync(fd):
+        target = births(c) if fault == "intent-sync" else c["registry"]
+        if (fault in ("intent-sync", "sync") and target.exists()
+                and os.path.samestat(target.stat(), os.fstat(fd)) and target.stat().st_size
+                and (fault == "intent-sync" or tree.exists())):
+            raise OSError("sync failed")
+        sync(fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "write", fail_write)
+        m.setattr(os, "fsync", fail_sync)
+        if fault == "observation":
+            m.setattr(s, "generation_of", lambda *a: (_ for _ in ()).throw(OSError("unknown")))
+        assert s.main(creation(c)) == 2, "registration failure returned success"
+        assert not capsys.readouterr().out
+    if fault.startswith("intent"):
+        assert not tree.exists() and not run_git(c["repo"], "branch", "--list", "build")
+    else:
+        assert tree.is_dir() and events(c)[0]["event"] == "intent"
+        retry = invoke(c, *creation(c))
+        if fault == "observation":
+            assert retry.returncode == 2 and "creation_unbound" in retry.stderr
+        else:
+            assert registration(retry)["attempt"] == events(c)[0]["attempt"]
+            assert len(registry_rows(c)) == 1
+
+
+@pytest.mark.parametrize("boundary", ["before", "added", "observed", "tsv", "bound", "committed"])
+def test_creation_recovers_each_boundary(cleanup_case, boundary):
+    c = cleanup_case
+    pid = os.fork()
+    if pid == 0:
+        s = load_sweep()
+        original, writer, publisher = s.run_add, s.write_image, s.publish_journal
+
+        def add(*args):
+            if boundary == "before":
+                os._exit(71)
+            result = original(*args)
+            if boundary == "added":
+                os._exit(71)
+            return result
+
+        def image(fd, before, after, name):
+            writer(fd, before, after, name)
+            if (boundary == "tsv" and b"\tworktree\t" in after or
+                    boundary == "bound" and b'"event": "bound"' in after or
+                    boundary == "observed" and b'"event": "observed"' in after
+                    and b'"event": "bound"' not in after):
+                os._exit(71)
+
+        def publish(path, data):
+            publisher(path, data)
+            if boundary == "committed" and data["state"] == "committed":
+                os._exit(71)
+
+        s.run_add, s.write_image, s.publish_journal = add, image, publish
+        os._exit(s.main(creation(c)))
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 71
+    attempt = events(c)[0]["attempt"]
+    retry = invoke(c, *creation(c))
+    if boundary == "added":
+        assert retry.returncode == 2 and "creation_unbound" in retry.stderr, "unobserved checkout acquired"
+        assert not registry_rows(c)
+    else:
+        assert registration(retry, boundary == "before")["attempt"] == attempt
+        assert registry_rows(c) == [events(c)[0]["claim"]]
+        assert len(events(c)) == 3
+
+
+@pytest.mark.parametrize("part", ["checkout", "admin", "common", "parent", "stale"])
+def test_generation_swap_and_normal_commit(cleanup_case, part):
+    c = cleanup_case
+    tree = c["repo"].parent / "nested/build"
+    tree.parent.mkdir()
+    create = creation(c, path=tree)
+    verify = creation(c, "verify-registration", path=tree)
+    first = registration(invoke(c, *create), True)
+    run_git(tree, "commit", "--allow-empty", "-m", "progress")
+    assert registration(invoke(c, *verify))["attempt"] == first["attempt"]
+    target = dict(checkout=tree, admin=Path(run_git(tree, "rev-parse", "--absolute-git-dir")),
+                  common=c["repo"] / ".git", parent=tree.parent, stale=tree)[part]
+    old = target.with_name("saved")
+    target.rename(old)
+    if part == "parent":
+        target.mkdir()
+        (old / tree.name).rename(tree)
+    elif part != "stale":
+        shutil.copytree(old, target)
+    for args in (verify, create):
+        assert invoke(c, *args).returncode == 2, "same-path replacement accepted"
+    assert old.exists() and tree.exists() == (part != "stale")
+
+
+@pytest.mark.parametrize("case", ["race", "busy", "replacement", "inventory"])
+def test_creation_trust_and_concurrency(cleanup_case, monkeypatch, case):
+    c, s = cleanup_case, load_sweep()
+    if case == "inventory":
+        original = s.report_git
+
+        def missing(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "list"):
+                return ""
+            return original(repo, *args, **kwargs)
+
+        monkeypatch.setattr(s, "report_git", missing)
+        assert s.main(creation(c)) == 2
+        assert not (c["tmp"] / "build").exists() and not births(c).exists()
+        return
+    child, release = pause_add(c)
+    try:
+        if case == "race":
+            second = subprocess.Popen([sys.executable, str(SWEEP), *creation(c)], env=c["env"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        elif case == "busy":
+            child.kill()
+            child.wait()
+            s.LOCK_TIMEOUT_SECONDS = .05
+            assert s.main(creation(c)) == 2
+            assert not (c["tmp"] / "build").exists()
+        else:
+            registry = c["registry"]
+            registry.rename(registry.with_suffix(".saved"))
+            registry.write_text(HEADER + "\n")
+            registry.chmod(0o600)
+    finally:
+        release.touch()
+        out, err = child.communicate(timeout=10)
+    if case == "replacement":
+        assert child.returncode == 2 and not out, "replaced registry accepted"
+        assert not registry_rows(c)
+    elif case == "busy":
+        assert invoke(c, *creation(c)).returncode == 2
+    else:
+        assert child.returncode == 0, err
+        out, err = second.communicate(timeout=10)
+        assert second.returncode == 0 and '"created_this_call": false' in out, err
+        assert len(registry_rows(c)) == 1
+        other = dict(c, registry=c["repo"].parent / "other/cleanup-items.tsv")
+        assert invoke(c, *creation(other)).returncode == 2 and not registry_rows(other)
+
+
+@pytest.mark.parametrize("bad", ["tsv", "duplicate-path", "json", "duplicate-key", "version",
+                                 "extra", "transition", "mode", "symlink", "directory"])
+def test_registration_corrupt_state(cleanup_case, bad):
+    c = cleanup_case
+    registration(invoke(c, *creation(c)), True)
+    registry, log = c["registry"], births(c)
+    if bad == "directory":
+        registry.parent.chmod(0o755)
+    elif bad == "mode":
+        log.chmod(0o644)
+    elif bad == "symlink":
+        log.rename(log.with_suffix(".real"))
+        log.symlink_to(log.with_suffix(".real"))
+    elif bad in ("tsv", "duplicate-path"):
+        with registry.open("a") as stream:
+            stream.write("bad\n" if bad == "tsv" else registry.read_text().splitlines(True)[1])
+    else:
+        text = log.read_text()
+        log.write_text({"json": text[:-1], "duplicate-key": text.replace("{", '{"version":1,', 1),
+                        "version": text.replace('"version": 1', '"version": 2'),
+                        "extra": text.replace("{", '{"extra":1,', 1),
+                        "transition": text + text}[bad])
+    for verb in ("validate-state", "create"):
+        assert invoke(c, *creation(c, verb, branch="second")).returncode == 2, bad
+    assert not (c["tmp"] / "second").exists()
+
+
+@pytest.mark.parametrize("wrong", ["seat", "row", "repo", "kind", "missing", "pending"])
+def test_verify_requires_exact_claim(cleanup_case, wrong):
+    c = cleanup_case
+    run_git(c["repo"], "branch", "build")
+    registration(invoke(c, *creation(c)[:-2]), True)
+    args = creation(c, "verify-registration")
+    registry, log = c["registry"], births(c)
+    if wrong in ("seat", "row", "repo"):
+        args[args.index("--" + wrong) + 1] = str(c["worktree"]) if wrong == "repo" else "wrong"
+    elif wrong == "pending":
+        log.write_text(log.read_text().splitlines(True)[0])
+    elif wrong == "kind":
+        registry.write_text(registry.read_text().replace("\tworktree\t", "\tcopy\t"))
+    else:
+        registry.write_text(HEADER + "\n")
+    snapshot = registry.read_bytes(), log.read_bytes()
+    assert invoke(c, *args).returncode == 2, f"accepted wrong {wrong}"
+    assert snapshot == (registry.read_bytes(), log.read_bytes())
+
+
+@pytest.mark.parametrize("legacy", [register, adopt])
+def test_registration_legacy_and_plan_compatibility(cleanup_case, legacy):
+    c = cleanup_case
+    pushed(c)
+    assert legacy(c).returncode == 0
+    assert events(c)[0]["event"] == "legacy-observed"
+    before = births(c).read_bytes()
+    args = creation(c, "verify-registration", path=c["worktree"])
+    registration(invoke(c, *args), provenance="observed-legacy")
+    assert births(c).read_bytes() == before
+    assert register(c).returncode == 2
+    assert invoke(c, *creation(c, "validate-state")).returncode == 0
+    assert "worktree remove" in plan(c).stdout
+    births(c).write_text(births(c).read_text().splitlines(True)[0])
+    result = plan(c)
+    assert "kept " in result.stdout and "worktree remove" not in result.stdout, "pending plan actionable"
+
+
 def test_register_creates_the_guard_trusted_private_registry(cleanup_case):
     case = cleanup_case
     result = register(case)
@@ -1192,9 +1481,9 @@ def test_a_path_that_exists_but_is_not_a_worktree_is_still_kept(cleanup_case):
 
     result = plan(case)
 
-    assert result.stdout == f"kept {case['worktree']}: detached HEAD\n"
+    assert result.stdout == f"kept {case['worktree']}: identity_changed\n"
     assert kept_lines(case["registry"].parent / "cleanup.log") == [
-        f"{case['worktree']}: detached HEAD"
+        f"{case['worktree']}: identity_changed"
     ]
 
 
@@ -1410,6 +1699,40 @@ def transferred_rows(registry: Path) -> list[list[str]]:
     lines = registry.read_text(encoding="utf-8").splitlines()
     assert lines[0] == HEADER
     return [line.split("\t") for line in lines[1:]]
+
+
+@pytest.mark.parametrize("kind", ["carried", "held", "reseated", "conflict"])
+def test_transfer_preserves_creation_generation(cleanup_case, kind):
+    c = cleanup_case
+    root = c["repo"].parent
+    first = registration(invoke(c, *creation(c)), True)
+    row = first["claim"]
+    pending = registration(invoke(c, *creation(c, branch="pending")), True)["claim"]
+    log = births(c)
+    log.write_text("".join(log.read_text().splitlines(True)[:4]))
+    unknown = [row[0], str(root / "legacy"), "worktree", "seat", "OLD", row[-1]]
+    c["registry"].write_text(HEADER + "\n" + "\t".join(row) + "\n" + "\t".join(unknown) + "\n")
+    before = log.read_bytes()
+    target = seat_registry_file(root, "next", [] if kind in ("carried", "conflict") else [
+        row if kind == "reseated" else [*row[:3], "next", "ROW", row[-1]]])
+    other = dict(c, registry=target)
+    if kind == "conflict":
+        assert invoke(c, "register", "--registry", str(target), "--repo", row[0], "--path", row[1],
+                      "--seat", "next", "--row", "ROW", "--kind", "worktree").returncode == 0
+    for _ in range(2):
+        result = run_transfer(root, pred="seat", succ="next", reclaim=True, report_paths=True)
+        assert result.returncode == int(kind == "conflict"), result.stderr
+        assert ("generation_mismatch" in result.stdout) == (kind == "conflict")
+        assert "cleanup_transfer_path: " + pending[1] not in result.stdout
+    assert log.read_bytes() == before
+    if kind != "conflict":
+        last = seat_registry_file(root, "last")
+        assert run_transfer(root, pred="next", succ="last").returncode == 0
+        other = dict(c, registry=last)
+        assert events(other) == events(c), "birth or pending evidence lost"
+        data = registration(invoke(c, *creation(other, "verify-registration", seat="last")))
+        assert data["attempt"] == first["attempt"]
+    assert {r[1] for r in registry_rows(other)} == {row[1], unknown[1]}
 
 
 def test_transfer_reseats_only_worktree_rows_and_is_idempotent(transfer_case):
