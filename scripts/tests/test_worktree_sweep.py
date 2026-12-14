@@ -882,6 +882,21 @@ def test_creation_backlink_alias(cleanup_case):
     assert result.returncode == 2, "noncanonical backlink verified"
 
 
+def test_backlink_race(cleanup_case, monkeypatch):
+    c, sweep = cleanup_case, load_sweep()
+    registration(invoke(c, *creation(c)), True)
+    observe = sweep.generation_of
+
+    def swap(*args):
+        generation = observe(*args)
+        pointer = Path(generation["admin"][0]) / "gitdir"
+        pointer.write_text(str(c["worktree"] / ".git") + "\n")
+        return generation
+
+    monkeypatch.setattr(sweep, "generation_of", swap)
+    assert sweep.main(creation(c, "verify-registration")) == 2, "backlink swap after inventory accepted"
+
+
 def test_local_safety_rechecks_binding(cleanup_case):
     c, s = cleanup_case, load_sweep()
     registration(invoke(c, *creation(c)), True)
@@ -1927,6 +1942,51 @@ def test_transferred_pending_cannot_resume_as_creator(cleanup_case, monkeypatch)
     result = invoke(other, *creation(other))
     assert result.returncode == 2 and "owner_mismatch" in result.stderr, "pending association ignored"
     assert not (root / "build").exists()
+
+
+@pytest.mark.parametrize("case", ["resume", "source", "foreign", "adopt", "abandon", "replay", "branch"])
+def test_pending_handoff(cleanup_case, monkeypatch, case):
+    c = cleanup_case
+    tree = pending_add(c, monkeypatch, checkout=case in ("adopt", "replay", "branch"))
+    root = tree.parent
+    other = dict(c, registry=seat_registry_file(root, "next"))
+    assert run_transfer(root, pred="seat", succ="next").returncode == 0
+    before = births(c).read_bytes()
+    verify = creation(other, "verify-registration", seat="next")
+    adopt_args = ["register", "--adopt-legacy", "--kind", "worktree"]
+    if case in ("resume", "source", "foreign", "branch"):
+        if case == "branch":
+            run_git(tree, "branch", "-m", "different")
+            args = adopt_args + verify[1:]
+        elif case == "resume":
+            args = creation(c)
+        else:
+            args = adopt_args + creation(c if case == "source" else other, "verify-registration")[1:]
+        result = invoke(c, *args)
+        reason = "identity_changed" if case == "branch" else "owner_mismatch"
+        assert result.returncode == 2 and reason in result.stderr, f"wrong pending decision: {case}"
+        assert births(c).read_bytes() == births(other).read_bytes() == before
+        assert tree.exists() == (case == "branch")
+        return
+    if case == "replay":
+        for key in ("PATH", "CLEANUP_GUARD", "GUARD_LOG"):
+            monkeypatch.setenv(key, c["env"][key])
+        interrupt(dict(reconcile=adopt_args + verify[1:]), "committed", other["registry"])
+        registration(invoke(other, *creation(other, seat="next")), provenance="observed-legacy")
+    else:
+        result = invoke(other, *adopt_args, *verify[1:])
+        assert result.stdout.startswith("abandoned " if case == "abandon" else "adopted "), \
+            f"successor could not resolve: {case}"
+    assert births(c).read_bytes() == before and births(other).read_bytes().startswith(before)
+    last = dict(c, registry=seat_registry_file(root, "last"))
+    assert run_transfer(root, pred="next", succ="last", report_paths=True).returncode == 0
+    if case == "abandon":
+        assert not births(last).exists() and not registry_rows(last), "abandoned intent forwarded"
+    else:
+        data = registration(invoke(last, *creation(last, "verify-registration", seat="last")),
+                            provenance="observed-legacy")
+        assert data["attempt"] == events(c)[0]["attempt"] and registry_rows(other)[0][3] == "next"
+        assert events(last)[-1]["event"] == "bound", "resolved intent still pending"
 
 
 @pytest.mark.parametrize("kind", ["carried", "held", "reseated", "conflict"])
@@ -3926,6 +3986,58 @@ def test_nested_candidates_protect_parent(owner):
     run_git(o.path, "init", "-q", "unknown")
     o.event(key="again")
     assert "nested_protected" in o.prepare(1, "again")
+
+
+@pytest.mark.parametrize("verb", ["plan", "record-context", "prepare-remove"])
+@pytest.mark.parametrize("kind", ["bound", "legacy", "recovered", "context"])
+def test_source_refuses_after_transfer(owner, kind, verb):
+    o = owner
+    if kind == "legacy":
+        births(o.c).rename(o.root / "unused")
+    if kind == "context":
+        o.bind()
+        o.event()
+    dest = seat_registry_file(o.root, SUCC)
+    move = ["transfer", "--scratch", str(o.root), "--from", "seat", "--to", SUCC]
+    if kind == "recovered":
+        interrupt(dict(reconcile=move), "committed", dest)
+        other = dict(o.c, registry=dest)
+        registration(invoke(other, *creation(other, branch="feature", seat=SUCC, path=o.path)),
+                     provenance="observed-legacy")
+    else:
+        o.run(0, *move)
+    if verb == "plan":
+        result = invoke(o.c, "plan", *o.reg)
+        assert result.returncode == 2 and "owner_mismatch" in result.stderr, "source still plans"
+        assert "worktree remove" not in result.stdout
+        assert not o.c["guard_log"].exists(), "forwarded claim reached guard"
+    elif verb == "record-context":
+        assert "owner_mismatch" in o.bind(2), "source can record context"
+    else:
+        assert "owner_mismatch" in o.prepare(2), "prepare did not check ownership"
+        assert not o.pending.exists()
+
+
+def test_source_cannot_readopt_after_transfer(owner):
+    o = owner
+    seat_registry_file(o.root, SUCC)
+    o.run(0, "transfer", "--scratch", o.root, "--from", "seat", "--to", SUCC)
+    result = adopt(o.c)
+    assert result.returncode == 2 and "owner_mismatch" in result.stderr, "source re-adopted"
+
+
+def test_plan_rechecks_transfer_after_guard(owner):
+    o = owner
+    seat_registry_file(o.root, SUCC)
+    guard = o.s.guard_reason
+
+    def transfer(*args):
+        reason = guard(*args)
+        assert run_transfer(o.root, pred="seat", succ=SUCC).returncode == 0
+        return reason
+
+    o.patch.setattr(o.s, "guard_reason", transfer)
+    assert "owner_mismatch" in o.run(2, "plan", *o.reg)
 
 
 @pytest.mark.parametrize("kind", ["carried", "held", "reseated"])
