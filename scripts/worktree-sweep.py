@@ -3535,7 +3535,31 @@ def parse_closeouts(text):
 
 
 def read_closeouts(store):
-    return parse_closeouts(stream_text(store.path, CLOSEOUTS))
+    scopes = parse_closeouts(stream_text(store.path, CLOSEOUTS))
+    evidence = {}
+    for history in scopes.values():
+        for entry, item in zip(history[0]["inventory"]["entries"], history[-1]["links"]["items"]):
+            if item["terminal"]:
+                check_terminal_link(entry, item, evidence)
+    return scopes
+
+
+def check_terminal_link(entry, item, evidence):
+    """A cached stage cannot stand in for committed exact-claim evidence."""
+    registry, claim = Path(item["registry"]), item["claim"]
+    if registry not in evidence:
+        require(registry.resolve() == registry and not exists(registry.with_name(JOURNAL)), "recovery_required")
+        gone = {(t["transaction"], tuple(row)) for t in validate_outcomes(stream_text(registry, OUTCOMES))
+                if t["state"] == "gone" for row in (t["source"], t["target"]) if row}
+        evidence[registry] = gone, Log(registry)
+    gone, log = evidence[registry]
+    require((item["transaction"], tuple(claim)) in gone, "recovery_required")
+    require(log.binding(claim)[0] == entry["generation"], "identity_changed")
+    outcomes = log.records(claim, "outcome")
+    if outcomes or item["outcome"]:
+        require(outcomes and outcomes[-1]["id"] == item["outcome"]
+                and outcomes[-1]["data"]["attempt"] == item["attempt"]
+                and outcomes[-1]["data"]["state"] == "removed", "recovery_required")
 
 
 def checkpoint(store, data, event, stage, items):
@@ -3721,7 +3745,9 @@ def resolve_close_entry(e, reason, stores, actor, proof):
         item.update(outcome=last["id"], attempt=last["data"]["attempt"], reason=last["data"]["reason"])
     tx = gone_tx(current, row)
     if tuple(row) in current.rows:
-        if current is not actor or current.log.link(row, "source"):
+        if outcomes and not exists(row[1]):
+            item["reason"] = item["reason"] or "recovery_required"
+        elif current is not actor or current.log.link(row, "source"):
             item["reason"] = "ownership_conflict"
         elif not exists(row[1]):
             item["reason"] = item["reason"] or "absence_unverified"
@@ -3773,11 +3799,19 @@ def account_closeout(data, roots, sources, stores, actor, seat, proof):
             path, row = owners.pop()
             source = stores[str(path)]
             if row in source.rows:
+                missing = not exists(row[1])
+                if missing and source.log.records(row, "outcome"):
+                    # P2 absence alone cannot complete an interrupted owner call.
+                    continue
                 if source is not actor:
                     groups.setdefault(source, {})[row] = indices
-                elif not source.log.records(row, "outcome") and not exists(row[1]):
+                elif missing:
                     transition(source, None, [row], proof)
                     source.load()
+    for source in groups:
+        observation = sources[str(source.path)]
+        for key, expected in observation["hashes"].items():
+            require(digest(stream_text(source.path, key)) == expected, "identity_changed")
     for source, batch in groups.items():
         results = transition(source, actor, list(batch), proof, seat, True)
         for store in (source, actor):
@@ -3940,14 +3974,17 @@ def closeout(args):
                 return render_closeout(actor, history)
             require(history[-1]["event_id"] == event or not any(r["event_id"] == event for r in history),
                     "stale closeout event")
-            # A previously unproven takeover requires a new observation, not
-            # just a new event ID pasted onto an old proof.
+            # A sealed inventory is not a fresh retirement observation. Keep
+            # stale takeovers named; committed forward links need no takeover.
+            unresolved = {i["registry"] for i in history[-1]["links"]["items"]
+                          if not i["terminal"] and i["reason"] in CONFLICTS}
             for prior in original:
-                source = sources[prior["registry"]]
-                if source["retirement"] == "proven" and prior["retirement"] != "proven":
-                    require(source["evidence"] != prior["evidence"], "retirement_unproven")
-                    for key, expected in source["hashes"].items():
-                        require(digest(stream_text(source["registry"], key)) == expected, "identity_changed")
+                key = prior["registry"]
+                source = sources[key]
+                if (source["retirement"] == "proven" and source["evidence"] == prior["evidence"]
+                        and (prior["retirement"] != "proven" or key in unresolved
+                             or event != sealed["observations"]["event_id"])):
+                    sources[key] = dict(source, retirement="unknown")
         for root in data["coverage"]:
             path = root["root"]
             require(volume_ok(path, root["volume"], proof) and os.path.realpath(path) == path
