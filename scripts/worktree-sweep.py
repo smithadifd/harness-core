@@ -1576,10 +1576,10 @@ def transition(src, dst, owned, volumes, successor=None, reclaim=False):
         target = present.get(row[1])
         state, reason = classify(row, target, successor, reclaim) if dst else ("retained", None)
         pending, evidence = observe(row, volumes, initial)
-        if dst and not reason and source_log.records(row, "context"):
+        if not reason and source_log.records(row, "context"):
             link = source_log.link(row, "source")
             generation = source_log.binding(row)[0]
-            if link and link["target_registry"] != str(dst.path):
+            if dst and link and link["target_registry"] != str(dst.path):
                 state, reason = "conflict", "owner_mismatch"
             elif target and (target_log.link(target, "source") or
                              target_log.records(target, "context") and
@@ -1591,8 +1591,8 @@ def transition(src, dst, owned, volumes, successor=None, reclaim=False):
                     evidence["common"] != generation["common"] or
                     evidence["volume"] != [generation["volume"]["root"], generation["volume"]["id"]]
                     or exists(generation["admin"][0])):
-                state, reason = "conflict", "identity_changed"
-            elif pending != "verified_absent" and (
+                state, reason = "conflict" if dst else "retained", "identity_changed"
+            elif dst and pending != "verified_absent" and (
                     evidence["tree"] != generation["checkout"][1:] or evidence["common"] != generation["common"]
                     or evidence["admin"] != [generation["admin"]]):
                 state, reason = "conflict", "identity_changed"
@@ -2371,6 +2371,12 @@ def routed(registry, row, *, path=None):
             while current.path not in visited:
                 visited.add(current.path)
                 incoming = current.log.link(claim, "target")
+                if not incoming:
+                    # Direct requests have no predecessor descriptor. A carried
+                    # row must not become a local original by losing its edge.
+                    current.preflight()
+                    require(not any(e[0] == claim[1] and e[2] == claim[4] for e in current.entries),
+                            "recovery_required")
                 if incoming:
                     name = incoming["source_registry"]
                     if name not in stores:
