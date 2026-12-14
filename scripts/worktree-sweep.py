@@ -19,10 +19,16 @@ timestamped line to ``cleanup.log`` beside the registry (or at
 is dropped and changes nothing else. A row whose path no longer exists on
 disk is reported (and logged) as ``gone <path>``; plan never writes the
 registry, so the row stays until it is pruned.
+
+``report`` inventories both volumes' lane directories without contacting a
+remote or changing any files. Exit 1 means unowned trees or artifacts, 2
+means incomplete. Byte totals exclude unknown sizes and symbolic links.
 """
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
+from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import json
@@ -1510,9 +1516,292 @@ def plan(args: argparse.Namespace) -> int:
     return 0
 
 
+REPORT_SECONDS = 5.0
+VOLUMES_ROOT = Path("/Volumes")
+
+
+def external_work_roots():
+    """The work folder of every mounted external volume (one level under the volumes folder; a symlinked entry is skipped)."""
+    try:
+        return sorted(v / "work" for v in VOLUMES_ROOT.iterdir() if not v.is_symlink() and (v / "work").is_dir())
+    except OSError:
+        return []
+
+
+def volume_label(path):
+    """The mounted volume's name for a path under the volumes folder, else home."""
+    if path.is_relative_to(VOLUMES_ROOT):
+        return path.relative_to(VOLUMES_ROOT).parts[0]
+    return "home"
+
+
+@contextmanager
+def report_deadline(path, errors):
+    """Bound filesystem reads as well as Git. Never nest these timers."""
+    def expired(*_):
+        raise ProbeFailed("deadline exceeded")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, REPORT_SECONDS)
+        yield
+    except (OSError, ValueError, ProbeFailed) as exc:
+        errors.append(f"{path}: {exc}")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def report_git(path, *args, allowed=(0,)):
+    # No index refresh, lazy object retrieval, fsmonitor or transport.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    result = subprocess.run(
+        ["git", "-C", str(path), "-c", "core.fsmonitor=false",
+         "-c", "core.hooksPath=/dev/null", *args],
+        env=env, capture_output=True, text=True, errors="surrogateescape",
+    )
+    if result.returncode not in allowed:
+        raise ProbeFailed(f"git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def report_eligibility(path):
+    if not report_git(path, "symbolic-ref", "--quiet", "--short", "HEAD", allowed=(0, 1)):
+        return "keep: detached HEAD"
+    report_git(path, "rev-parse", "--verify", "HEAD")
+    # Even status can execute a configured clean filter (for example LFS).
+    if report_git(path, "config", "--name-only", "--get-regexp",
+                  r"^filter\..*\.(clean|process)$", allowed=(0, 1)):
+        return "unverified: configured filter"
+    if report_git(path, "status", "--porcelain=v1", "--untracked-files=all",
+                  "--ignore-submodules=all"):
+        return "keep: dirty worktree"
+    return "unverified: push, merge and open PR"
+
+
+def report_size(path, boundaries):
+    pending = [path]
+    total = 0
+    while pending:
+        item = pending.pop()
+        info = item.lstat()
+        if stat.S_ISREG(info.st_mode):
+            total += info.st_size
+        elif stat.S_ISDIR(info.st_mode):
+            pending.extend(child for child in item.iterdir() if child not in boundaries)
+    return total
+
+
+def report_inputs(roots, errors):
+    """Keep maximal artifact subtrees, not every file in a handback."""
+    metadata = {REGISTRY_BASENAME, INHERITED_ROOTS_BASENAME, "cleanup.log",
+                LANE_ROOTS_BASENAME, LIFECYCLE_BASENAME}
+    records, trees, children = set(), set(), {}
+    pending = list(roots)
+    while pending:
+        path = pending.pop()
+        if path in children:
+            continue
+        with report_deadline(path, errors):
+            entries = set(path.iterdir())
+            if path / ".git" in entries:
+                trees.add(path)
+                continue
+            children[path] = entries
+        for entry in sorted(children.get(path, ())):
+            with report_deadline(entry, errors):
+                if stat.S_ISDIR(entry.lstat().st_mode):
+                    pending.append(entry)
+                elif entry.name in metadata:
+                    records.add(entry)
+
+    containers = set(roots)
+    for path in records | trees:
+        for parent in path.parents:
+            if parent in containers:
+                break
+            containers.add(parent)
+    known = containers | records | trees
+    artifacts = {entry for parent in containers for entry in children.get(parent, ())
+                 if entry not in known}
+    return records, trees, artifacts
+
+
+def report_records(records, errors):
+    claims = defaultdict(dict)
+    inherited = {}
+    refusals = {}
+    repos = set()
+    complete = True
+    for file in sorted(records):
+        if file.name == LIFECYCLE_BASENAME:
+            continue
+        before = len(errors)
+        registry_rows = []
+        with report_deadline(file, errors):
+            text = read_private_text(str(file))
+            if text is None:
+                raise ProbeFailed("unreadable record")
+            if file.name == INHERITED_ROOTS_BASENAME:
+                entries = parse_inherited_roots(text)
+                if entries is None:
+                    raise ProbeFailed("malformed inherited roots")
+                for path, source, row, _ in entries:
+                    inherited[file.parent, Path(path), row] = source
+                    claims.setdefault(Path(path), {})
+            elif file.name == "cleanup.log":
+                for line in text.splitlines():
+                    _, marker, rest = line.partition(" worktree-sweep plan kept ")
+                    if marker and ": " in rest:
+                        path = Path(rest.partition(": ")[0])
+                        if line[:20] >= refusals.get(path, "")[:20]:
+                            refusals[path] = line
+            elif file.name == LANE_ROOTS_BASENAME:
+                header, *lines = text.splitlines()
+                if header != LANE_ROOTS_HEADER:
+                    raise ProbeFailed("malformed lane roots")
+                for line in lines:
+                    path, repo, _, _ = line.split("\t")
+                    claims.setdefault(Path(absolute_real(path, "path")), {})
+                    repos.add(Path(absolute_real(repo, "repo")))
+            else:
+                lines = text.splitlines()
+                if not lines or lines[0] != HEADER:
+                    raise ProbeFailed("malformed registry header")
+                registry_rows = lines[1:]
+        for number, line in enumerate(registry_rows, 2):
+            with report_deadline(f"{file}:{number}", errors):
+                repo, path, kind, seat, row, _ = validate_other_row(line.split("\t"))
+                repos.add(Path(repo))
+                if kind == "worktree":
+                    claims[Path(path)][Path(repo), seat] = (file.parent, row)
+        if file.name == REGISTRY_BASENAME and len(errors) != before:
+            complete = False
+    return repos, claims, inherited, refusals, complete
+
+
+def report_owner(path, claims, inherited, listed):
+    # Transfer retains the predecessor's row. Remove sources, not simply
+    # the oldest stamp: an idempotent transfer can reuse a successor row.
+    owners = set()
+    sources = set()
+    transferred = set()
+    for (repo, seat), (directory, row) in claims.items():
+        if listed is not None and repo not in listed:
+            continue
+        owners.add(seat)
+        source = inherited.get((directory, path, row))
+        if source:
+            sources.add(source)
+            transferred.add(seat)
+    remaining = owners - sources
+    if owners and len(remaining) != 1:
+        raise ProbeFailed("ambiguous ownership")
+    if not remaining:
+        return "-", "unregistered"
+    seat = remaining.pop()
+    return seat, "transferred" if seat in transferred else "registered"
+
+
+def report(args):
+    errors = []
+    roots = set()
+    if args.root:
+        for path in args.root:
+            with report_deadline(path, errors):
+                roots.add(path.resolve())
+    else:
+        for work in (Path.home() / "work", *external_work_roots()):
+            with report_deadline(work, errors):
+                if not path_missing(work):
+                    roots.update(p.resolve() for p in work.iterdir() if p.name.endswith("-lane"))
+    records, trees, artifacts = report_inputs(roots, errors)
+    repos, claims, inherited, refusals, complete = report_records(records, errors)
+    listed = defaultdict(set)
+    common_dirs = {}
+    for repo in sorted(repos):
+        with report_deadline(repo, errors):
+            common = report_git(repo, "rev-parse", "--path-format=absolute",
+                                "--git-common-dir")
+            listing = report_git(repo, "worktree", "list", "--porcelain", "-z")
+            for entry in listing.split("\0"):
+                if entry.startswith("worktree "):
+                    path = Path(entry[9:])
+                    if path in claims or any(path.is_relative_to(root) for root in roots):
+                        listed[path].add(repo)
+            common_dirs[repo] = common
+
+    sections = {"owned": [], "unregistered": [], "artifacts": []}
+    totals = defaultdict(lambda: [0, 0, 0])
+    for root in roots:
+        totals[volume_label(root)]
+    if not roots:
+        totals["home"] = [0, 0, 0]
+    paths = trees | claims.keys() | listed.keys() | artifacts
+    for path in sorted(paths):
+        volume = volume_label(path)
+        row_claims = claims.get(path, {})
+        section = "unverified"
+        owner, state, reason, size = "-", "unverified", "unverified", "size_unknown"
+        with report_deadline(path, errors):
+            # Keep the registry claim if probing the tree fails. Only a
+            # successful repository check can disprove a path match.
+            owner, _ = report_owner(path, row_claims, inherited, None)
+            if owner != "-":
+                section = "owned"
+            elif path in artifacts:
+                section = "artifacts"
+            elif complete:
+                section = "unregistered"
+            missing = path_missing(path)
+            if section == "artifacts":
+                state, reason = "artifact", "keep: not a worktree"
+            elif missing:
+                state, reason = "gone", "keep: missing"
+            elif path_missing(path / ".git"):
+                reason = "unverified: missing .git"
+            elif all(repo in common_dirs for repo, _ in row_claims):
+                if path.resolve(strict=True) != path:
+                    raise ProbeFailed("noncanonical worktree path")
+                common = report_git(path, "rev-parse", "--path-format=absolute",
+                                    "--git-common-dir")
+                matching = {repo for repo in listed.get(path, ()) if common_dirs.get(repo) == common}
+                owner, lifecycle = report_owner(path, row_claims, inherited, matching)
+                if owner == "-":
+                    section = "unregistered" if complete else "unverified"
+                reason = report_eligibility(path)
+                if section != "unverified":
+                    state = lifecycle
+            size = 0 if missing else report_size(path, paths)
+        counts = totals[volume]
+        counts[0] += 1
+        if isinstance(size, int):
+            counts[1] += size
+        else:
+            counts[2] += 1
+        sections.setdefault(section, []).append(
+            f"path={path}\towner={owner}\tlifecycle={state}\teligibility={reason}"
+            f"\tremote=unverified\trefusal={refusals.get(path, '-')}\tvolume={volume}\tbytes={size}"
+        )
+    for section, lines in sections.items():
+        print(f"[{section}]")
+        for line in lines:
+            print(line.replace("\n", "\\n").replace("\r", "\\r"))
+    for error in sorted(errors):
+        print(f"incomplete: {error}")
+    for volume, (count, size, unknown) in sorted(totals.items()):
+        print(f"summary volume={volume} count={count} bytes={size} size_unknown={unknown}")
+    return 2 if errors else int(bool(sections["unregistered"] or sections["artifacts"]))
+
+
 def parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    inventory = commands.add_parser("report", help="read-only lane inventory")
+    inventory.add_argument("--root", type=Path, action="append",
+                           help="scan this lane instead of both work/*-lane sets (repeatable)")
     add = commands.add_parser("register")
     add.add_argument("--registry", required=True)
     add.add_argument("--repo", required=True)
@@ -1541,6 +1830,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parse(argv)
+        if args.command == "report":
+            return report(args)
         if args.command == "register":
             return adopt_legacy(args) if args.adopt_legacy else register(args)
         if args.command == "transfer":

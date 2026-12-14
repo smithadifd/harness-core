@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -2515,3 +2516,212 @@ def test_a_fifo_log_with_a_reader_gets_nothing(cleanup_case):
     assert (dropped.returncode, dropped.stdout, dropped.stderr) == (
         logged.returncode, logged.stdout, logged.stderr
     )
+
+
+@pytest.fixture
+def fleet(cleanup_case):
+    case = cleanup_case
+    root = case["tmp"].resolve() / "lane"
+    repo = case["repo"]
+    tree = root / "build" / "one"
+    tree.parent.mkdir(parents=True)
+    run_git(repo, "worktree", "move", str(case["worktree"]), str(tree))
+    stamp = "2026-10-01T00:00:00Z"
+    row = (str(repo), str(tree), "worktree", PRED, "ROW", stamp)
+    seat_registry_file(root, PRED, [row, (
+        str(repo), str(root / "old"), "worktree", PRED, "OLD", stamp,
+    )])
+    seat_registry_file(root, SUCC, [
+        (*row[:3], SUCC, "ROW", stamp),
+        (str(repo), str(root / "removed"), "worktree", SUCC, "OLD", stamp),
+    ])
+    inherited_record(root, SUCC).write_text(INHERITED_HEADER + f"{tree}\t{PRED}\tROW\t{stamp}\n")
+    (root / "cleanup.log").write_text(
+        f"{stamp} worktree-sweep plan kept {tree}: first\n"
+        f"{stamp} worktree-sweep plan kept {tree}: last\n"
+    )
+    return case, root, tree
+
+
+def test_report_owned(fleet):
+    case, root, tree = fleet
+    result = invoke(case, "report", "--root", str(root))
+    assert result.returncode == 0, result.stderr
+    assert f"path={tree}\towner=seat-b\tlifecycle=transferred" in result.stdout
+    assert "eligibility=unverified" in result.stdout
+    assert "plan kept " + str(tree) + ": last" in result.stdout
+    assert f"path={root}/removed\towner=seat-b\tlifecycle=gone" in result.stdout
+    assert f"path={root}/old\towner=seat-a\tlifecycle=gone" in result.stdout
+    assert "count=3" in result.stdout
+
+
+def test_report_inventory(fleet):
+    case, root, tree = fleet
+    other = root.parent / "other"
+    other.mkdir()
+    stray = other / "loose"
+    run_git(case["repo"], "worktree", "add", "-q", "--detach", str(stray))
+    handback = other / "handback"
+    handback.mkdir()
+    (handback / "note").write_bytes(b"abc")
+    (handback / "link").symlink_to(tree)
+    result = invoke(case, "report", "--root", str(root), "--root", str(other))
+    assert result.returncode == 1, result.stderr
+    owned, rest = result.stdout.split("[unregistered]")
+    loose, artifacts = rest.split("[artifacts]")
+    assert str(tree) in owned
+    assert f"path={stray}\towner=-\tlifecycle=unregistered" in loose
+    assert "detached HEAD" in loose
+    assert f"path={handback}\t" in artifacts
+    assert "\tbytes=3\n" in artifacts
+    assert "count=5" in artifacts
+
+
+def test_report_list_only(fleet):
+    case, root, tree = fleet
+    stray = root / "stale"
+    run_git(case["repo"], "worktree", "add", "-q", "--detach", str(stray))
+    stray.rename(root.parent / "moved")
+    result = invoke(case, "report", "--root", str(root))
+    assert result.returncode == 1, result.stderr
+    assert f"path={stray}\towner=-\tlifecycle=gone" in result.stdout.split("[unregistered]")[1]
+
+
+def test_report_volumes(tmp_path, monkeypatch, capsys):
+    sweep = load_sweep()
+    volumes = tmp_path / "volumes"
+    scratch = volumes / "ext1" / "work"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sweep, "VOLUMES_ROOT", volumes.resolve())
+    for work in (tmp_path / "work", scratch):
+        lane = work / "la-lane"
+        lane.mkdir(parents=True)
+        (lane / "events").write_bytes(b"abc")
+    assert sweep.main(["report"]) == 1
+    output = capsys.readouterr().out
+    assert "summary volume=home count=1 bytes=3" in output
+    assert "summary volume=ext1 count=1 bytes=3" in output
+
+
+def test_report_read_only(fleet, monkeypatch):
+    case, root, tree = fleet
+    sweep = load_sweep()
+    run = subprocess.run
+
+    def local_only(argv, **kwargs):
+        assert argv[0] == "git" and not {"fetch", "remote", "ls-remote", "push"}.intersection(argv)
+        assert kwargs["env"]["GIT_ALLOW_PROTOCOL"] == ""
+        return run(argv, **kwargs)
+
+    def snapshot():
+        return {p: hashlib.sha256(p.read_bytes()).digest()
+                for p in case["tmp"].rglob("*") if p.is_file()}
+
+    (tree / "base.txt").write_text("dirty")
+    monkeypatch.setattr(subprocess, "run", local_only)
+    before = snapshot()
+    assert sweep.main(["report", "--root", str(root)]) == 0
+    assert snapshot() == before
+
+
+def test_report_deadline(fleet, monkeypatch, capsys):
+    _, root, tree = fleet
+    sweep = load_sweep()
+    size = sweep.report_size
+
+    def slow(path, *args):
+        if path == tree:
+            time.sleep(1)
+        return size(path, *args)
+
+    monkeypatch.setattr(sweep, "report_size", slow)
+    monkeypatch.setattr(sweep, "REPORT_SECONDS", 0.4)
+    assert sweep.main(["report", "--root", str(root)]) == 2
+    output = capsys.readouterr().out
+    assert f"{tree}: deadline" in output
+    assert "bytes=size_unknown" in output
+    assert "lifecycle=gone" in output
+
+
+def test_report_claim_beats_artifact(fleet):
+    case, root, _ = fleet
+    plain = root / "old"
+    plain.mkdir()
+    result = invoke(case, "report", "--root", str(root))
+    owned = result.stdout.partition("[unregistered]")[0]
+    assert f"path={plain}\towner=seat-a\tlifecycle=unverified" in owned, "lost plain directory claim"
+    assert result.returncode == 0, result.stdout
+
+
+def test_report_claim_survives_git_deadline(fleet, monkeypatch, capsys):
+    _, root, tree = fleet
+    sweep = load_sweep()
+    git = sweep.report_git
+
+    def slow(path, *args, **kwargs):
+        if path == tree:
+            time.sleep(2)
+        return git(path, *args, **kwargs)
+
+    monkeypatch.setattr(sweep, "report_git", slow)
+    monkeypatch.setattr(sweep, "REPORT_SECONDS", 1)
+    assert sweep.main(["report", "--root", str(root)]) == 2
+    output = capsys.readouterr().out
+    assert f"{tree}: deadline" in output
+    owned = output.partition("[unregistered]")[0]
+    assert f"path={tree}\towner=seat-b\tlifecycle=unverified" in owned, "lost successor on timeout"
+
+
+def test_report_claim_survives_failed_listing(fleet, monkeypatch, capsys):
+    _, root, tree = fleet
+    sweep = load_sweep()
+    git = sweep.report_git
+
+    def failed_listing(path, *args, **kwargs):
+        if args[0] == "worktree":
+            raise sweep.ProbeFailed("listing failed")
+        return git(path, *args, **kwargs)
+
+    monkeypatch.setattr(sweep, "report_git", failed_listing)
+    assert sweep.main(["report", "--root", str(root)]) == 2
+    owned = capsys.readouterr().out.partition("[unregistered]")[0]
+    assert f"path={tree}\towner=seat-b\tlifecycle=unverified" in owned, "lost claim on listing error"
+
+
+def test_report_unreadable_registry(cleanup_case):
+    case = cleanup_case
+    root = case["tmp"].resolve() / "lane"
+    root.mkdir()
+    tree = root / "wt"
+    run_git(case["repo"], "worktree", "move", str(case["worktree"]), str(tree))
+    (root / "cleanup-items.tsv").symlink_to(case["registry"])
+    result = invoke(case, "report", "--root", str(root))
+    assert result.returncode == 2
+    unknown = result.stdout.partition("[unverified]")[2]
+    assert f"path={tree}\towner=-\tlifecycle=unverified" in unknown, "ownership not established"
+
+
+def test_report_disables_fsmonitor(fleet):
+    case, root, tree = fleet
+    marker = case["tmp"] / "monitor-ran"
+    monitor = case["tmp"] / "monitor"
+    monitor.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
+    monitor.chmod(0o755)
+    run_git(tree, "config", "core.fsmonitor", str(monitor))
+    result = invoke(case, "report", "--root", str(root))
+    assert not marker.exists(), "report ran fsmonitor"
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("driver", ["clean", "process"])
+def test_report_refuses_configured_filter(fleet, driver):
+    case, root, tree = fleet
+    marker = case["tmp"] / "filter-ran"
+    (tree / ".gitattributes").write_text("base.txt filter=fixture\n")
+    (tree / "base.txt").write_text("edit\n")
+    os.utime(tree / "base.txt", (1, 1))
+    run_git(tree, "config", f"filter.fixture.{driver}", f"touch {shlex.quote(str(marker))}")
+    result = invoke(case, "report", "--root", str(root))
+    assert not marker.exists(), "report ran configured filter"
+    assert "eligibility=unverified: configured filter" in result.stdout, "missing filter warning"
+    assert result.returncode == 0, result.stdout
