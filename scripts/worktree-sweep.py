@@ -534,9 +534,13 @@ def create_or_resume(store, args, owner, chain):
         require(event["claim"][:5] == list(owner) and event["request"]["branch"] == args.branch
                 and event["request"]["new_branch"] == (args.new_branch is not None), "owner_mismatch")
         require(store.claims[path] == event["claim"], "owner_mismatch")
+        # A completed add pins its own initial HEAD. Its base ref may have
+        # moved while the binding transaction was interrupted.
+        if event["identity"]:
+            bind_creation(store, event)
+            return event, False
     common, registrations = inventory(repo)
-    if not chain or not event["identity"]:
-        require(not exists(path) and path not in registrations, "creation_unbound")
+    require(not exists(path) and path not in registrations, "creation_unbound")
     repository = file_identity(common[0])
     require([repository["device"], repository["inode"]] == common[1:], "identity_changed")
     branch = field(args.branch, "branch")
@@ -550,11 +554,10 @@ def create_or_resume(store, args, owner, chain):
         persist_intent(store, event)
     else:
         require(event["request"] == request and event["repository"] == repository, "identity_changed")
-        if event["identity"]:
-            bind_creation(store, event)
-            return event, False
         os.fsync(store.creation_file(recovering=True))
         sync_directory(store.path.parent)
+    current, registrations = inventory(repo)
+    require(current == common and path not in registrations, "creation_unbound")
     store.check_snapshot()
     require(destination(path) == event["destination"] and not exists(path)
             and file_identity(common[0]) == repository, "identity_changed")
@@ -1635,6 +1638,7 @@ def validate_outcomes(text):
         if linked:
             link = item["creation"]
             shape(link, "attempt source_claim target_claim")
+            validate_tuple(link["source_claim"])
             check_attempt(link["attempt"])
             validate_tuple(link["target_claim"])
             require(link["source_claim"] == item["source"] and item["state"] in (*CARRIED, "retained")

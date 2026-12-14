@@ -771,7 +771,7 @@ def test_create_bind_failure_never_succeeds(cleanup_case, monkeypatch, capsys, f
         assert s.main(creation(c)) == 2, "registration failure returned success"
         assert not capsys.readouterr().out
     if fault.startswith("intent"):
-        assert not tree.exists() and not run_git(c["repo"], "branch", "--list", "build")
+        assert not tree.exists() and not run_git(c["repo"], "branch", "--list", "build"), "add before durable intent"
     else:
         assert tree.is_dir() and events(c)[0]["event"] == "intent"
         retry = invoke(c, *creation(c))
@@ -815,6 +815,8 @@ def test_creation_recovers_each_boundary(cleanup_case, boundary):
         os._exit(s.main(creation(c)))
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 71
     attempt = events(c)[0]["attempt"]
+    if boundary == "observed":
+        run_git(c["repo"], "commit", "--allow-empty", "-m", "advance base")
     retry = invoke(c, *creation(c))
     if boundary == "added":
         assert retry.returncode == 2 and "creation_unbound" in retry.stderr, "unobserved checkout acquired"
@@ -847,6 +849,25 @@ def test_generation_swap_and_normal_commit(cleanup_case, part):
     for args in (verify, create):
         assert invoke(c, *args).returncode == 2, "same-path replacement accepted"
     assert old.exists() and tree.exists() == (part != "stale")
+
+
+def test_creation_rechecks_inventory_after_intent(cleanup_case, monkeypatch):
+    c, s = cleanup_case, load_sweep()
+    other = dict(c, registry=c["repo"].parent / "other/cleanup-items.tsv")
+    persist = s.persist_intent
+    tree = c["repo"].parent / "build"
+
+    def contender(store, event):
+        persist(store, event)
+        if event["event"] == "intent":
+            registration(invoke(other, *creation(other, branch="winner", path=tree)), True)
+            tree.rename(tree.with_name("saved"))
+
+    monkeypatch.setattr(s, "persist_intent", contender)
+    monkeypatch.setattr(s, "run_add", lambda *args: pytest.fail("add despite competing admin"))
+    assert s.main(creation(c)) == 2
+    assert not registry_rows(c) and len(registry_rows(other)) == 1
+    assert events(c)[0]["event"] == "intent"
 
 
 @pytest.mark.parametrize("case", ["race", "busy", "replacement", "inventory"])
@@ -1733,6 +1754,20 @@ def test_transfer_preserves_creation_generation(cleanup_case, kind):
         data = registration(invoke(c, *creation(other, "verify-registration", seat="last")))
         assert data["attempt"] == first["attempt"]
     assert {r[1] for r in registry_rows(other)} == {row[1], unknown[1]}
+
+
+def test_creation_rejects_malformed_transfer_source(cleanup_case):
+    c = cleanup_case
+    root = c["repo"].parent
+    registration(invoke(c, *creation(c)), True)
+    target = seat_registry_file(root, "next")
+    assert run_transfer(root, pred="seat", succ="next").returncode == 0
+    history = target.with_name(OUTCOMES)
+    item = json.loads(history.read_text())
+    item["source"] = item["creation"]["source_claim"] = None
+    history.write_text(json.dumps(item) + "\n")
+    result = invoke(c, "validate-state", "--registry", str(target))
+    assert result.returncode == 2 and "invalid metadata" in result.stderr, "malformed source not refused"
 
 
 def test_transfer_reseats_only_worktree_rows_and_is_idempotent(transfer_case):
