@@ -40,6 +40,16 @@ the owner must resolve the cause, rebind and submit a fresh event. An
 interrupted result means the owner has stopped the attempt; age never
 cancels it. Exit 1 retains obligations, 2 means accounting is incomplete.
 
+``closeout`` seals a finite, explicitly supplied lane inventory before
+ownership changes. Repeat --input to checkpoint after separate owner calls;
+--report only reads the agenda. cleanup-closeouts.jsonl v1 stores a seal
+and per-entry references, never execution authority or a removal receipt.
+Coverage lists lifecycle/tree/repository roots with volume, observed ID
+and result. Observations name the event, volume proof and source snapshots
+(registry identity, metadata hashes and a retirement finding with evidence).
+Each entry names lane, repo, path, registry, claim, generation and owner;
+unknown references are null. The retired backlog uses one fixed scope ID.
+
 ``report`` inventories both volumes' lane directories without contacting a
 remote or changing any files. Exit 1 means unowned trees or artifacts, 2
 means incomplete. Byte totals exclude unknown sizes and symbolic links.
@@ -83,6 +93,8 @@ CREATIONS = "cleanup-creations.jsonl"
 REMOVALS = "cleanup-removals.jsonl"
 RESERVATION = "cleanup-removal-pending.json"
 EVENTS = ("builder-handback", "pr-merge", "abandon", "seat-retire", "lane-close")
+CLOSEOUTS = "cleanup-closeouts.jsonl"
+BACKLOG = "WT-LANE-CLOSEOUT1-retired-v1"
 REASONS = frozenset("""
 context_missing owner_mismatch identity_changed volume_unverified use_active use_unknown
 dirty in_progress locked ignored_unknown nested_protected open_pr abandonment_missing
@@ -421,7 +433,7 @@ def registration_store(registry, mutate, *, recover=False):
         roots = stream_text(path, INHERITED_ROOTS_BASENAME)
         require(parse_inherited_roots(roots) is not None)
         metadata = {k: inode(path.with_name(k).lstat()) for k in
-                    (CREATIONS, OUTCOMES, REMOVALS, INHERITED_ROOTS_BASENAME) if exists(path.with_name(k))}
+                    (CREATIONS, OUTCOMES, REMOVALS, INHERITED_ROOTS_BASENAME, CLOSEOUTS) if exists(path.with_name(k))}
         store.check_snapshot()
         yield store
         store.check_snapshot()
@@ -637,6 +649,7 @@ def registration_command(args):
             expected = store.claims[name] if chain[-1]["event"] == "bound" else None
             require(indexed.get(name) == expected, "creation_unbound")
         if args.command == "validate-state":
+            read_closeouts(store)
             return 0
         row = next((r for r in store.rows if r[1] == path), None)
         chain = store.chains.get(path)
@@ -1787,17 +1800,20 @@ class Registry:
                     and info.st_nlink == 1 and info.st_uid == os.getuid()
                     and stat.S_IMODE(info.st_mode) == 0o600, "registry identity_changed")
 
-    def creation_file(self, recovering=False):
-        if CREATIONS not in self.files:
-            path = self.path.with_name(CREATIONS)
+    def metadata_file(self, key, recovering=False):
+        if key not in self.files:
+            path = self.path.with_name(key)
             if recovering:
                 path.lstat()
-            fd = open_metadata(str(path), CREATIONS)
+            fd = open_metadata(str(path), key)
             self.stack.callback(os.close, fd)
-            self.files[CREATIONS] = fd
-            self.names[CREATIONS] = CREATIONS
+            self.files[key] = fd
+            self.names[key] = key
         self.verify()
-        return self.files[CREATIONS]
+        return self.files[key]
+
+    def creation_file(self, recovering=False):
+        return self.metadata_file(CREATIONS, recovering)
 
     def sidecars(self, recovering=False, receipt=False):
         for key in (INHERITED_ROOTS_BASENAME, OUTCOMES, *((REMOVALS,) if receipt else ())):
@@ -1848,10 +1864,10 @@ class Registry:
         try:
             data = private_json(self.journal)
             require(isinstance(data, dict) and type(data.get("version")) is int
-                    and data["version"] in (1, 2, 3, 4))
+                    and data["version"] in (1, 2, 3, 4, 5))
             receipt = data["version"] == 2
             binding = data["version"] == 3
-            carrying = data["version"] == 4
+            handoff = data["version"] == 5
             if receipt:
                 require(exists(self.path.with_name(RESERVATION)))
             shape(dict(data, version=1),
@@ -1859,6 +1875,10 @@ class Registry:
             require(data.pop("checksum") == digest(json.dumps(data)))
             require(data["registry"] == str(self.path) and valid_inode(data["directory"])
                     and data["directory"] == self.directory and data["state"] in ("prepared", "committed"))
+            carrying = data["version"] == 4 or (handoff and isinstance(data["files"], dict)
+                                                and CREATIONS in data["files"])
+            if handoff:
+                self.metadata_file(CLOSEOUTS, recovering=True)
             if not binding:
                 self.sidecars(recovering=True, receipt=receipt)
             if binding or carrying:
@@ -1878,6 +1898,10 @@ class Registry:
                         parse_transfer_registry(text, self.names[key], claim=True)
                 elif key == INHERITED_ROOTS_BASENAME:
                     require(all(parse_inherited_roots(text) is not None for text in (old, new)))
+                elif key == CLOSEOUTS:
+                    require(handoff and new.startswith(old) and new != old)
+                    parse_closeouts(old)
+                    parse_closeouts(new)
                 elif key == CREATIONS:
                     require(new.startswith(old) and new != old)
                     for text in (old, new):
@@ -1893,7 +1917,7 @@ class Registry:
                             and entry["data"]["attempt"] == pending["data"]["attempt"]
                             and pending["data"]["transaction"] == data["transaction"])
                 else:
-                    require(new.startswith(old) and new != old)
+                    require(new.startswith(old) and (handoff or new != old))
                     for _ in validate_outcomes(old):
                         pass
                     # Replay restores metadata images, not checkout state.
@@ -1941,6 +1965,7 @@ class Registry:
                 self.files.pop(REMOVALS)
             if binding or carrying:
                 self.files.pop(CREATIONS)
+            self.files.pop(CLOSEOUTS, None)
             for key in (INHERITED_ROOTS_BASENAME, OUTCOMES):
                 self.files.pop(key, None)
         except (OSError, ValueError, ProbeFailed) as exc:
@@ -1950,7 +1975,7 @@ class Registry:
         self.journal.unlink()
         sync_directory(self.path.parent)
 
-    def commit(self, outcomes, successor, check, *, transaction=None, source=None, receipt=None):
+    def commit(self, outcomes, successor, check, *, transaction=None, source=None, receipt=None, handoff=None):
         """Record provenance first, then claims, then outcomes; recover on retry."""
         gone = {i["source"][1] for i in outcomes if i["state"] == "gone"
                 and (successor is None or i["target"] is not None)}
@@ -2007,6 +2032,13 @@ class Registry:
             images[REMOVALS] = dict(inode=inode(os.fstat(fd)), before=before, after=after,
                                     old_hash=digest(before), new_hash=digest(after))
             journal["version"] = 2
+        if handoff:
+            before, after, fence = handoff
+            fd = self.metadata_file(CLOSEOUTS)
+            require(read_descriptor(fd, CLOSEOUTS) == before, "identity_changed")
+            images[CLOSEOUTS] = dict(inode=inode(os.fstat(fd)), before=before, after=after,
+                                     old_hash=digest(before), new_hash=digest(after))
+            journal["version"] = 5
         if source:
             write_forward(source, self, carried, rows, tx)
         self.verify()
@@ -2053,6 +2085,8 @@ class Registry:
                     source.check_snapshot()
                     source.commit(outgoing, None, lambda batch: True, transaction=tx)
                     source.history = source.transitions
+                if handoff:
+                    fence(tx)
             journal["state"] = "committed"
             publish_journal(self.journal, journal)
         except (OSError, ValueError, ProbeFailed, subprocess.SubprocessError, ExpatError):
@@ -2079,8 +2113,8 @@ def locked_registries(source, target=None):
         yield src, dst
 
 
-def transition(src, dst, owned, volumes, successor=None, reclaim=False):
-    if not owned:
+def transition(src, dst, owned, volumes, successor=None, reclaim=False, *, handoff=None):
+    if not owned and not handoff:
         return []
     present = {row[1]: row for row in dst.rows} if dst else {}
     initial = {}
@@ -2146,7 +2180,7 @@ def transition(src, dst, owned, volumes, successor=None, reclaim=False):
 
     # Target first: a stop between commits leaves the source available for
     # retry. Never retire the only remaining claim on an incomplete target.
-    while not (dst or src).commit(outcomes, successor, check, source=src if dst else None):
+    while not (dst or src).commit(outcomes, successor, check, source=src if dst else None, handoff=handoff):
         continue
     if dst:
         gone = [i for i in outcomes if i["state"] == "gone"]
@@ -2195,7 +2229,8 @@ def transfer_rows(args: argparse.Namespace) -> int:
         owned.extend(tuple(src.claims[p]) for p, chain in src.chains.items()
                      if chain[-1]["event"] != "bound" and src.claims[p][3] == predecessor
                      and not any(r[1] == p for r in src.rows))
-        outcomes = transition(src, dst, owned, volumes, successor, args.reclaim_predecessor)
+        handoff = carry_closeout_refs(src, dst)
+        outcomes = transition(src, dst, owned, volumes, successor, args.reclaim_predecessor, handoff=handoff)
     for item in outcomes:
         print("cleanup_transfer_result:", json.dumps(item))
     count = sum(i["state"] == "carried" for i in outcomes)
@@ -3075,6 +3110,7 @@ def lifecycle(args):
                 return recovered
             store.load()
             store.log = log = Log(store.path)
+        scoped = closeout_retries(store, args.event_id, row, owner)
         if row not in store.rows:
             require(any(i["data"]["state"] == "removed" for i in log.records(row, "outcome")),
                     "owner_mismatch")
@@ -3088,12 +3124,13 @@ def lifecycle(args):
         affected = {row} if row in store.rows else set()
         retry_claims = {r for r in store.rows if owner and r[3] == row[3]
                         and log.records(r, "event") and not log.link(r, "source")}
-        selected = affected | retry_claims
+        selected = affected if scoped else affected | retry_claims
         if not selected:
             status("removed", [])
             return 0
         if any(i["data"]["event_id"] == args.event_id for i in log.records(row, "event")):
-            selected = set(remaining(store, args.event_id, row[3]))
+            if not scoped:
+                selected = set(remaining(store, args.event_id, row[3]))
         candidates = sorted(selected, key=lambda r: (-r[1].count("/"), r[1]))
         batch = []
         for r in candidates:
@@ -3175,6 +3212,7 @@ def prepare_remove(args):
         g, context, _ = binding
         events = log.records(row, "event")
         require(events and events[-1]["data"]["event_id"] == args.event_id, "recovery_required")
+        check_closeout_selection(store, args.event_id, row)
         for prior in reversed(log.records(row)):
             if prior["type"] == "context":
                 break
@@ -3359,7 +3397,585 @@ def recover_attempt(store, proof, attempt=None, result=None):
     return int(bool(rows) or state != "removed")
 
 
-METADATA = {"record-context": record_context, "lifecycle": lifecycle,
+CLOSE_FILES = (REGISTRY_BASENAME, CREATIONS, OUTCOMES, REMOVALS, INHERITED_ROOTS_BASENAME)
+CLOSE_REASONS = REASONS.union(CONFLICTS, PENDING, (
+    "scope_unverified", "outside_scope", "unregistered", "unsupported_kind",
+    "ownership_conflict", "creation_unbound"))
+
+
+def check_hash(value):
+    require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), "invalid hash")
+
+
+def check_close_input(data):
+    shape(data, "version scope_id manifest_hash coverage observations entries")
+    scope = label(data["scope_id"])
+    check_hash(data["manifest_hash"])
+    coverage = data["coverage"]
+    require(isinstance(coverage, list) and coverage, "scope_unverified")
+    roots = {}
+    for item in coverage:
+        shape(item, "lane kind root volume observed result")
+        lane, root, kind = label(item["lane"]), canonical(item["root"]), item["kind"]
+        volume = item["volume"]
+        shape(volume, "root id")
+        require(kind in ("lifecycle", "tree", "repository") and item["result"] == "complete"
+                and under(root, canonical(volume["root"])) and isinstance(volume["id"], str)
+                and volume["id"].strip() and item["observed"] == volume["id"], f"scope_unverified: {root}")
+        for other, groups in roots.items():
+            for path in groups.get(kind, ()):
+                require(path != root and (other == lane or kind == "repository"
+                        or not (under(path, root) or under(root, path))), "ambiguous coverage")
+        roots.setdefault(lane, {}).setdefault(kind, []).append(root)
+    require((scope == BACKLOG or len(roots) == 1) and all(len(g) == 3 for g in roots.values()),
+            "scope_unverified")
+    obs = data["observations"]
+    shape(obs, "event_id volume_proof sources")
+    label(obs["event_id"])
+    canonical(obs["volume_proof"])
+    require(isinstance(obs["sources"], list) and isinstance(data["entries"], list))
+    sources = {}
+    for source in obs["sources"]:
+        shape(source, "registry seat identity hashes retirement evidence")
+        path = canonical(source["registry"])
+        check_file(source["identity"])
+        require(path not in sources and source["identity"]["path"] == path
+                and Path(path).parts[-2:] == ("watch-" + label(source["seat"]), REGISTRY_BASENAME)
+                and source["retirement"] in ("proven", "unknown", "contradicted")
+                and isinstance(source["evidence"], str) and source["evidence"].strip()
+                and any(under(path, r) for group in roots.values() for r in group["lifecycle"]),
+                "scope_unverified")
+        shape(source["hashes"], " ".join(CLOSE_FILES))
+        for value in source["hashes"].values():
+            check_hash(value)
+        sources[path] = source
+    seen = set()
+    for e in data["entries"]:
+        shape(e, "lane repo path registry claim generation owner")
+        lane, repo, path = label(e["lane"]), canonical(e["repo"]), canonical(e["path"])
+        row, registry, g, owner = e["claim"], e["registry"], e["generation"], e["owner"]
+        require(lane in roots and repo in roots[lane]["repository"], "scope_unverified")
+        if registry is None:
+            require(row is None and g is None and owner is None)
+        else:
+            validate_tuple(row)
+            require(canonical(registry) in sources and row[:2] == [repo, path]
+                    and any(under(registry, r) for r in roots[lane]["lifecycle"]), "scope_unverified")
+            if g is not None:
+                require(row[2] == "worktree")
+                check_generation(g, row)
+            if owner is not None:
+                shape(owner, "version registry claim generation")
+                validate_tuple(owner["claim"])
+                require(g and owner["generation"] == g and owner["claim"][:3] == row[:3])
+                canonical(owner["registry"])
+        key = (registry, repo, path)
+        require(key not in seen, "duplicate closeout entry")
+        seen.add(key)
+    return roots, sources
+
+
+def parse_closeouts(text):
+    require(not text or text.endswith("\n"), "torn closeout record")
+    scopes, ids = {}, set()
+    for line in text.split("\n")[:-1]:
+        rec = strict_json(line)
+        shape(rec, "version id event_id scope_id manifest_hash stage inventory links at")
+        scope, stage = label(rec["scope_id"]), rec["stage"]
+        require(label(rec["id"]) not in ids and label(rec["event_id"])
+                and isinstance(rec["at"], str) and STAMP.fullmatch(rec["at"]))
+        ids.add(rec["id"])
+        links = rec["links"]
+        shape(links, "items forward")
+        items, forward = links["items"], links["forward"]
+        require(isinstance(items, list))
+        history = scopes.setdefault(scope, [])
+        if not history:
+            data = rec["inventory"]
+            check_close_input(data)
+            require(stage == "inventoried" and not items and forward is None
+                    and data["scope_id"] == scope and data["manifest_hash"] == rec["manifest_hash"]
+                    and data["observations"]["event_id"] == rec["event_id"])
+        else:
+            previous = history[-1]
+            require(rec["inventory"] is None and rec["manifest_hash"] == previous["manifest_hash"]
+                    and not previous["links"]["forward"], "invalid closeout transition")
+            if forward is not None:
+                shape(forward, "registry transaction")
+                canonical(forward["registry"])
+                require(label(forward["transaction"]) and items == previous["links"]["items"]
+                        and stage == previous["stage"])
+            else:
+                entries = history[0]["inventory"]["entries"]
+                require(all(isinstance(i, dict) and type(i.get("terminal")) is bool for i in items))
+                require(len(items) == len(entries) and previous["stage"] != "drained"
+                        and (stage == "progress" or (previous["stage"] == "progress"
+                             and previous["event_id"] == rec["event_id"]
+                             and previous["links"] == links
+                             and stage == ("drained" if all(i["terminal"] for i in items) else "accounted"))),
+                        "invalid closeout transition")
+                for e, item in zip(entries, items):
+                    shape(item, "registry claim transaction outcome attempt reason terminal")
+                    require(type(item["terminal"]) is bool and (item["reason"] is None or
+                            isinstance(item["reason"], str) and item["reason"] in CLOSE_REASONS))
+                    for key in ("transaction", "outcome", "attempt"):
+                        if item[key] is not None:
+                            label(item[key])
+                    require((item["outcome"] is None) == (item["attempt"] is None)
+                            and (not item["terminal"] or item["transaction"] and item["reason"] is None))
+                    if item["claim"] is not None:
+                        validate_tuple(item["claim"])
+                        require(e["claim"] and item["claim"][:3] == e["claim"][:3])
+                        require(not item["terminal"] or e["generation"] and item["claim"][2] == "worktree")
+                        canonical(item["registry"])
+                    else:
+                        require(e["claim"] is None and item["registry"] is None and not item["terminal"])
+        history.append(rec)
+    return scopes
+
+
+def read_closeouts(store):
+    return parse_closeouts(stream_text(store.path, CLOSEOUTS))
+
+
+def checkpoint(store, data, event, stage, items):
+    rec = dict(version=1, id=uuid.uuid4().hex, at=stamp(), scope_id=data["scope_id"],
+               manifest_hash=data["manifest_hash"], event_id=event, stage=stage,
+               inventory=data if stage == "inventoried" else None, links=dict(items=items, forward=None))
+    text = stream_text(store.path, CLOSEOUTS)
+    payload = text + json.dumps(rec) + "\n"
+    parse_closeouts(payload)
+    store.check_snapshot()
+    require(stream_text(store.path, CLOSEOUTS) == text, "identity_changed")
+    publish_private(store.path.with_name(CLOSEOUTS), payload.encode())
+    return rec
+
+
+def carry_closeout_refs(src, dst):
+    """Fence the old agenda before the target journal commits, including empty TSVs."""
+    original = stream_text(src.path, CLOSEOUTS)
+    scopes = parse_closeouts(original)
+    if not scopes:
+        return None
+    before = stream_text(dst.path, CLOSEOUTS)
+    target = parse_closeouts(before)
+    after, pending = before, []
+    for scope, history in scopes.items():
+        last = history[-1]
+        edge = last["links"]["forward"]
+        if edge:
+            require(edge["registry"] == str(dst.path), "owner_mismatch")
+            history = history[:-1]
+        if scope in target:
+            require(edge and target[scope][:len(history)] == history, "closeout manifest conflict")
+            continue
+        after += "".join(json.dumps(r) + "\n" for r in history)
+        if not edge:
+            pending.append(last)
+    if after == before:
+        return None
+    parse_closeouts(after)
+
+    def fence(tx):
+        if not pending:
+            return
+        require(stream_text(src.path, CLOSEOUTS) == original, "identity_changed")
+        edge = dict(registry=str(dst.path), transaction=tx)
+        text = original + "".join(json.dumps(dict(last, id=uuid.uuid4().hex, at=stamp(), inventory=None,
+                                links=dict(last["links"], forward=edge))) + "\n" for last in pending)
+        parse_closeouts(text)
+        publish_private(src.path.with_name(CLOSEOUTS), text.encode())
+
+    return before, after, fence
+
+
+def check_discovery(data, roots, sources, stores):
+    entries = data["entries"]
+    supplied = {(e["lane"], e["repo"], e["path"]) for e in entries}
+    for lane, groups in roots.items():
+        for repo in groups["repository"]:
+            _, registered = inventory(repo)
+            for path in registered:
+                if path != repo and any(under(path, r) for r in groups["tree"]):
+                    require((lane, repo, path) in supplied, f"scope_unverified: {path}")
+    for name, source in sources.items():
+        store = stores[name]
+        claims = set(store.rows) | {tuple(c) for c in store.claims.values()}
+        require(claims == {tuple(e["claim"]) for e in entries if e["registry"] == name},
+                f"scope_unverified: {name}")
+        for key, expected in source["hashes"].items():
+            require(digest(stream_text(name, key)) == expected, f"identity_changed: {name} {key}")
+        store.check_snapshot()
+    for e in entries:
+        if e["registry"]:
+            log = stores[e["registry"]].log
+            if log.records(e["claim"], "context"):
+                require(log.binding(e["claim"])[0] == e["generation"], "identity_changed")
+            else:
+                require(e["generation"] is None and e["owner"] is None, "context_missing")
+
+
+@contextmanager
+def closeout_stores(actor, sources, entries):
+    # Follow only explicit descriptors. Reacquire the complete lock set in
+    # canonical order when a further edge is discovered.
+    names = {actor, *sources}
+    while True:
+        with ExitStack() as stack:
+            stores = {}
+            for name in sorted(names):
+                store = Registry(name, "closeout", stack)
+                lock_registry(store.files[REGISTRY_BASENAME], fcntl.LOCK_EX, name)
+                store.load()
+                store.log = Log(name)
+                require(parse_inherited_roots(stream_text(name, INHERITED_ROOTS_BASENAME)) is not None)
+                if name != actor:
+                    reject_reservation(store.path)
+                stores[name] = store
+            queue = [(e["registry"], tuple(e["claim"])) for e in entries if e["claim"]]
+            visited = set()
+            while queue:
+                name, row = queue.pop()
+                if (name, row) in visited or name not in stores:
+                    continue
+                visited.add((name, row))
+                edge = stores[name].log.link(row, "source")
+                if edge:
+                    names.add(edge["target_registry"])
+                    queue.append((edge["target_registry"], tuple(edge["target"])))
+            if names == stores.keys():
+                yield stores
+                return
+
+
+def close_route(stores, entry):
+    store, claim = stores[entry["registry"]], entry["claim"]
+    route = []
+    seen = set()
+    while store.path not in seen:
+        route.append((store, claim))
+        seen.add(store.path)
+        edge = store.log.link(claim, "source")
+        if not edge:
+            return route
+        target = stores[edge["target_registry"]]
+        if not any(i["transaction"] == edge["transaction"] and i["source"] == claim
+                   and i["state"] in CARRIED for i in validate_outcomes(target.transitions)):
+            return route  # Only P2 can restage an interrupted edge.
+        claim = edge["target"]
+        require(target.log.link(claim, "target") == edge
+                and target.log.binding(claim)[0] == entry["generation"], "recovery_required")
+        store = target
+    raise Refused("owner_mismatch: forwarding cycle")
+
+
+def close_reason(e, roots, sources, stores, actor, seat):
+    path, row = e["path"], e["claim"]
+    if row is None:
+        return "unregistered"
+    if row[2] != "worktree":
+        return "unsupported_kind"
+    if not any(under(path, root) for root in roots[e["lane"]]["tree"]):
+        return "outside_scope"
+    source = stores[e["registry"]]
+    if path in source.chains and source.chains[path][-1]["event"] != "bound":
+        return "creation_unbound"
+    if not e["owner"] or not e["generation"]:
+        return "context_missing"
+    route = close_route(stores, e)
+    if not any(str(s.path) == e["owner"]["registry"] and claim == e["owner"]["claim"] for s, claim in route):
+        return "ownership_conflict"
+    current, claim = route[-1]
+    name = str(current.path)
+    if current is not actor:
+        if name not in sources or sources[name]["seat"] != claim[3]:
+            return "ownership_conflict"
+        if sources[name]["retirement"] != "proven":
+            return "retirement_unproven"
+    elif claim[3] != seat:
+        return "owner_mismatch"
+    if current.log.binding(claim)[0] != e["generation"]:
+        return "identity_changed"
+    return None
+
+
+def gone_tx(store, claim):
+    return next((i["transaction"] for i in validate_outcomes(store.transitions)
+                 if i["state"] == "gone" and claim in (i["source"], i["target"])), None)
+
+
+def resolve_close_entry(e, reason, stores, actor, proof):
+    item = dict(registry=e["registry"], claim=e["claim"], transaction=None, outcome=None,
+                attempt=None, reason=reason, terminal=False)
+    if reason:
+        return item
+    route = close_route(stores, e)
+    current, row = route[-1]
+    item.update(registry=str(current.path), claim=row)
+    edge = current.log.link(row, "target")
+    if edge:
+        item["transaction"] = edge["transaction"]
+    outcomes = current.log.records(row, "outcome")
+    if outcomes:
+        last = outcomes[-1]
+        item.update(outcome=last["id"], attempt=last["data"]["attempt"], reason=last["data"]["reason"])
+    tx = gone_tx(current, row)
+    if tuple(row) in current.rows:
+        if current is not actor or current.log.link(row, "source"):
+            item["reason"] = "ownership_conflict"
+        elif not exists(row[1]):
+            item["reason"] = item["reason"] or "absence_unverified"
+        elif (not volume_ok(row[1], e["generation"]["volume"], proof)
+              or os.path.realpath(row[1]) != row[1]
+              or not same_generation(row, e["generation"], current.chains.get(row[1]))
+              or managed_reason(row, current.chains, current.claims)):
+            item["reason"] = "identity_changed"
+        return item
+    verified_terminal = tx and (not outcomes or outcomes[-1]["data"]["state"] == "removed")
+    if not verified_terminal:
+        item["reason"] = "recovery_required"
+        return item
+    _, error = verify_removed(row, e["generation"], proof)
+    if error:
+        item["reason"] = error
+        return item
+    for old, claim in reversed(route[:-1]):
+        if tuple(claim) in old.rows:
+            result = transition(old, None, [tuple(claim)], proof)[0]
+            old.load()
+            if result["state"] != "gone":
+                item["reason"] = result["reason"]
+                return item
+        require(gone_tx(old, claim), "recovery_required")
+    item.update(terminal=True, reason=None, transaction=tx)
+    return item
+
+
+def account_closeout(data, roots, sources, stores, actor, seat, proof):
+    entries = data["entries"]
+    reasons = [close_reason(e, roots, sources, stores, actor, seat) for e in entries]
+    groups = {}
+    by_path = {}
+    for n, e in enumerate(entries):
+        if e["claim"]:
+            by_path.setdefault(e["path"], []).append(n)
+    for indices in by_path.values():
+        owners = set()
+        for n in indices:
+            if not reasons[n]:
+                current, row = close_route(stores, entries[n])[-1]
+                owners.add((current.path, tuple(row)))
+        if len(owners) > 1 or len(indices) > 1 and any(reasons[n] for n in indices):
+            for n in indices:
+                reasons[n] = "ownership_conflict"
+            continue
+        if owners:
+            path, row = owners.pop()
+            source = stores[str(path)]
+            if row in source.rows:
+                if source is not actor:
+                    groups.setdefault(source, {})[row] = indices
+                elif not source.log.records(row, "outcome") and not exists(row[1]):
+                    transition(source, None, [row], proof)
+                    source.load()
+    for source, batch in groups.items():
+        results = transition(source, actor, list(batch), proof, seat, True)
+        for store in (source, actor):
+            store.load()
+            store.log = Log(store.path)
+        for result in results:
+            if result["state"] not in (*CARRIED, "gone"):
+                for n in batch[result["source"]]:
+                    reasons[n] = result["reason"]
+    return [resolve_close_entry(e, reason, stores, actor, proof) for e, reason in zip(entries, reasons)]
+
+
+RELEASE = {
+    "open_pr": "verify MERGED with final-head coverage",
+    "abandonment_missing": "supply explicit abandonment evidence",
+    "guard_denied": "director must resolve exact denial without bypass; rebind before retry",
+    "use_active": "release named consumers and recheck coverage",
+    "use_unknown": "supply complete released-use evidence",
+    "volume_unverified": "mount expected volume and verify identity",
+    "dirty": "save work then recheck all gates",
+    "ownership_conflict": "reconcile conflicting owner claims before takeover",
+    "retirement_unproven": "supply fresh generation-specific retirement evidence",
+    "creation_unbound": "resolve creation intent and verify original generation",
+    "context_missing": "supply verified generation and owner context",
+    "unregistered": "establish ownership independently",
+    "outside_scope": "obtain verified tree-root coverage",
+    "unsupported_kind": "separate artifact retention decision",
+}
+
+
+def render_closeout(store, history, *, select=False):
+    last, entries = history[-1], history[0]["inventory"]["entries"]
+    links = last["links"]
+    print("cleanup_closeout:", last["scope_id"], last["stage"], last["event_id"])
+    if links["forward"]:
+        print("cleanup_closeout_forward:", json.dumps(links["forward"]))
+        return 2
+    incomplete = last["stage"] not in ("accounted", "drained") or exists(store.path.with_name(RESERVATION))
+    candidates = set()
+    for n, e in enumerate(entries):
+        item = links["items"][n] if links["items"] else {}
+        if item.get("terminal"):
+            print("cleanup_closeout_terminal:", json.dumps(item))
+            continue
+        row = item.get("claim", e["claim"])
+        name = item.get("registry", e["registry"])
+        reason = item.get("reason", "scope_unverified")
+        state, diagnostic = "kept" if reason else "pending", None
+        local = row and name == str(store.path) and e["generation"] and store.log.records(row, "context")
+        if not local and row and e["generation"]:
+            # A transferred snapshot still names its original owner. Only a
+            # committed incoming edge can project it onto the current tuple.
+            for target in store.rows:
+                if target[:3] == tuple(row[:3]):
+                    edge = store.log.link(target, "target")
+                    if (edge and edge["source"] == row and edge["source_registry"] == name
+                            and store.log.binding(target)[0] == e["generation"]
+                            and any(t["transaction"] == edge["transaction"] and t["state"] in CARRIED
+                                    for t in validate_outcomes(store.transitions))):
+                        row, name, local = list(target), str(store.path), True
+                    break
+        if local:
+            outcomes = store.log.records(row, "outcome")
+            if outcomes:
+                d = outcomes[-1]["data"]
+                if d["state"] == "removed" and not reason:
+                    reason, state = "recovery_required", "pending"
+                    incomplete = True
+                elif not reason or reason == d["reason"]:
+                    reason, state = d["reason"], d["state"]
+                    evidence = d["evidence"]
+                    diagnostic = (evidence["execution"] or {}).get("diagnostic") or evidence["guard"]
+                if d["event_id"] == last["event_id"] and d["reason"] in (
+                        "guard_denied", "guard_unavailable", "git_unknown", "pr_unknown"):
+                    incomplete = True
+            denied = reason == "guard_denied" and next(
+                i["type"] for i in reversed(store.log.records(row)) if i["type"] in ("outcome", "context")
+            ) == "outcome"
+            if (select and not denied and tuple(row) in store.rows and not store.log.link(row, "source")
+                    and (not reason or outcomes and reason == outcomes[-1]["data"]["reason"])
+                    and not any(i["data"]["event_id"] == last["event_id"] for i in outcomes)):
+                candidates.add(row[1])
+        release = RELEASE.get(reason, f"resolve {reason or 'pending owner checks'} and recheck all gates")
+        print("cleanup_closeout_remaining:", json.dumps(dict(source=e, owner_registry=name, claim=row,
+              resolver=row[3] if local and reason not in CONFLICTS else "director", state=state,
+              reason=reason, diagnostic=diagnostic, release_condition=release, next_event="explicit lifecycle",
+              report_only=reason in ("unsupported_kind", "unregistered"))))
+    if incomplete:
+        print("NEEDS-DIRECTOR")
+        return 2
+    for path in sorted(candidates, key=lambda p: (-p.count("/"), p)):
+        print("cleanup_closeout_candidate:", path)
+    return int(last["stage"] != "drained")
+
+
+def check_closeout_selection(store, event, row, scopes=None):
+    if scopes is None:
+        scopes = read_closeouts(store)
+    active = [h for h in scopes.values() if any(i["event_id"] == event for i in h)]
+    if not active:
+        return False
+    for history in active:
+        last = history[-1]
+        if last["event_id"] != event or last["stage"] != "accounted" or last["links"]["forward"]:
+            continue
+        coverage = history[0]["inventory"]["coverage"]
+        for e, item in zip(history[0]["inventory"]["entries"], last["links"]["items"]):
+            if (item["registry"] == str(store.path) and item["claim"] == list(row)
+                    and not item["terminal"] and e["generation"] == store.log.binding(row)[0]
+                    and any(c["lane"] == e["lane"] and c["kind"] == "tree" and under(row[1], c["root"])
+                            and os.path.realpath(c["root"]) == c["root"] and os.path.isdir(c["root"])
+                            and mounted_id(c["volume"]["root"]) == c["volume"]["id"] for c in coverage)
+                    and (not item["reason"] or item["outcome"] and any(
+                        i["id"] == item["outcome"] and i["data"]["reason"] == item["reason"]
+                        for i in store.log.records(row, "outcome")))):
+                return True
+    raise Refused("scope_unverified")
+
+
+def closeout_retries(store, event, row, owner):
+    scopes = read_closeouts(store)
+    if owner:
+        for history in scopes.values():
+            if not history[-1]["links"]["forward"] and history[-1]["stage"] != "drained":
+                render_closeout(store, history)
+    return check_closeout_selection(store, event, row, scopes)
+
+
+def closeout(args):
+    name, event = canonical(args.registry), label(args.event_id)
+    require(owner_identity(name, label(args.seat)) and os.path.realpath(name) == name
+            and Path(name).parts[-2:] == ("watch-" + args.seat, REGISTRY_BASENAME), "owner_mismatch")
+    if args.report:
+        with ExitStack() as stack:
+            actor = Registry(name, "closeout", stack, readonly=True)
+            lock_registry(actor.files[REGISTRY_BASENAME], fcntl.LOCK_SH, name)
+            actor.load(readonly=True)
+            actor.log = Log(name)
+            histories = [h for h in read_closeouts(actor).values() if any(i["event_id"] == event for i in h)]
+            require(histories, "scope_unverified")
+            return max(render_closeout(actor, h) for h in histories)
+    data = private_json(args.input)
+    roots, sources = check_close_input(data)
+    obs = data["observations"]
+    require(obs["event_id"] == event, "event identity_changed")
+    proof = volume_manifest(obs["volume_proof"])
+    require(set(proof) == {c["volume"]["root"] for c in data["coverage"]}, "scope_unverified")
+    with closeout_stores(name, sources, data["entries"]) as stores:
+        actor = stores[name]
+        history = read_closeouts(actor).get(data["scope_id"])
+        if history:
+            original = history[0]["inventory"]["observations"]["sources"]
+            require({s["registry"]: (s["identity"], s["seat"]) for s in original} ==
+                    {k: (s["identity"], s["seat"]) for k, s in sources.items()}, "identity_changed")
+            sealed = history[0]["inventory"]
+            require(sealed["manifest_hash"] == data["manifest_hash"], "manifest identity_changed")
+            require(sealed["coverage"] == data["coverage"] and sealed["entries"] == data["entries"]
+                    and not history[-1]["links"]["forward"], "identity_changed")
+            if history[-1]["stage"] == "drained":
+                return render_closeout(actor, history)
+            require(history[-1]["event_id"] == event or not any(r["event_id"] == event for r in history),
+                    "stale closeout event")
+            # A previously unproven takeover requires a new observation, not
+            # just a new event ID pasted onto an old proof.
+            for prior in original:
+                source = sources[prior["registry"]]
+                if source["retirement"] == "proven" and prior["retirement"] != "proven":
+                    require(source["evidence"] != prior["evidence"], "retirement_unproven")
+                    for key, expected in source["hashes"].items():
+                        require(digest(stream_text(source["registry"], key)) == expected, "identity_changed")
+        for root in data["coverage"]:
+            path = root["root"]
+            require(volume_ok(path, root["volume"], proof) and os.path.realpath(path) == path
+                    and directory_id(path)[0] == directory_id(root["volume"]["root"])[0],
+                    f"volume_unverified: {path}")
+        for path, source in sources.items():
+            require(file_identity(path, regular=True) == source["identity"], f"identity_changed: {path}")
+        if not history:
+            reject_reservation(actor.path)
+            check_discovery(data, roots, sources, stores)
+            require(private_json(args.input) == data and volume_manifest(obs["volume_proof"]) == proof,
+                    "identity_changed")
+            history = [checkpoint(actor, data, event, "inventoried", [])]
+        if exists(actor.path.with_name(RESERVATION)):
+            recover_attempt(actor, proof)
+            reject_reservation(actor.path)
+            actor.load()
+            actor.log = Log(name)
+        items = account_closeout(data, roots, sources, stores, actor, args.seat, proof)
+        stage = "drained" if all(i["terminal"] for i in items) else "accounted"
+        last = history[-1]
+        if last["stage"] != stage or last["links"]["items"] != items or last["event_id"] != event:
+            history.append(checkpoint(actor, data, event, "progress", items))
+            history.append(checkpoint(actor, data, event, stage, items))
+        return render_closeout(actor, history, select=True)
+
+
+METADATA = {"closeout": closeout, "record-context": record_context, "lifecycle": lifecycle,
             "prepare-remove": prepare_remove, "finish-remove": finish_remove}
 
 
@@ -3411,6 +4027,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     move.add_argument("--caller-registry", help="require the rebuilt target to equal this canonical caller registry")
     move.add_argument("--report-paths", action="store_true", help="report every carried path, including already-present rows")
     for verb, options in (
+        ("closeout", "registry seat event-id"),
         ("record-context", "registry seat path input"),
         ("lifecycle", "owner-file event-id"),
         ("prepare-remove", "registry seat path event-id volume-proof"),
@@ -3419,6 +4036,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         command = commands.add_parser(verb, allow_abbrev=False)
         for option in options.split():
             command.add_argument("--" + option, required=True)
+        if verb == "closeout":
+            mode = command.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--input")
+            mode.add_argument("--report", action="store_true")
         if verb == "record-context":
             command.add_argument("--owner-file")
         if verb == "lifecycle":

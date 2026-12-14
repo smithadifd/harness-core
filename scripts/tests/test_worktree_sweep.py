@@ -4211,6 +4211,316 @@ def test_context_requires_exact_owner_repository_and_generation(owner, fault):
     assert not o.pending.exists() and registry_rows(o.c) and o.path.exists()
 
 
+BACKLOG = "WT-LANE-CLOSEOUT1-retired-v1"
+
+
+def close_input(o, *owners, tree=None):
+    s = o.s
+    source = dict(registry=str(o.registry), seat="seat", identity=s.file_identity(o.registry, regular=True),
+                  hashes={name: s.digest(s.stream_text(o.registry, name)) for name in
+                          (s.REGISTRY_BASENAME, s.REMOVALS, s.CREATIONS, s.OUTCOMES, s.INHERITED_ROOTS_BASENAME)},
+                  retirement="proven", evidence="observed-retirement")
+    entries = []
+    for item in (o, *owners):
+        descriptor = json.loads(item.file.read_text()) if item.file.exists() else None
+        row = next(r for r in registry_rows(o.c) if r[1] == str(item.path))
+        entries.append(dict(lane="old", repo=row[0], path=row[1], registry=str(o.registry), claim=row,
+                            generation=descriptor and descriptor["generation"], owner=descriptor))
+    return dict(version=1, scope_id=BACKLOG, manifest_hash="a"*64,
+                coverage=[dict(lane="old", kind=kind, root=str(path), volume=o.volume,
+                               observed="expected", result="complete") for kind, path in
+                          (("lifecycle", o.root), ("tree", tree or o.root), ("repository", o.repo))],
+                observations=dict(event_id="close", volume_proof=str(o.proof), sources=[source]), entries=entries)
+
+
+def close(o, data, code=1, event="close"):
+    args = ["--report"] if data is None else ["--input", private(o.root / "agenda", json.dumps(data))]
+    return o.run(code, "closeout", *o.reg, "--event-id", event, *args)
+
+
+def index_records(o):
+    return [json.loads(x) for x in o.registry.with_name("cleanup-closeouts.jsonl").read_text().splitlines()]
+
+
+def test_closeout_backlog_enrolls_once_and_resumes(owner):
+    o = owner
+    o.bind()
+    data = close_input(o)
+    assert "cleanup_closeout_candidate:" in close(o, data)
+    with o.patch.context() as p:
+        p.setattr(o.s, "check_discovery", lambda *a: pytest.fail("second historical enumeration"))
+        close(o, data)
+        data["observations"]["event_id"] = "next"
+        close(o, data, event="next")
+    records = index_records(o)
+    assert [i["scope_id"] for i in records if i["inventory"]] == [BACKLOG]
+    assert records[-1]["stage"] == "accounted"
+    assert str(o.path) in close(o, None, event="next")
+    data["manifest_hash"] = "b"*64
+    assert "manifest" in close(o, data, 2, "next")
+    assert records == index_records(o) and o.path.exists()
+
+
+@pytest.mark.parametrize("fault", ["extra", "version", "incomplete", "hash", "generation", "missing", "torn"])
+def test_closeout_rejects_incomplete_and_changed_inventory(owner, fault):
+    o = owner
+    o.bind()
+    data = close_input(o)
+    if fault == "extra":
+        data["entries"][0]["extra"] = False
+    elif fault == "version":
+        data["version"] = True
+    elif fault == "incomplete":
+        data["coverage"][0]["result"] = "incomplete"
+    elif fault == "hash":
+        data["observations"]["sources"][0]["hashes"][o.s.REMOVALS] = "0"*64
+    elif fault == "generation":
+        data["entries"][0]["generation"]["checkout"][2] += 1
+    elif fault == "missing":
+        data["entries"] = []
+    else:
+        close(o, data)
+        o.run(0, "validate-state", "--registry", o.registry)
+        with o.registry.with_name(o.s.CLOSEOUTS).open("a") as f:
+            f.write("{")
+        o.run(2, "validate-state", "--registry", o.registry)
+    close(o, data, 2)
+    assert fault == "torn" or not o.registry.with_name(o.s.CLOSEOUTS).exists()
+    assert o.admin.exists() and not o.pending.exists()
+
+
+def take(o, dest):
+    o.actor(SUCC, dest)
+    o.registry = dest
+
+
+@pytest.mark.parametrize("mode", ["carried", "held", "reseated"])
+def test_closeout_partial_transfer_has_one_current_owner(owner, mode):
+    o = owner
+    o.bind()
+    child = second_tree(o, o.root / "conflict")
+    data = close_input(o, child)
+    row, conflict = registry_rows(o.c)
+    conflict[3] = "other"
+    held = [*row[:3], SUCC, "HELD", row[5]]
+    dest = seat_registry_file(o.root, SUCC, [conflict] + {"carried": [], "held": [held], "reseated": [row]}[mode])
+    take(o, dest)
+    out = close(o, data)
+    assert [x for x in out.splitlines() if x.startswith("cleanup_closeout_candidate:")] == [
+        "cleanup_closeout_candidate: " + str(o.path)]
+    assert conflict in transferred_rows(dest) and "owner_mismatch" in out
+    if mode == "held":
+        assert held in transferred_rows(dest)
+    o.actor("seat", o.c["registry"])
+    assert "owner_mismatch" in o.prepare(2, "close")
+    take(o, dest)
+    o.event("lane-close", "close")
+    o.prepare(key="close")
+    o.call()
+    o.finish()
+    assert str(child.path) in close(o, data)
+    assert transferred_rows(dest) == [conflict] and registry_rows(o.c) == [data["entries"][1]["claim"]]
+
+
+@pytest.mark.parametrize("fault", ["legacy", "orphan", "replacement", "unproven"])
+def test_closeout_never_manufactures_generation_or_ownership(owner, fault):
+    o = owner
+    if fault != "legacy":
+        o.bind()
+    data = close_input(o)
+    if fault == "orphan":
+        data["observations"]["sources"] = []
+        data["entries"][0].update(owner=None, registry=None, generation=None, claim=None)
+        take(o, seat_registry_file(o.root, SUCC))
+    elif fault == "replacement":
+        o.path.rename(o.root / "original")
+        shutil.copytree(o.root / "original", o.path)
+    elif fault == "unproven":
+        data["observations"]["sources"][0]["retirement"] = "unknown"
+        take(o, seat_registry_file(o.root, SUCC))
+    out = close(o, data)
+    assert "cleanup_closeout_candidate:" not in out and str(o.path) in out
+    assert index_records(o)[0]["inventory"] == data and o.admin.exists()
+
+
+def test_closeout_kept_and_conflict_refs_survive_next_event_and_handoff(owner):
+    o = owner
+    o.bind()
+    data = close_input(o)
+    orphan = str(o.root / "orphan")
+    data["entries"].append(dict(lane="old", repo=str(o.repo), path=orphan, registry=None,
+                                claim=None, generation=None, owner=None))
+    close(o, data)
+    o.event("lane-close", "close")
+    o.patch.setenv("GH_OPEN", "1")
+    o.prepare(1, "close")
+    close(o, data)
+    out = o.event(key="later")
+    assert orphan in out and "open_pr" in out and "release_condition" in out
+    dest = seat_registry_file(o.root, SUCC)
+    o.run(0, "transfer", "--scratch", o.root, "--from", "seat", "--to", SUCC)
+    take(o, dest)
+    assert index_records(o)[0]["inventory"] == data
+    assert orphan in o.event(key="retry")
+    o.patch.delenv("GH_OPEN")
+    o.prepare(key="retry")
+    o.call()
+    o.finish()
+    assert orphan in close(o, data)
+    assert not registry_rows(o.c)
+
+
+@pytest.mark.parametrize("fault", ["noop", "removed", "missing", "reused"])
+def test_closeout_finish_and_gone_require_independent_proof(owner, fault):
+    o = owner
+    o.bind()
+    data = close_input(o)
+    take(o, seat_registry_file(o.root, SUCC))
+    close(o, data)
+    o.event("lane-close", "close")
+    o.prepare(key="close")
+    if fault != "noop":
+        o.call()
+    if fault != "missing":
+        o.finish(int(fault == "noop"))
+    if fault == "reused":
+        o.path.mkdir()
+    if fault == "removed":
+        assert "drained" in close(o, data, 0)
+        assert len(o.receipts()) == 1 and not registry_rows(o.c)
+    else:
+        assert str(o.path) in close(o, data)
+        assert registry_rows(o.c) and index_records(o)[-1]["stage"] != "drained"
+
+
+def test_closeout_protects_every_unsafe_candidate(owner):
+    o = owner
+    o.bind()
+    root = o.path.with_name(o.path.name[:-1])
+    root.mkdir()
+    data = close_input(o, tree=root)
+    out = close(o, data)
+    assert "outside_scope" in out and "cleanup_closeout_candidate:" not in out
+    o.event("lane-close", "close", code=2)
+    o.prepare(2, "close")
+    assert o.admin.exists() and registry_rows(o.c)
+
+
+@pytest.mark.parametrize("fault", ["guard_denied", "sandbox_denied", "git_refused"])
+def test_closeout_guard_stop_and_plain_git_refusal(owner, fault):
+    o = owner
+    o.bind()
+    child = second_tree(o, o.root / "later")
+    data = close_input(o, child)
+    close(o, data)
+    o.event("lane-close", "close")
+    child.event("lane-close", "close")
+    o.prepare(key="close")
+    denied = fault != "git_refused"
+    o.finish(1, disposition=fault if denied else "exited", exit_code=None if denied else 1,
+             diagnostic="exact refusal")
+    out = close(o, data, 2 if denied else 1)
+    assert "exact refusal" in out and fault.split("_")[1] in out
+    if denied:
+        assert "cleanup_closeout_candidate:" not in out
+        child.prepare(2, "close")
+        assert child.path.exists()
+    else:
+        child.prepare(key="close")
+        child.call()
+        child.finish(1)
+    assert o.path.exists()
+
+
+@pytest.mark.parametrize("boundary", ["short", "space", "sync", "sealed", "transferred", "accounted"])
+def test_closeout_recovers_every_durable_boundary(owner, boundary):
+    o = owner
+    o.bind()
+    data = close_input(o)
+    take(o, seat_registry_file(o.root, SUCC))
+    ino = o.registry.stat().st_ino
+    publish = o.s.publish_private
+
+    def stop(path, payload):
+        if path.name == o.s.CLOSEOUTS:
+            stage = json.loads(payload.splitlines()[-1])["stage"]
+            if (boundary, stage) in (("transferred", "progress"), ("accounted", "accounted")):
+                raise OSError("interrupted")
+        publish(path, payload)
+        if path.name == o.s.CLOSEOUTS and boundary == "sealed":
+            raise OSError("interrupted")
+
+    def fail(*a):
+        if boundary == "short":
+            return 0
+        raise OSError(28, "full")
+
+    with o.patch.context() as p:
+        p.setattr(o.s, "publish_private", stop)
+        if boundary in ("short", "space", "sync"):
+            p.setattr(os, "fsync" if boundary == "sync" else "write", fail)
+        close(o, data, 2)
+    if boundary in ("transferred", "accounted"):
+        assert index_records(o)[0]["inventory"] == data and transferred_rows(o.registry)
+    else:
+        assert not transferred_rows(o.registry)
+    close(o, data)
+    assert len(transferred_rows(o.registry)) == 1 and o.registry.stat().st_ino == ino
+    assert o.path.exists() and not o.receipts()
+
+
+def test_closeout_unbound_creation_is_not_a_claim(cleanup_case, monkeypatch, capsys):
+    c = cleanup_case
+    pending = pending_add(c, monkeypatch)
+    assert register(c).returncode == 0
+    o = Owner(c, monkeypatch, capsys)
+    data = close_input(o)
+    intent = events(c)[0]
+    data["entries"].append(dict(lane="old", repo=str(o.repo), path=str(pending),
+                                registry=str(o.registry), claim=intent["claim"], generation=None, owner=None))
+    before = o.registry.read_bytes()
+    out = close(o, data)
+    assert "creation_unbound" in out and str(pending) in out and "cleanup_closeout_candidate:" not in out
+    assert before == o.registry.read_bytes() and pending.is_dir()
+
+
+@pytest.mark.parametrize("boundary", ["prepared", "committed"])
+def test_closeout_actor_handoff_recovers_header_only_index(owner, boundary):
+    o = owner
+    o.bind()
+    data = close_input(o)
+    close(o, data)
+    o.event("lane-close", "close")
+    o.prepare(key="close")
+    o.call()
+    o.finish()
+    close(o, data, 0)
+    dest = seat_registry_file(o.root, SUCC)
+    args = ["transfer", "--scratch", str(o.root), "--from", "seat", "--to", SUCC]
+    interrupt(dict(reconcile=args), boundary)
+    o.run(0, *args)
+    assert "cleanup_closeout_forward:" in close(o, None, 2)
+    take(o, dest)
+    assert "drained" in close(o, None, 0)
+    assert [i["inventory"] for i in index_records(o) if i["inventory"]] == [data]
+
+
+def test_closeout_retries_are_not_lane_selectors(owner):
+    other = owner
+    other.bind()
+    other.event(key="unrelated")
+    o = second_tree(other, other.root / "lane" / "eligible")
+    data = close_input(o, other, tree=o.path.parent)
+    close(o, data)
+    o.event("lane-close", "close")
+    assert not any(i["type"] == "event" and i["claim"][1] == str(other.path)
+                   and i["data"]["event_id"] == "close" for i in o.records())
+    o.prepare(key="close")
+    o.call()
+    o.finish()
+    assert str(other.path) in close(o, data) and other.admin.exists()
+
+
 def test_bound_reconciliation_requires_original_volume(owner):
     o = owner
     o.bind()
