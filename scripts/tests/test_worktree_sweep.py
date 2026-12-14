@@ -1933,6 +1933,25 @@ def test_gone_requires_expected_volume_identity(lifecycle, fault, monkeypatch, c
     assert c["registry"].read_bytes() == before
 
 
+def test_gone_keeps_claim_on_malformed_mount_observation(lifecycle, monkeypatch, capsys):
+    c = lifecycle
+    sweep = load_sweep()
+    run = subprocess.run
+
+    def malformed(command, **kwargs):
+        if command[0] == "/usr/sbin/diskutil":
+            return subprocess.CompletedProcess(command, 0, b"<?xml version='1.0'?><plist>")
+        return run(command, **kwargs)
+
+    before = c["registry"].read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(sweep.sys, "platform", "darwin")
+        patch.setattr(sweep.subprocess, "run", malformed)
+        assert sweep.main(c["reconcile"]) == 1
+    assert "volume_unverified" in capsys.readouterr().out
+    assert c["registry"].read_bytes() == before
+
+
 @pytest.mark.parametrize("fault,reason", [
     ("registered", "git_metadata_remaining"), ("inventory", "inventory_unknown"),
     ("denied", "absence_unverified"), ("symlink", "absence_unverified"),
@@ -1996,22 +2015,38 @@ def test_volume_manifest_is_closed(lifecycle, bad, capsys):
     assert not capsys.readouterr().out and c["registry"].read_bytes() == before
 
 
-def test_admin_swap_isolates_only_changed_claim(lifecycle, monkeypatch, capsys):
+@pytest.mark.parametrize("pending", [False, True])
+def test_admin_swap_isolates_only_changed_claim(lifecycle, monkeypatch, capsys, pending):
     c = lifecycle
     sweep, admin = c["sweep"], c["admin"]
     _append(c["registry"], c["row"][0], str(c["worktree"]), *c["row"][2:])
     saved = c["tmp"] / "old-admin"
     original = sweep.publish_journal
-    def swap(path, data):
-        original(path, data)
+    args = c["transfer"][:-2]
+
+    def swap():
         if not saved.exists():
             admin.rename(saved)
             admin.mkdir()
             for child in saved.iterdir():
                 child.rename(admin / child.name)
-    monkeypatch.setattr(sweep, "publish_journal", swap)
+
+    def after_prepare(path, data):
+        original(path, data)
+        swap()
+
     try:
-        assert sweep.main(c["transfer"][:-2]) == 1
+        if pending:
+            interrupt(dict(c, reconcile=args), "prepared")
+            before = c["registry"].read_bytes(), c["dst"].read_bytes()
+            swap()
+            assert sweep.main(args) == 2
+            output = capsys.readouterr()
+            assert not output.out and "recovery_required" in output.err
+            assert (c["registry"].read_bytes(), c["dst"].read_bytes()) == before
+            return
+        monkeypatch.setattr(sweep, "publish_journal", after_prepare)
+        assert sweep.main(args) == 1
         output = capsys.readouterr().out
         assert selectors(output) == [str(c["gone"])]
         assert results(output)[1]["reason"] == "identity_changed"
@@ -2193,7 +2228,7 @@ def test_transfer_carries_external_and_nested_claims(cleanup_case):
     case = cleanup_case
     base = case["tmp"].resolve()
     scratch = base / "scratch"
-    outer = base / "SeatScratch" / "builder"
+    outer = base / "external" / "builder"
     paths = [outer, outer / "dispatch" / "nested", base / "scratch-sibling" / "tree"]
     for path in paths:
         run_git(case["repo"], "worktree", "add", "--detach", str(path))
