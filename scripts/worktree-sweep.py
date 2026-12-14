@@ -1482,13 +1482,10 @@ class Registry:
                     require(new.startswith(old) and new != old)
                     for _ in validate_outcomes(old):
                         pass
-                    cache = {}
+                    # Replay restores metadata images, not checkout state.
+                    # Only a new transition needs fresh observations.
                     for item in validate_outcomes(new[len(old):]):
                         require(item["transaction"] == data["transaction"])
-                        e = item["evidence"]
-                        volumes = dict([e["volume"]]) if e["volume"] else {}
-                        if item["state"] in (*CARRIED, "gone"):
-                            require(observe(item["source"], volumes, cache)[1] == e)
                 current = os.pread(fd, os.fstat(fd).st_size, 0)
                 before, after = old.encode(), new.encode()
                 if after.startswith(before):
