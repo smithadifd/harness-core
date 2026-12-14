@@ -1517,7 +1517,22 @@ def plan(args: argparse.Namespace) -> int:
 
 
 REPORT_SECONDS = 5.0
-SCRATCH_WORK = Path("/Volumes/SeatScratch/work")
+VOLUMES_ROOT = Path("/Volumes")
+
+
+def external_work_roots():
+    """The work folder of every mounted external volume (one level under the volumes folder; a symlinked entry is skipped)."""
+    try:
+        return sorted(v / "work" for v in VOLUMES_ROOT.iterdir() if not v.is_symlink() and (v / "work").is_dir())
+    except OSError:
+        return []
+
+
+def volume_label(path):
+    """The mounted volume's name for a path under the volumes folder, else home."""
+    if path.is_relative_to(VOLUMES_ROOT):
+        return path.relative_to(VOLUMES_ROOT).parts[0]
+    return "home"
 
 
 @contextmanager
@@ -1698,7 +1713,7 @@ def report(args):
             with report_deadline(path, errors):
                 roots.add(path.resolve())
     else:
-        for work in (Path.home() / "work", SCRATCH_WORK):
+        for work in (Path.home() / "work", *external_work_roots()):
             with report_deadline(work, errors):
                 if not path_missing(work):
                     roots.update(p.resolve() for p in work.iterdir() if p.name.endswith("-lane"))
@@ -1721,12 +1736,12 @@ def report(args):
     sections = {"owned": [], "unregistered": [], "artifacts": []}
     totals = defaultdict(lambda: [0, 0, 0])
     for root in roots:
-        totals["SeatScratch" if root.is_relative_to(SCRATCH_WORK) else "home"]
+        totals[volume_label(root)]
     if not roots:
         totals["home"] = [0, 0, 0]
     paths = trees | claims.keys() | listed.keys() | artifacts
     for path in sorted(paths):
-        volume = "SeatScratch" if path.is_relative_to(SCRATCH_WORK) else "home"
+        volume = volume_label(path)
         row_claims = claims.get(path, {})
         section = "unverified"
         owner, state, reason, size = "-", "unverified", "unverified", "size_unknown"

@@ -2589,9 +2589,10 @@ def test_report_list_only(fleet):
 
 def test_report_volumes(tmp_path, monkeypatch, capsys):
     sweep = load_sweep()
-    scratch = tmp_path / "scratch"
+    volumes = tmp_path / "volumes"
+    scratch = volumes / "ext1" / "work"
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(sweep, "SCRATCH_WORK", scratch.resolve())
+    monkeypatch.setattr(sweep, "VOLUMES_ROOT", volumes.resolve())
     for work in (tmp_path / "work", scratch):
         lane = work / "la-lane"
         lane.mkdir(parents=True)
@@ -2599,7 +2600,7 @@ def test_report_volumes(tmp_path, monkeypatch, capsys):
     assert sweep.main(["report"]) == 1
     output = capsys.readouterr().out
     assert "summary volume=home count=1 bytes=3" in output
-    assert "summary volume=SeatScratch count=1 bytes=3" in output
+    assert "summary volume=ext1 count=1 bytes=3" in output
 
 
 def test_report_read_only(fleet, monkeypatch):
