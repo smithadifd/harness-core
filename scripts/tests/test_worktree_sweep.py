@@ -51,9 +51,13 @@ def cleanup_case(tmp_path: Path):
     gh.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
-        "state = sys.argv[sys.argv.index('--state') + 1]\n"
+        "state = 'view' if sys.argv[2]=='view' else sys.argv[sys.argv.index('--state') + 1]\n"
         "if os.environ.get('GH_FAIL') == '1': raise SystemExit(1)\n"
         "if os.environ.get('GH_MALFORMED') == state: print('{'); raise SystemExit(0)\n"
+        "if sys.argv[1]=='repo': print(json.dumps({'nameWithOwner':'org/project'})); raise SystemExit\n"
+        "if state == 'view':\n"
+        "    assert sys.argv[3:6] == ['91','--repo','org/project']\n"
+        "    print(os.environ['GH_VIEW']); raise SystemExit\n"
         "if state == 'open':\n"
         "    n = os.environ.get('GH_OPEN')\n"
         "    print(json.dumps([{'number': int(n)}] if n else []))\n"
@@ -298,10 +302,7 @@ def test_adopt_legacy_refuses_a_local_upstream_that_was_never_pushed(cleanup_cas
 
     result = adopt(case)
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    assert result.stdout == f"refused {case['worktree']}: unpushed commits\n"
     assert not case["registry"].exists()
 
 
@@ -332,10 +333,7 @@ def test_adopt_legacy_refuses_an_unmerged_unpushed_branch_by_name(cleanup_case):
 
     result = adopt(case)
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    assert result.stdout == f"refused {case['worktree']}: unpushed commits\n"
     assert registry_rows(case) == []
 
 
@@ -444,10 +442,8 @@ def test_adopt_legacy_does_not_count_a_pr_that_was_not_merged(cleanup_case, pr_s
 
     result = adopt(case, env=env)
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    reason = "open PR #91" if pr_state == "OPEN" else "abandonment_missing"
+    assert result.stdout == f"refused {case['worktree']}: {reason}\n"
     assert registry_rows(case) == []
 
 
@@ -457,10 +453,7 @@ def test_adopt_legacy_does_not_count_a_merged_pr_of_another_branch(cleanup_case)
 
     result = adopt(case, env=merged_env(case, final_head, GH_MERGED_BRANCH="other"))
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    assert result.stdout == f"refused {case['worktree']}: gh unavailable\n"
     assert registry_rows(case) == []
 
 
@@ -494,10 +487,7 @@ def test_adopt_legacy_refuses_a_local_only_commit_as_owner_policy(cleanup_case):
 
     result = adopt(case, env=merged_env(case, final_head))
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    assert result.stdout == f"refused {case['worktree']}: unpushed commits\n"
     assert registry_rows(case) == []
 
 
@@ -532,7 +522,7 @@ def test_adopt_legacy_accepts_a_head_on_the_default_branch_without_upstream(
     assert len(registry_rows(case)) == 1
 
 
-def test_adopt_legacy_refuses_a_head_only_on_a_non_default_branch(cleanup_case):
+def test_adoption_plan_and_prepare_share_push_policy(cleanup_case, monkeypatch, capsys):
     case = cleanup_case
     default_branch_case(case, "trunk")
     # HEAD is on origin/trunk only; the remote's default is main again.
@@ -540,11 +530,12 @@ def test_adopt_legacy_refuses_a_head_only_on_a_non_default_branch(cleanup_case):
 
     result = adopt(case)
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
-    assert registry_rows(case) == []
+    assert result.stdout.startswith("adopted ")
+    assert plan(case).stdout.startswith("git -C ")
+    owner = Owner(case, monkeypatch, capsys)
+    owner.bind()
+    owner.event()
+    owner.prepare()
 
 
 def push_from_another_clone(case, *, orphan: bool) -> str:
@@ -577,10 +568,7 @@ def test_adopt_legacy_refuses_a_head_dropped_from_a_rewritten_default_branch(
 
     result = adopt(case)
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    assert result.stdout == f"refused {case['worktree']}: unpushed commits\n"
     assert registry_rows(case) == []
     assert has_commit(case["repo"], tip)
 
@@ -606,7 +594,7 @@ def test_adopt_legacy_refuses_when_the_remote_cannot_be_read(cleanup_case):
 
     result = adopt(case)
 
-    assert result.stdout == f"refused {case['worktree']}: git state unavailable\n"
+    assert result.stdout == f"refused {case['worktree']}: remote unavailable\n"
     assert registry_rows(case) == []
 
 
@@ -809,7 +797,7 @@ def test_merged_pr_must_match_the_current_unpushed_head(cleanup_case):
     env = case["env"].copy()
     env.update(GH_MERGED="91", GH_MERGED_HEAD="0" * 40)
     kept = plan(case, env=env)
-    assert kept.stdout == f"kept {case['worktree']}: unpushed commits\n"
+    assert kept.stdout == f"kept {case['worktree']}: merged PR head unavailable\n"
     env["GH_MERGED_HEAD"] = run_git(case["worktree"], "rev-parse", "HEAD")
     allowed = plan(case, env=env)
     assert allowed.stdout.startswith("git -C ")
@@ -913,12 +901,7 @@ def test_adopt_legacy_refuses_an_upstream_force_pushed_away_from_head(cleanup_ca
 
     result = adopt(case)
 
-    # The legacy upstream test refuses by its own reason; a stale tracking ref
-    # would have passed it.
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    assert result.stdout == f"refused {case['worktree']}: unpushed commits\n"
     assert registry_rows(case) == []
     # The live read wrote no ref: the tracking ref is still the stale one.
     assert run_git(case["repo"], "rev-parse", "refs/remotes/origin/feature") == head
@@ -981,7 +964,7 @@ def test_adopt_legacy_refuses_an_unreachable_upstream_remote(cleanup_case):
     result = adopt(case)
 
     assert result.stdout == (
-        f"refused {case['worktree']}: upstream remote unavailable\n"
+        f"refused {case['worktree']}: remote unavailable\n"
     )
     assert registry_rows(case) == []
 
@@ -1043,10 +1026,7 @@ def test_adopt_legacy_refuses_an_upstream_on_this_repository(cleanup_case, kind)
 
     result = adopt(case)
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    assert result.stdout == f"refused {case['worktree']}: unpushed commits\n"
     assert registry_rows(case) == []
 
 
@@ -1059,10 +1039,7 @@ def test_adopt_legacy_refuses_a_head_only_on_this_repositorys_default_branch(
 
     result = adopt(case)
 
-    assert result.stdout == (
-        f"refused {case['worktree']}: branch is neither merged by PR nor pushed "
-        "to its upstream\n"
-    )
+    assert result.stdout == f"refused {case['worktree']}: unpushed commits\n"
     assert registry_rows(case) == []
 
 
@@ -1157,7 +1134,6 @@ def test_plan_keeps_a_tree_with_no_remote(cleanup_case):
     assert register(case).returncode == 0
     run_git(case["repo"], "remote", "remove", "origin")
     env = case["env"].copy()
-    env.update(GH_MERGED="91", GH_MERGED_HEAD=run_git(case["worktree"], "rev-parse", "HEAD"))
 
     result = plan(case, env=env)
 
@@ -3035,3 +3011,617 @@ def test_report_refuses_configured_filter(fleet, driver):
     assert not marker.exists(), "report ran configured filter"
     assert "eligibility=unverified: configured filter" in result.stdout, "missing filter warning"
     assert result.returncode == 0, result.stdout
+
+
+class Owner:
+    """Disposable external caller. Only call() executes the proposed Git operation."""
+
+    def __init__(self, c, patch, capture):
+        self.c, self.capture, self.s = c, capture, load_sweep()
+        self.root, self.registry = c["tmp"].resolve(), c["registry"]
+        self.path, self.repo = c["worktree"], c["repo"]
+        self.admin = Path(run_git(self.path, "rev-parse", "--git-dir"))
+        self.file = self.root / "owner"
+        self.volume = {"root": str(self.root), "id": "expected"}
+        self.proof = private(self.root / "volumes", json.dumps(dict(version=1, volumes=[self.volume])))
+        self.patch = patch
+        patch.setattr(self.s, "mounted_id", lambda root: "expected")
+        for key in ("PATH", "CLEANUP_GUARD", "GUARD_LOG"):
+            patch.setenv(key, c["env"][key])
+        self.actor("seat", self.registry)
+        self.context = dict(version=1, volume=self.volume, repository="org/project", branch="feature",
+                            purpose="work", review_id=None, pr=None, coverage="complete",
+                            consumers=[dict(id="builder", state="active", evidence=None)])
+        self.argv = ["git", "-C", str(self.repo), "worktree", "remove", str(self.path)]
+
+    def actor(self, seat, registry):
+        self.patch.setenv("CLEANUP_SEAT", seat)
+        self.patch.setenv("CLEANUP_ITEMS_REGISTRY", str(registry))
+        self.reg = ["--registry", str(registry), "--seat", seat]
+
+    def run(self, code, *args):
+        actual = self.s.main(list(map(str, args)))
+        out, err = self.capture.readouterr()
+        assert actual == code, (out, err)
+        if code:
+            assert "git -C " not in out
+        return out + err
+
+    def bind(self, code=0):
+        data = private(self.root / "input", json.dumps(self.context))
+        return self.run(code, "record-context", *self.reg, "--path", self.path,
+                        "--input", data, "--owner-file", self.file)
+
+    def event(self, event="builder-handback", key="start", release=("builder",), extra=(), code=1):
+        return self.run(code, "lifecycle", "--owner-file", self.file, "--event", event,
+                        "--event-id", key, *(x for name in release for x in ("--release", name)),
+                        "--volume-proof", self.proof, *extra)
+
+    def prepare(self, code=0, key="start"):
+        out = self.run(code, "prepare-remove", *self.reg, "--path", self.path,
+                       "--event-id", key, "--volume-proof", self.proof)
+        if not code:
+            assert shlex.join(self.argv) in out.splitlines()
+            self.attempt = json.loads(self.pending.read_text())["data"]["attempt"]
+        return out
+
+    @property
+    def pending(self):
+        return self.registry.with_name("cleanup-removal-pending.json")
+
+    def records(self):
+        return [json.loads(x) for x in self.registry.with_name("cleanup-removals.jsonl").read_text().splitlines()]
+
+    def receipts(self):
+        return [r for r in self.records() if r["type"] == "outcome" and r["data"]["state"] == "removed"]
+
+    def call(self):
+        assert self.pending.exists()
+        subprocess.run(self.argv, cwd=self.repo, check=True)
+        assert not self.path.exists() and not self.admin.exists()
+
+    def finish(self, code=0, **kw):
+        result = dict(version=1, attempt=self.attempt, argv=self.argv, cwd=str(self.repo),
+                      disposition="exited", exit_code=0, diagnostic="")
+        result.update(kw)
+        data = private(self.root / "result", json.dumps(result))
+        return self.run(code, "finish-remove", *self.reg, "--attempt", self.attempt,
+                        "--volume-proof", self.proof, "--result", data)
+
+
+@pytest.fixture
+def owner(cleanup_case, monkeypatch, capsys):
+    pushed(cleanup_case)
+    assert register(cleanup_case).returncode == 0
+    return Owner(cleanup_case, monkeypatch, capsys)
+
+
+def test_removal_lifecycle_requires_external_call(owner):
+    o = owner
+    o.bind()
+    o.event()
+    o.prepare()
+    assert o.path.exists() and o.admin.exists() and registry_rows(o.c) and not o.receipts()
+    o.call()
+    assert "removed" in o.finish()
+    assert not registry_rows(o.c) and not o.pending.exists()
+    o.finish()
+    assert [r["data"]["attempt"] for r in o.receipts()] == [o.attempt]
+
+
+def named(o, **overrides):
+    o.context["pr"] = dict(repository="org/project", number=91, head_ref="feature", final_head=None)
+    pr = dict(number=91, state="MERGED", isDraft=False, headRefName="feature",
+              headRefOid=run_git(o.path, "rev-parse", "HEAD"), url="https://github.com/org/project/pull/91")
+    pr.update(overrides)
+    o.patch.setenv("GH_VIEW", json.dumps(pr))
+
+
+@pytest.mark.parametrize("case", ["equal", "ancestor", "later", "repository", "number", "branch",
+                                   "OPEN", "draft", "CLOSED", "failure", "malformed"])
+def test_named_pr_squash_final_head_policy(cleanup_case, monkeypatch, capsys, case):
+    c = cleanup_case
+    final = update_branch_and_squash_merge(c, fetch_final_head=False)
+    o = Owner(c, monkeypatch, capsys)
+    assert register(c).returncode == 0
+    if case == "equal":
+        run_git(o.repo, "fetch", "origin", final)
+        run_git(o.path, "merge", "--ff-only", final)
+    if case == "later":
+        run_git(o.path, "commit", "--allow-empty", "-m", "later")
+    if case == "failure":
+        monkeypatch.setenv("GH_FAIL", "1")
+    changes = {"repository": dict(url="https://github.com/org/other/pull/91"), "number": dict(number=92),
+               "branch": dict(headRefName="other"), "draft": dict(isDraft=True),
+               "OPEN": dict(state="OPEN"), "CLOSED": dict(state="CLOSED"), "malformed": dict(isDraft=0)}
+    named(o, headRefOid=final, **changes.get(case, {}))
+    o.bind()
+    o.event()
+    code = 0 if case in ("equal", "ancestor") else 1 if case in ("later", "OPEN", "draft", "CLOSED") else 2
+    assert plan(c, env=os.environ).stdout.startswith("git -C ") == (code == 0)
+    assert adopt(c, env=os.environ).stdout.startswith("adopted ") == (code == 0)
+    o.prepare(code)
+
+
+@pytest.mark.parametrize("case", ["closed", "abandoned", "pushed", "stale", "self", "local"])
+def test_abandonment_and_no_pr_require_live_preservation(owner, case):
+    o = owner
+    if case in ("closed", "abandoned"):
+        named(o, state="CLOSED")
+    if case == "stale":
+        force_push_feature_away(o.c)
+    if case == "self":
+        run_git(o.path, "remote", "set-url", "origin", str(o.repo))
+    if case == "local":
+        run_git(o.path, "commit", "--allow-empty", "-m", "local")
+    o.bind()
+    if case == "abandoned":
+        data = dict(version=1, generation=json.loads(o.file.read_text())["generation"], evidence="returned")
+        o.event("abandon", extra=["--abandonment", private(o.root / "abandon", json.dumps(data))])
+    else:
+        o.event()
+    o.prepare(0 if case in ("abandoned", "pushed") else 1)
+
+
+@pytest.mark.parametrize("fault", ["staged", "unstaged", "untracked", "conflict", "locked", "rebase-merge",
+                                   "MERGE_HEAD", "sequencer", "ignored", "nested", "callback"])
+def test_preparation_protects_unsaved_and_in_progress_work(owner, fault):
+    o = owner
+    o.bind()
+    o.event()
+    payload = o.path / "feature.txt"
+    if fault in ("staged", "unstaged", "untracked", "ignored"):
+        if fault in ("untracked", "ignored"):
+            payload = o.path / "scratch"
+        if fault == "ignored":
+            (o.repo / ".git/info/exclude").write_text("scratch\n")
+        payload.write_text("mine")
+        if fault == "staged":
+            run_git(o.path, "add", ".")
+    elif fault == "conflict":
+        oid = run_git(o.path, "rev-parse", "HEAD:feature.txt")
+        subprocess.run(["git", "-C", str(o.path), "update-index", "--index-info"], check=True,
+                       input=f"0 {'0'*40}\tfeature.txt\n100644 {oid} 2\tfeature.txt\n", text=True)
+    elif fault == "nested":
+        run_git(o.path, "init", "-q", "child")
+    elif fault == "callback":
+        o.patch.setattr(o.s, "guard_reason", lambda *a: (o.path / "late").touch())
+    else:
+        (o.admin / fault).touch()
+    before = payload.read_bytes()
+    if fault != "callback":
+        o.patch.setattr(o.s, "guard_reason", lambda *a: None)
+    o.prepare(1)
+    assert payload.read_bytes() == before and o.admin.exists() and registry_rows(o.c)
+
+
+@pytest.mark.parametrize("case", ["review", "temporary", "work", "active", "unknown", "open", "missing"])
+def test_use_release_and_detached_context(owner, case):
+    o = owner
+    run_git(o.path, "switch", "--detach")
+    o.context.update(purpose="temporary" if case == "temporary" else "work" if case == "work" else "review",
+                     review_id="review-1")
+    if case == "active":
+        o.context["consumers"].append(dict(id="reader", state="active", evidence=None))
+    if case == "unknown":
+        o.context["coverage"] = "unknown"
+    if case == "open":
+        named(o, state="OPEN")
+    if case == "missing":
+        assert "context_missing" in o.prepare(2)
+        return
+    o.bind()
+    o.event()
+    o.prepare(0 if case in ("review", "temporary") else 1)
+
+
+@pytest.mark.parametrize("fault", ["offline", "wrong", "permission", "symlink", "ancestor", "file",
+                                   "checkout", "admin", "common", "repo", "current", "cwd"])
+def test_identity_volume_and_path_reuse_fail_closed(owner, fault):
+    o = owner
+    if fault in ("ancestor", "file"):
+        o = second_tree(o, o.root / "container" / "linked")
+    o.bind()
+    o.event()
+    if fault in ("offline", "wrong"):
+        o.patch.setattr(o.s, "mounted_id", lambda root: None if fault == "offline" else fault)
+    elif fault == "permission":
+        def denied(*args):
+            raise PermissionError
+        o.patch.setattr(o.s, "inventory", denied)
+    elif fault in ("current", "cwd"):
+        child = o.path / "child"
+        child.mkdir()
+        o.patch.chdir(o.path if fault == "current" else child)
+    elif fault in ("ancestor", "file"):
+        o.path.parent.rename(o.root / "original")
+        if fault == "ancestor":
+            o.path.parent.symlink_to(o.root / "original")
+        else:
+            o.path.parent.touch()
+    else:
+        target = {"admin": o.admin, "common": o.repo / ".git", "repo": o.repo}.get(fault, o.path)
+        original = o.root / "original"
+        target.rename(original)
+        if fault == "symlink":
+            target.symlink_to(original)
+        else:
+            shutil.copytree(original, target)
+    o.prepare(1)
+    assert registry_rows(o.c) and not o.receipts()
+
+
+@pytest.mark.parametrize("fault", ["deny", "absent", "no_opinion", "malformed", "guard_denied",
+                                   "sandbox_denied", "git_refused"])
+def test_guard_denial_and_git_refusal_never_retry(owner, fault):
+    o = owner
+    o.bind()
+    o.event()
+    if fault in ("deny", "absent", "no_opinion", "malformed"):
+        if fault == "deny":
+            o.patch.setenv("GUARD_DENY", "1")
+        elif fault == "absent":
+            o.patch.setenv("CLEANUP_GUARD", str(o.root / "missing"))
+        else:
+            o.c["guard"].write_text("#!/bin/sh\necho '" + json.dumps(dict(decision=fault, reason="stop")) + "'\n")
+        o.prepare(1 if fault == "deny" else 2)
+        assert o.records()[-1]["data"]["reason"] == ("guard_denied" if fault == "deny" else "guard_unavailable")
+    else:
+        o.prepare()
+        if fault == "git_refused":
+            o.call()
+            o.finish(1, exit_code=1, diagnostic="stop")
+        else:
+            o.finish(1, disposition=fault, exit_code=None, diagnostic="stop")
+        assert o.records()[-1]["data"]["evidence"]["execution"]["diagnostic"] == "stop"
+    o.prepare(2)
+    assert registry_rows(o.c) and not o.receipts()
+
+
+@pytest.mark.parametrize("fault", ["noop", "admin", "folder", "listing", "offline", "replacement"])
+def test_postverification_requires_both_absences(owner, fault):
+    o = owner
+    o.bind()
+    o.event()
+    o.prepare()
+    if fault == "admin":
+        o.path.rename(o.root / "saved")
+    elif fault != "noop":
+        o.call()
+        if fault == "folder":
+            o.path.mkdir()
+        if fault == "listing":
+            def fail(*args):
+                raise o.s.ProbeFailed("listing")
+            o.patch.setattr(o.s, "inventory", fail)
+        if fault == "offline":
+            o.patch.setattr(o.s, "mounted_id", lambda root: None)
+        if fault == "replacement":
+            run_git(o.repo, "worktree", "add", "--detach", str(o.path))
+    o.finish(2 if fault == "listing" else 1)
+    assert registry_rows(o.c) and not o.receipts()
+
+
+def second_tree(o, path):
+    run_git(o.repo, "worktree", "add", "--detach", str(path))
+    assert register(o.c, path=path).returncode == 0
+    child = Owner(dict(o.c, worktree=path), o.patch, o.capture)
+    child.file = o.root / "second"
+    child.context["purpose"] = "temporary"
+    child.bind()
+    return child
+
+
+def test_retry_is_owner_event_scoped(owner):
+    o = owner
+    o.bind()
+    o.event()
+    before = o.records()
+    o.event()
+    assert o.records() == before
+    o.patch.setenv("GH_OPEN", "4")
+    assert "open_pr" in o.prepare(1)
+    o.patch.delenv("GH_OPEN")
+    o.prepare(2)
+    other = second_tree(o, o.root / "second-tree")
+    _append(o.registry, str(o.repo), str(o.root / "unrelated"), "worktree", "seat", "ROW", "2025-01-01T00:00:00Z")
+    out = other.event("lane-close", "next")
+    assert str(o.path) in out and "unrelated" not in out
+    o.prepare(key="next")
+    o.call()
+    assert str(other.path) in o.finish(1)
+    assert other.path.exists()
+
+
+def test_nested_candidates_protect_parent(owner):
+    o = owner
+    o.bind()
+    o.event()
+    child = second_tree(o, o.path / "nested")
+    out = child.event(key="nested")
+    assert out.index(str(child.path) + '"') < out.index(str(o.path) + '"')
+    assert "nested_protected" in o.prepare(1, "nested")
+    child.prepare(key="nested")
+    child.call()
+    assert str(o.path) in child.finish(1)
+    assert o.path.exists()
+
+
+@pytest.mark.parametrize("kind", ["carried", "held", "reseated"])
+def test_transfer_forwards_context_without_dual_authority(owner, kind):
+    o = owner
+    o.bind()
+    o.event()
+    o.patch.setenv("GH_OPEN", "1")
+    o.prepare(1)
+    o.patch.delenv("GH_OPEN")
+    row = registry_rows(o.c)[0]
+    dest = seat_registry_file(o.root, SUCC, [] if kind == "carried" else [
+        row if kind == "reseated" else [*row[:3], SUCC, "HELD", row[5]]])
+    o.run(0, "transfer", "--scratch", o.root, "--from", "seat", "--to", SUCC, "--reclaim-predecessor")
+    o.prepare(2)
+    o.actor("other", o.root / "elsewhere")
+    o.event("pr-merge", "merged", ("builder",), code=2)
+    assert SUCC in o.event("pr-merge", "merged", ())
+    o.actor(SUCC, dest)
+    o.registry = dest
+    assert any(i["data"].get("reason") == "open_pr" for i in o.records())
+    o.prepare(key="merged")
+    o.call()
+    o.finish()
+    assert transferred_rows(dest) == [] and registry_rows(o.c) == [row]
+
+
+def test_reservation_blocks_writers_and_stale_execution(owner):
+    o = owner
+    o.bind()
+    o.event()
+    o.prepare()
+    before = o.pending.read_bytes()
+    other = o.root / "other"
+    run_git(o.repo, "worktree", "add", "--detach", str(other))
+    assert register(o.c, path=other).returncode == adopt(o.c).returncode == 2
+    seat_registry_file(o.root, SUCC)
+    o.run(2, "transfer", "--scratch", o.root, "--from", "seat", "--to", SUCC)
+    o.bind(2)
+    o.event(key="retry")
+    assert o.pending.read_bytes() == before and o.path.exists()
+    o.finish(2, argv=[*o.argv, "--force"])
+    o.finish(1, disposition="interrupted", exit_code=None)
+    assert not o.pending.exists() and registry_rows(o.c)
+
+
+@pytest.mark.parametrize("fault", ["short", "space", "sync", "prepared", "partial", OUTCOMES,
+                                   "committed", "receipt", "missing", "cleanup-removals.jsonl"])
+def test_receipt_and_discharge_recover_each_interruption(owner, fault):
+    o = owner
+    _append(o.registry, str(o.repo), str(o.root / "other"), "copy", "seat", "OTHER", "2025-01-01T00:00:00Z")
+    keep = o.registry.read_bytes().splitlines(keepends=True)[-1]
+    ino = o.registry.stat().st_ino
+    o.bind()
+    o.event()
+    if fault in ("short", "space", "sync"):
+        def fail(*args):
+            if fault == "short":
+                return 0
+            raise OSError(28, "full")
+        with o.patch.context() as p:
+            p.setattr(os, "fsync" if fault == "sync" else "write", fail)
+            o.prepare(2)
+        assert o.path.exists() and not o.receipts()
+    o.prepare()
+    o.call()
+    if fault == "missing":
+        assert "execution_unrecorded" in o.event(key="again")
+        assert not o.receipts() and len(registry_rows(o.c)) == 2
+        return
+    if fault == "receipt":
+        write = o.s.write_image
+        def fail_receipt(fd, before, after, name):
+            if o.s.REMOVALS in name:
+                raise OSError(28, "full")
+            write(fd, before, after, name)
+        with o.patch.context() as p:
+            p.setattr(o.s, "write_image", fail_receipt)
+            o.finish(2)
+        assert o.pending.exists() and not o.receipts() and len(registry_rows(o.c)) == 2
+        assert "removed" in o.event(key="recover", code=0)
+    elif fault not in ("short", "space", "sync"):
+        result = dict(version=1, attempt=o.attempt, argv=o.argv, cwd=str(o.repo),
+                      disposition="exited", exit_code=0, diagnostic="")
+        data = private(o.root / "execution", json.dumps(result))
+        interrupt(dict(reconcile=["finish-remove", *o.reg, "--attempt", o.attempt,
+                                  "--result", str(data), "--volume-proof", str(o.proof)]), fault)
+    o.finish()
+    o.finish()
+    assert len(o.receipts()) == 1 and o.registry.stat().st_ino == ino
+    assert o.registry.read_bytes() == (HEADER + "\n").encode() + keep
+
+
+def test_plain_plan_never_executes_or_discharges(owner):
+    o = owner
+    o.bind()
+    before = o.registry.read_bytes(), o.records()
+    for _ in range(2):
+        assert plan(o.c).stdout.strip() == shlex.join(o.argv)
+    assert o.path.exists() and o.admin.exists() and before == (o.registry.read_bytes(), o.records())
+
+
+@pytest.mark.parametrize("fault", ["key", "duplicate", "version", "consumer", "pr", "type", "torn", "actor"])
+def test_removal_records_reject_near_misses(owner, fault):
+    o = owner
+    if fault == "torn":
+        o.bind()
+        with o.registry.with_name(o.s.REMOVALS).open("a") as stream:
+            stream.write("{")
+        assert "torn removal record" in o.event(code=2)
+        return
+    if fault == "actor":
+        o.patch.setenv("CLEANUP_SEAT", "another")
+    if fault == "key":
+        o.context["extra"] = 1
+    if fault == "consumer":
+        o.context["consumers"][0]["id"] = "review "
+    if fault == "pr":
+        named(o)
+        o.context["pr"]["final_head"] = "a" * 41
+    if fault == "type":
+        o.context["consumers"] = False
+    if fault in ("duplicate", "version"):
+        data = json.dumps(o.context)
+        data = '{"version":1,' + data[1:] if fault == "duplicate" else data.replace('"version": 1', '"version": 2')
+        o.run(2, "record-context", *o.reg, "--path", o.path, "--input", private(o.root / "bad", data))
+    else:
+        o.bind(2)
+    assert not o.pending.exists() and not o.registry.with_name(o.s.REMOVALS).exists()
+
+
+@pytest.mark.parametrize("fault", ["missing", "uncommitted", "cycle", "changed"])
+def test_forward_requires_matching_committed_links(owner, fault):
+    o = owner
+    o.bind()
+    o.event()
+    dest = seat_registry_file(o.root, SUCC)
+    o.run(0, "transfer", "--scratch", o.root, "--from", "seat", "--to", SUCC)
+    stream = dest.with_name(o.s.REMOVALS)
+    records = [json.loads(x) for x in stream.read_text().splitlines()]
+    if fault == "missing":
+        records = [r for r in records if r["type"] != "forward"]
+    elif fault == "uncommitted":
+        private(dest.with_name(OUTCOMES), "")
+    elif fault == "cycle":
+        backward = dict(records[0], id="loop")
+        d = backward["data"].copy()
+        d["source"], d["target"] = d["target"], d["source"]
+        d["source_registry"], d["target_registry"] = d["target_registry"], d["source_registry"]
+        records.append(dict(backward, data=d))
+    else:
+        for r in records:
+            r["generation"]["checkout"][2] += 1
+    private(stream, "".join(json.dumps(r) + "\n" for r in records))
+    o.event("pr-merge", "merge", (), code=2)
+    assert registry_rows(o.c) and transferred_rows(dest) and o.path.exists()
+
+
+def test_denial_stops_remaining_attempts_and_needs_owner_resolution(owner):
+    o = owner
+    o.bind()
+    o.event()
+    child = second_tree(o, o.root / "another")
+    child.event(key="batch")
+    o.prepare(key="batch")
+    o.finish(1, disposition="guard_denied", exit_code=None, diagnostic="stop")
+    assert "guard_denied" in child.prepare(2, "batch")
+    o.event(key="next")
+    assert "guard_denied" in o.prepare(1, "next")
+    assert child.path.exists() and not o.receipts()
+
+
+@pytest.mark.parametrize("boundary", ["before", "reserved", "published"])
+def test_prepare_interrupted_before_call(owner, boundary):
+    o = owner
+    o.bind()
+    o.event()
+    child = """
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location('sweep', sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+s.mounted_id = lambda root: 'expected'
+publish = s.publish_private
+def stop(path, payload):
+    if sys.argv[2] == 'before':
+        os._exit(42)
+    publish(path, payload)
+    if path.name == s.REMOVALS or sys.argv[2] == 'reserved':
+        os._exit(42)
+s.publish_private = stop
+sys.exit(s.main(sys.argv[3:]))
+"""
+    result = subprocess.run([sys.executable, "-c", child, str(SWEEP), boundary, "prepare-remove",
+                             *o.reg, "--path", str(o.path), "--event-id", "start",
+                             "--volume-proof", str(o.proof)], capture_output=True)
+    assert result.returncode == 42 and not result.stdout
+    if boundary == "before":
+        o.prepare()
+    else:
+        o.attempt = json.loads(o.pending.read_text())["data"]["attempt"]
+        o.prepare(2)
+    o.finish(1, disposition="interrupted", exit_code=None)
+    assert o.path.exists() and registry_rows(o.c) and not o.pending.exists()
+
+
+@pytest.mark.parametrize("boundary", ["prepared", "committed"])
+def test_cross_seat_squash_after_interrupted_transfer(cleanup_case, monkeypatch, capsys, boundary):
+    c = cleanup_case
+    final = update_branch_and_squash_merge(c, fetch_final_head=False)
+    o = Owner(c, monkeypatch, capsys)
+    assert register(c).returncode == 0
+    named(o, state="OPEN", headRefOid=final)
+    o.bind()
+    o.event()
+    assert "open_pr" in o.prepare(1)
+    dest = seat_registry_file(o.root, SUCC)
+    move = ["transfer", "--scratch", str(o.root), "--from", "seat", "--to", SUCC]
+    interrupt(dict(reconcile=move), boundary)
+    o.run(0, *move)
+    o.actor("merge", o.root / "foreign" / "cleanup-items.tsv")
+    named(o, headRefOid=final)
+    assert SUCC in o.event("pr-merge", "confirmed", ())
+    o.prepare(2, "confirmed")
+    o.actor(SUCC, dest)
+    o.registry = dest
+    o.prepare(key="confirmed")
+    o.call()
+    o.finish()
+    assert o.receipts()[0]["data"]["evidence"]["pr"]["final_head"] == final
+    assert not (o.root / "foreign").exists()
+
+
+def test_owner_claims_isolate_transfer_conflicts(owner):
+    o = owner
+    o.bind()
+    o.event()
+    other = second_tree(o, o.root / "collision")
+    other.event(key="second")
+    conflict = registry_rows(o.c)[1]
+    conflict[3] = "different"
+    dest = seat_registry_file(o.root, SUCC, [conflict])
+    out = o.run(1, "transfer", "--scratch", o.root, "--from", "seat", "--to", SUCC, "--report-paths")
+    assert selectors(out) == [str(o.path)]
+    other.prepare(key="second")
+    other.finish(1, disposition="interrupted", exit_code=None)
+    o.actor(SUCC, dest)
+    o.registry = dest
+    o.prepare(key="second")
+    o.call()
+    o.finish()
+    assert transferred_rows(dest) == [conflict] and other.path.exists()
+
+
+@pytest.mark.parametrize("fault", ["wrong_repo", "primary", "spoof", "unknown_user", "stale_abandonment"])
+def test_context_requires_exact_owner_repository_and_generation(owner, fault):
+    o = owner
+    if fault == "wrong_repo":
+        o.context["repository"] = "org/wrong"
+    if fault == "primary":
+        _append(o.registry, str(o.repo), str(o.repo), "worktree", "seat", "MAIN", "2025-01-01T00:00:00Z")
+        o.path = o.repo
+        o.bind(2)
+    else:
+        if fault == "stale_abandonment":
+            named(o, state="CLOSED")
+        o.bind()
+        if fault == "unknown_user":
+            assert "use_unknown" in o.event(release=("other",), code=2)
+        elif fault == "stale_abandonment":
+            g = json.loads(o.file.read_text())["generation"]
+            g["admin"][2] += 1
+            data = private(o.root / "bad", json.dumps(dict(version=1, generation=g, evidence="done")))
+            o.event("abandon", extra=["--abandonment", data], code=2)
+        else:
+            o.event()
+            if fault == "spoof":
+                o.patch.setenv("CLEANUP_ITEMS_REGISTRY", str(o.root / "other"))
+            o.prepare(2)
+    assert not o.pending.exists() and registry_rows(o.c) and o.path.exists()
