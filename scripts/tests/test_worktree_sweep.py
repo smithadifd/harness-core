@@ -3102,6 +3102,10 @@ def test_removal_lifecycle_requires_external_call(owner):
     o.event()
     o.prepare()
     assert o.path.exists() and o.admin.exists() and registry_rows(o.c) and not o.receipts()
+    assert "postverify_failed" in o.finish(1)
+    assert o.path.exists() and o.admin.exists() and registry_rows(o.c) and not o.receipts()
+    o.event(key="retry")
+    o.prepare(key="retry")
     o.call()
     assert "removed" in o.finish()
     assert not registry_rows(o.c) and not o.pending.exists()
@@ -3191,7 +3195,11 @@ def test_preparation_protects_unsaved_and_in_progress_work(owner, fault):
     before = payload.read_bytes()
     if fault != "callback":
         o.patch.setattr(o.s, "guard_reason", lambda *a: None)
-    o.prepare(1)
+    output = o.prepare(1)
+    if fault == "ignored":
+        assert "ignored_unknown" in output
+    if fault == "nested":
+        assert "nested_protected" in output
     assert payload.read_bytes() == before and o.admin.exists() and registry_rows(o.c)
 
 
@@ -3291,14 +3299,19 @@ def test_postverification_requires_both_absences(owner, fault):
         if fault == "folder":
             o.path.mkdir()
         if fault == "listing":
-            def fail(*args):
-                raise o.s.ProbeFailed("listing")
-            o.patch.setattr(o.s, "inventory", fail)
+            read = o.s.report_git
+            def incomplete(repo, *args, **kwargs):
+                if args[:2] == ("worktree", "list"):
+                    return ""
+                return read(repo, *args, **kwargs)
+            o.patch.setattr(o.s, "report_git", incomplete)
         if fault == "offline":
             o.patch.setattr(o.s, "mounted_id", lambda root: None)
         if fault == "replacement":
             run_git(o.repo, "worktree", "add", "--detach", str(o.path))
-    o.finish(2 if fault == "listing" else 1)
+    output = o.finish(2 if fault == "listing" else 1)
+    if fault in ("admin", "folder"):
+        assert ("git_metadata_remaining" if fault == "admin" else "unknown_data") in output
     assert registry_rows(o.c) and not o.receipts()
 
 
@@ -3345,6 +3358,9 @@ def test_nested_candidates_protect_parent(owner):
     child.call()
     assert str(o.path) in child.finish(1)
     assert o.path.exists()
+    run_git(o.path, "init", "-q", "unknown")
+    o.event(key="again")
+    assert "nested_protected" in o.prepare(1, "again")
 
 
 @pytest.mark.parametrize("kind", ["carried", "held", "reseated"])
@@ -3500,6 +3516,9 @@ def test_forward_requires_matching_committed_links(owner, fault):
             r["generation"]["checkout"][2] += 1
     private(stream, "".join(json.dumps(r) + "\n" for r in records))
     o.event("pr-merge", "merge", (), code=2)
+    if fault == "missing":
+        o.actor(SUCC, dest)
+        assert "recovery_required" in o.prepare(2)
     assert registry_rows(o.c) and transferred_rows(dest) and o.path.exists()
 
 
@@ -3625,3 +3644,17 @@ def test_context_requires_exact_owner_repository_and_generation(owner, fault):
                 o.patch.setenv("CLEANUP_ITEMS_REGISTRY", str(o.root / "other"))
             o.prepare(2)
     assert not o.pending.exists() and registry_rows(o.c) and o.path.exists()
+
+
+def test_bound_reconciliation_requires_original_volume(owner):
+    o = owner
+    o.bind()
+    o.event()
+    o.prepare()
+    o.call()
+    o.event(key="missing-result")
+    other = dict(o.volume, id="replacement")
+    private(o.proof, json.dumps(dict(version=1, volumes=[other])))
+    o.patch.setattr(o.s, "mounted_id", lambda root: "replacement")
+    result = o.run(1, "reconcile-gone", *o.reg, "--volume-proof", o.proof)
+    assert "identity_changed" in result and registry_rows(o.c) and not o.receipts()
