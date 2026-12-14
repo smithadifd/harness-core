@@ -44,6 +44,7 @@ import tempfile
 import time
 import urllib.parse
 import uuid
+from xml.parsers.expat import ExpatError
 
 HEADER = "repo\tpath\tkind\tseat\trow\tcreated_at"
 STAMP = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
@@ -1269,7 +1270,7 @@ def observe(row, volumes, cache):
     try:
         if root is None or mounted_id(root) != volumes[root]:
             return "volume_unverified", evidence
-    except (OSError, subprocess.TimeoutExpired, plistlib.InvalidFileException, ValueError):
+    except (OSError, subprocess.TimeoutExpired, plistlib.InvalidFileException, ExpatError, ValueError):
         return "volume_unverified", evidence
     evidence["volume"] = [root, volumes[root]]
     try:
