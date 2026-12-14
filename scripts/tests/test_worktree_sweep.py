@@ -724,6 +724,176 @@ os.execv({shutil.which('git')!r}, sys.argv)
     pytest.fail("add never entered")
 
 
+def pending_add(c, monkeypatch, *, checkout=True):
+    s = load_sweep()
+    with monkeypatch.context() as m:
+        if checkout:
+            m.setattr(s, "live_identity", lambda row: (_ for _ in ()).throw(OSError("stop")))
+        else:
+            m.setattr(s, "run_add", lambda *args: False)
+        assert s.main(creation(c)) == 2
+    assert not registry_rows(c)
+    return c["repo"].parent / "build"
+
+
+@pytest.mark.parametrize("case", ["match", "owner", "branch", "head", "guard"])
+def test_adopt_interrupted_add(cleanup_case, monkeypatch, case):
+    c = cleanup_case
+    tree = pending_add(c, monkeypatch)
+    before = births(c).read_bytes()
+    if case == "branch":
+        run_git(tree, "branch", "-m", "different")
+    if case == "head":
+        run_git(tree, "commit", "--allow-empty", "-m", "changed")
+        run_git(tree, "push", "-u", "origin", "build")
+    if case == "guard":
+        c["env"]["GUARD_DENY"] = "1"
+    args = creation(c, "verify-registration", seat="foreign" if case == "owner" else "seat")
+    result = invoke(c, "register", "--adopt-legacy", "--kind", "worktree", *args[1:])
+    if case == "match":
+        assert result.stdout.startswith("adopted "), "matching intent not adopted"
+        data = registration(invoke(c, *args), provenance="observed-legacy")
+        assert registry_rows(c) == [data["claim"]] and births(c).read_bytes().startswith(before)
+    else:
+        assert not registry_rows(c) and before == births(c).read_bytes(), f"adopted despite {case}"
+        assert tree.exists()
+
+
+@pytest.mark.parametrize("case", ["absent", "registered", "foreign", "ancestor"])
+def test_abandon_interrupted_add(cleanup_case, monkeypatch, case):
+    c = cleanup_case
+    tree = pending_add(c, monkeypatch, checkout=case == "registered")
+    if case == "registered":
+        tree.rename(tree.with_name("saved"))
+    if case == "ancestor":
+        entries = events(c)
+        for entry in entries:
+            entry["destination"]["ancestor"]["inode"] += 1
+        births(c).write_text("".join(json.dumps(e) + "\n" for e in entries))
+    before = births(c).read_bytes()
+    args = creation(c, "verify-registration", seat="foreign" if case == "foreign" else "seat")
+    result = invoke(c, "register", "--adopt-legacy", "--kind", "worktree", *args[1:])
+    assert not registry_rows(c) and not tree.exists()
+    if case != "absent":
+        assert births(c).read_bytes() == before, f"abandoned despite {case}"
+        return
+    assert result.stdout.startswith("abandoned "), "absent intent not abandoned"
+    target = seat_registry_file(tree.parent, "next")
+    assert run_transfer(tree.parent, pred="seat", succ="next").returncode == 0
+    assert not births(dict(c, registry=target)).exists(), "abandoned attempt carried"
+    registration(invoke(c, *creation(c)), True)
+
+
+@pytest.mark.parametrize("case", ["corrected", "foreign", "changed"])
+def test_correct_failed_add(cleanup_case, case):
+    c = cleanup_case
+    run_git(c["repo"], "branch", "build")
+    assert invoke(c, *creation(c)).returncode == 2
+    assert events(c)[-1]["reason"] == "git_add_failed"
+    if case == "changed":
+        common = c["repo"] / ".git"
+        common.rename(c["repo"] / "saved")
+        shutil.copytree(c["repo"] / "saved", common)
+    before = births(c).read_bytes()
+    result = invoke(c, *creation(c, seat="other" if case == "foreign" else "seat")[:-2])
+    if case == "corrected":
+        assert result.returncode == 0, "corrected add blocked"
+        data = registration(result, True)
+        assert registry_rows(c) == [data["claim"]] and births(c).read_bytes().startswith(before)
+        assert not events(c)[-1]["request"]["new_branch"]
+    else:
+        assert result.returncode == 2 and births(c).read_bytes() == before, f"retried despite {case}"
+        assert not (c["tmp"] / "build").exists()
+
+
+@pytest.mark.parametrize("case", ["dirty", "head", "branch"])
+def test_post_checkout_change(cleanup_case, case):
+    c = cleanup_case
+    hook = c["repo"] / ".git/hooks/post-checkout"
+    hook.write_text("#!/bin/sh\n" + {"dirty": "touch unexpected", "head": "git commit --allow-empty -m changed",
+                                     "branch": "git branch -m changed"}[case] + "\n")
+    hook.chmod(0o700)
+    result = invoke(c, *creation(c))
+    assert result.returncode == 2 and "identity_changed" in result.stderr, f"accepted {case} hook"
+    assert (c["tmp"] / "build").exists() and not registry_rows(c)
+
+
+def test_git_add_closes_inheritable_lock(cleanup_case, monkeypatch):
+    c, s = cleanup_case, load_sweep()
+    lock = s.lock_registry
+
+    def inheritable(fd, *args):
+        lock(fd, *args)
+        os.set_inheritable(fd, True)
+
+    monkeypatch.setattr(s, "lock_registry", inheritable)
+    wrapper = c["tmp"] / "bin/git"
+    wrapper.write_text(f"""#!{sys.executable}
+import os, sys
+if 'add' in sys.argv:
+    for fd in range(3, 1024):
+        try:
+            info = os.fstat(fd)
+        except OSError:
+            continue
+        if os.path.samestat(info, os.stat({str(c['registry'])!r})):
+            sys.exit(71)
+os.execv({shutil.which('git')!r}, sys.argv)
+""")
+    wrapper.chmod(0o700)
+    monkeypatch.setenv("PATH", c["env"]["PATH"])
+    assert s.main(creation(c)) == 0, "Git inherited registry lock"
+
+
+def test_creation_destination_rechecked(cleanup_case, monkeypatch):
+    c, s = cleanup_case, load_sweep()
+    persist = s.persist_intent
+
+    def race(store, event):
+        persist(store, event)
+        Path(event["claim"][1]).mkdir()
+
+    monkeypatch.setattr(s, "persist_intent", race)
+    assert s.main(creation(c)) == 2, "occupied destination reached add"
+    assert not run_git(c["repo"], "branch", "--list", "build")
+
+
+def test_validate_unrelated_missing_claim(cleanup_case):
+    c = cleanup_case
+    registration(invoke(c, *creation(c)), True)
+    c["registry"].write_text(HEADER + "\n")
+    assert invoke(c, *creation(c, "validate-state")).returncode == 2, "orphan binding validated"
+
+
+def test_reuse_checks_live_branch(cleanup_case):
+    c = cleanup_case
+    registration(invoke(c, *creation(c)), True)
+    run_git(c["tmp"] / "build", "branch", "-m", "changed")
+    assert invoke(c, *creation(c)).returncode == 2, "wrong branch reused"
+
+
+def test_creation_backlink_alias(cleanup_case):
+    c = cleanup_case
+    registration(invoke(c, *creation(c)), True)
+    alias = c["tmp"] / "alias"
+    alias.symlink_to(c["tmp"] / "build")
+    (c["repo"] / ".git/worktrees/build/gitdir").write_text(str(alias / ".git") + "\n")
+    result = invoke(c, *creation(c, "verify-registration"))
+    assert result.returncode == 2, "noncanonical backlink verified"
+
+
+def test_local_safety_rechecks_binding(cleanup_case):
+    c, s = cleanup_case, load_sweep()
+    registration(invoke(c, *creation(c)), True)
+    with s.registration_store(str(c["registry"]), False) as store:
+        row, = store.rows
+        gitfile = Path(row[1]) / ".git"
+        gitfile.rename(gitfile.with_name("saved"))
+        gitfile.write_bytes(gitfile.with_name("saved").read_bytes())
+        g = {"volume": {"root": row[1], "id": "fixture"}}
+        assert s.local_safety_reason(store, row, g, {}, {}) == "identity_changed", "binding not rechecked"
+
+
 def test_create_intent_is_durable_before_git(cleanup_case):
     c = cleanup_case
     child, release = pause_add(c)
@@ -1722,6 +1892,43 @@ def transferred_rows(registry: Path) -> list[list[str]]:
     return [line.split("\t") for line in lines[1:]]
 
 
+@pytest.mark.parametrize("boundary", ["normal", "prepared", "source", "committed"])
+def test_transfer_revokes_creation_owner(cleanup_case, boundary):
+    c = cleanup_case
+    root = c["repo"].parent
+    first = registration(invoke(c, *creation(c)), True)
+    other = dict(c, registry=seat_registry_file(root, "next"))
+    move = ["transfer", "--scratch", str(root), "--from", "seat", "--to", "next"]
+    if boundary != "normal":
+        interrupt(dict(reconcile=move), "committed" if boundary == "source" else boundary,
+                  c["registry"] if boundary == "source" else other["registry"])
+    if boundary == "committed":
+        registration(invoke(other, *creation(other, seat="next")))
+    else:
+        assert invoke(c, *move).returncode == 0
+    for verb in ("verify-registration", "create"):
+        result = invoke(c, *creation(c, verb))
+        assert result.returncode == 2 and "owner_mismatch" in result.stderr, "predecessor still verifies"
+    data = registration(invoke(other, *creation(other, "verify-registration", seat="next")))
+    assert data["attempt"] == first["attempt"]
+    outgoing = json.loads(c["registry"].with_name(OUTCOMES).read_text().splitlines()[-1])
+    incoming = json.loads(other["registry"].with_name(OUTCOMES).read_text().splitlines()[-1])
+    assert outgoing["transaction"] == incoming["transaction"], "transfer transaction split"
+    assert outgoing["creation"]["attempt"] == first["attempt"], "missing outgoing association"
+    seat_registry_file(root, "third")
+    assert run_transfer(root, pred="seat", succ="third").returncode == 1, "second successor acquired"
+
+
+def test_transferred_pending_cannot_resume_as_creator(cleanup_case, monkeypatch):
+    c = cleanup_case
+    root = pending_add(c, monkeypatch, checkout=False).parent
+    other = dict(c, registry=seat_registry_file(root, "next"))
+    assert run_transfer(root, pred="seat", succ="next").returncode == 0
+    result = invoke(other, *creation(other))
+    assert result.returncode == 2 and "owner_mismatch" in result.stderr, "pending association ignored"
+    assert not (root / "build").exists()
+
+
 @pytest.mark.parametrize("kind", ["carried", "held", "reseated", "conflict"])
 def test_transfer_preserves_creation_generation(cleanup_case, kind):
     c = cleanup_case
@@ -2514,7 +2721,7 @@ def test_infrastructure_failure_is_not_path_isolation(transfer_case, fault, caps
         assert (c["pred"].read_bytes(), target.read_bytes()) == before
 
 
-def interrupt(c, boundary):
+def interrupt(c, boundary, registry=None):
     child = """
 import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("sweep", sys.argv[1])
@@ -2525,7 +2732,7 @@ at = sys.argv[2]
 publish, write = s.publish_journal, s.write_image
 def journal(*args):
     publish(*args)
-    if args[-1]["state"] == at:
+    if args[-1]["state"] == at and (not sys.argv[3] or args[-1]["registry"] == sys.argv[3]):
         os._exit(42)
 def image(fd, before, after, name):
     if at == "partial" and "registry" in name:
@@ -2537,9 +2744,9 @@ def image(fd, before, after, name):
     if at in name:
         os._exit(42)
 s.publish_journal, s.write_image = journal, image
-sys.exit(s.main(sys.argv[3:]))
+sys.exit(s.main(sys.argv[4:]))
 """
-    result = subprocess.run([sys.executable, "-c", child, str(SWEEP), boundary, *c["reconcile"]])
+    result = subprocess.run([sys.executable, "-c", child, str(SWEEP), boundary, registry or "", *c["reconcile"]])
     assert result.returncode == 42
 
 
