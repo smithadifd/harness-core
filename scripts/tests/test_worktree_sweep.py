@@ -1908,6 +1908,71 @@ def test_reconcile_gone_discharges_exact_claim_and_reruns(lifecycle, verb, capsy
             assert transferred_rows(c["dst"]) == []
 
 
+def test_verified_absence_preserves_owner_conflict(lifecycle, capsys):
+    c = lifecycle
+    src, dst = c["registry"], c["dst"]
+    dst.write_text(dst.read_text().replace(f"\t{SUCC}\t", "\tother\t"))
+    before = src.read_bytes(), dst.read_bytes()
+    status = c["sweep"].main(c["transfer"])
+    assert (src.read_bytes(), dst.read_bytes()) == before, "owner conflict lost a claim"
+    assert status == 1
+    output = capsys.readouterr().out
+    assert not selectors(output)
+    assert results(output)[0]["reason"] == "owner_mismatch"
+
+
+def test_reconcile_seat_keeps_copy(lifecycle):
+    c = lifecycle
+    assert c["sweep"].main(["reconcile-gone", "--registry", str(c["registry"]),
+                            "--seat", "seat", "--volume-proof", str(c["proof"])]) == 0
+    assert transferred_rows(c["registry"]) == [list(c["keep"])], "seat reconciliation lost copy"
+
+
+def test_source_rechecks_absence_after_target_commit(lifecycle, monkeypatch, capsys):
+    c = lifecycle
+    sweep = c["sweep"]
+    before = c["registry"].read_bytes(), c["provenance"].read_bytes()
+    publish = sweep.publish_journal
+
+    def reinstate(path, data):
+        publish(path, data)
+        if data["registry"] == str(c["dst"]) and data["state"] == "committed":
+            c["gone"].mkdir()
+
+    monkeypatch.setattr(sweep, "publish_journal", reinstate)
+    status = sweep.main(c["transfer"])
+    assert c["gone"].is_dir()
+    assert (c["registry"].read_bytes(), c["provenance"].read_bytes()) == before, "source lost a row"
+    assert status == 1
+    output = capsys.readouterr().out
+    assert not selectors(output)
+    assert results(output)[0]["reason"] == "identity_changed"
+
+
+def test_reconcile_refuses_nested_device(lifecycle, monkeypatch, capsys):
+    c = lifecycle
+    nested = c["gone"].parent / "nested"
+    nested.mkdir()
+    path = str(nested / "missing")
+    _append(c["registry"], c["row"][0], path, *c["row"][2:])
+    before = c["registry"].read_bytes()
+    parent = nested.stat()
+    fstat = os.fstat
+
+    def nested_device(fd):
+        info = fstat(fd)
+        if os.path.samestat(info, parent):
+            return os.stat_result((*info[:2], info.st_dev + 1, *info[3:]))
+        return info
+
+    monkeypatch.setattr(os, "fstat", nested_device)
+    args = [path if arg == str(c["gone"]) else arg for arg in c["reconcile"]]
+    status = c["sweep"].main(args)
+    assert c["registry"].read_bytes() == before, "outer volume authorized nested discharge"
+    assert status == 1
+    assert "absence_unverified" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("fault", ["missing", "offline", "wrong", "prefix", "error"])
 def test_gone_requires_expected_volume_identity(lifecycle, fault, monkeypatch, capsys):
     c = lifecycle
@@ -2040,10 +2105,11 @@ def test_admin_swap_isolates_only_changed_claim(lifecycle, monkeypatch, capsys, 
             interrupt(dict(c, reconcile=args), "prepared")
             before = c["registry"].read_bytes(), c["dst"].read_bytes()
             swap()
-            assert sweep.main(args) == 2
-            output = capsys.readouterr()
-            assert not output.out and "recovery_required" in output.err
-            assert (c["registry"].read_bytes(), c["dst"].read_bytes()) == before
+            assert sweep.main(args) == 0
+            assert selectors(capsys.readouterr().out) == [str(c["gone"]), str(c["worktree"])]
+            assert c["registry"].read_bytes() == before[0]
+            assert c["dst"].read_bytes().startswith(before[1])
+            assert not (c["dst"].parent / TXN).exists()
             return
         monkeypatch.setattr(sweep, "publish_journal", after_prepare)
         assert sweep.main(args) == 1
@@ -2141,6 +2207,42 @@ sys.exit(s.main(sys.argv[3:]))
 """
     result = subprocess.run([sys.executable, "-c", child, str(SWEEP), boundary, *c["reconcile"]])
     assert result.returncode == 42
+
+
+@pytest.mark.parametrize("boundary", ["prepared", "committed"])
+def test_transfer_recovers_after_checkout_removed(lifecycle, boundary):
+    c = lifecycle
+    tree = c["gone"].parent / "temporary"
+    run_git(c["repo"], "worktree", "add", "--detach", str(tree))
+    _append(c["registry"], c["row"][0], str(tree), *c["row"][2:])
+    source = c["registry"].read_bytes()
+    dst = c["dst"]
+    before = dst.read_bytes()
+    args = c["transfer"][:-2]  # No volume proof: retry must carry the missing claim.
+    interrupt(dict(c, reconcile=args), boundary)
+    journal = dst.parent / TXN
+    assert journal.is_file()
+    run_git(c["repo"], "worktree", "remove", str(tree))
+
+    assert c["sweep"].main(args) == 0, "checkout removal wedged transfer recovery"
+    assert not journal.exists()
+    assert c["registry"].read_bytes() == source
+    carried = transferred_rows(dst)[-1]
+    assert re.fullmatch(STAMP_RE, carried[-1])
+    expected = "\t".join((c["row"][0], str(tree), "worktree", SUCC, "ROW", carried[-1]))
+    assert dst.read_bytes() == before + (expected + "\n").encode()
+
+    successor = dict(c, registry=dst)
+    planned = plan(successor)
+    assert planned.returncode == 0
+    assert planned.stdout == f"gone {c['gone']}\ngone {tree}\n"
+    pushed(c)
+    assert register(successor).returncode == 0
+    registered = dst.read_bytes()
+    result = adopt(successor)
+    assert result.returncode == 0 and "already registered" in result.stdout
+    assert dst.read_bytes() == registered
+    assert c["registry"].read_bytes() == source
 
 
 @pytest.mark.parametrize("boundary", ["prepared", "inherited-roots", "partial", OUTCOMES, "committed"])
