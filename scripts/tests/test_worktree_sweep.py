@@ -1397,8 +1397,10 @@ def seat_registry_file(scratch: Path, label: str, rows=()) -> Path:
 
 def run_transfer(scratch: Path, *, pred: str = PRED, succ: str = SUCC,
                  successor_scratch: Path | None = None, caller_registry: str | None = None,
-                 report_paths: bool = False, env=None):
+                 report_paths: bool = False, env=None, reclaim=False):
     argv = [sys.executable, str(SWEEP), "transfer", "--scratch", str(scratch), "--from", pred, "--to", succ]
+    if reclaim:
+        argv.append("--reclaim-predecessor")
     if successor_scratch is not None:
         argv.extend(["--successor-scratch", str(successor_scratch)])
     if caller_registry is not None:
@@ -1439,7 +1441,7 @@ def test_transfer_reseats_only_worktree_rows_and_is_idempotent(transfer_case):
     before_pred = case["pred"].read_bytes()
     result = run_transfer(case["scratch"])
     assert result.returncode == 0, result.stderr
-    assert result.stdout == f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n"
+    assert f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n" in result.stdout
     rows = transferred_rows(case["succ"])
     assert [item[:5] for item in rows] == [
         [repo, path, "worktree", SUCC, row] for repo, path, _, _, row, _ in case["owned"]
@@ -1452,7 +1454,7 @@ def test_transfer_reseats_only_worktree_rows_and_is_idempotent(transfer_case):
     after_first = case["succ"].read_bytes()
     again = run_transfer(case["scratch"])
     assert again.returncode == 0, again.stderr
-    assert again.stdout == f"cleanup_transfer: 0 rows from {PRED} to {SUCC}\n"
+    assert f"cleanup_transfer: 0 rows from {PRED} to {SUCC}\n" in again.stdout
     assert case["succ"].read_bytes() == after_first
 
 
@@ -1462,7 +1464,7 @@ def test_transfer_follows_a_chain_of_handoffs(transfer_case):
     third = seat_registry_file(case["scratch"], "seat-c")
     result = run_transfer(case["scratch"], pred=SUCC, succ="seat-c")
     assert result.returncode == 0, result.stderr
-    assert result.stdout == f"cleanup_transfer: 2 rows from {SUCC} to seat-c\n"
+    assert f"cleanup_transfer: 2 rows from {SUCC} to seat-c\n" in result.stdout
     assert [item[:5] for item in transferred_rows(third)] == [
         [repo, path, "worktree", "seat-c", row] for repo, path, _, _, row, _ in case["owned"]
     ]
@@ -1484,19 +1486,57 @@ def test_transfer_skips_rows_the_predecessor_does_not_own(tmp_path: Path):
     assert succ.read_bytes() == before
 
 
-def test_transfer_refuses_a_conflicting_successor_row(transfer_case):
-    case = transfer_case
-    repo, path, _, _, _, stamp = case["owned"][1]
-    case["succ"].write_text(
-        HEADER + "\n" + "\t".join((repo, path, "worktree", SUCC, "OTHER", stamp)) + "\n",
-        encoding="utf-8",
-    )
-    before = case["succ"].read_bytes()
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 2
-    assert "cleanup_transfer refused: successor registry" in result.stderr
-    assert "already registered with different ownership" in result.stderr
-    assert case["succ"].read_bytes() == before
+def results(output):
+    return [json.loads(line.partition(": ")[2]) for line in output.splitlines()
+            if line.startswith("cleanup_transfer_result: ")]
+
+
+def selectors(output):
+    return [line.partition(": ")[2] for line in output.splitlines()
+            if line.startswith("cleanup_transfer_path: ")]
+
+
+def test_transfer_held_path_carries_rest(transfer_case):
+    c = transfer_case
+    row = c["owned"][1]
+    _append(c["succ"], *row[:3], SUCC, "OTHER", "2024-01-01T00:00:00Z")
+    source, held = c["pred"].read_bytes(), c["succ"].read_bytes()
+    for state in ("carried", "held"):
+        done = run_transfer(c["scratch"], report_paths=True)
+        assert done.returncode == 0, done.stderr
+        assert [r["state"] for r in results(done.stdout)] == [state, "held"]
+        assert selectors(done.stdout) == [r[1] for r in c["owned"]]
+        assert c["succ"].read_bytes().startswith(held)
+        assert len(transferred_rows(c["succ"])) == 2
+        assert c["pred"].read_bytes() == source
+        if state == "carried":
+            first = c["succ"].read_bytes()
+        else:
+            assert c["succ"].read_bytes() == first
+
+
+@pytest.mark.parametrize("mode,mismatch", [(True, False), (False, False), (True, True)])
+def test_predecessor_repair_requires_exact_source_and_mode(transfer_case, mode, mismatch):
+    c = transfer_case
+    row = list(c["owned"][0])
+    if mismatch:
+        row[5] = "2020-02-01T00:00:00Z"
+    _append(c["succ"], *row)
+    source = c["pred"].read_bytes()
+    repair = mode and not mismatch
+    for attempt in range(2):
+        call = run_transfer(c["scratch"], reclaim=mode, report_paths=True)
+        assert call.returncode == (0 if repair else 1), call.stderr
+        result = results(call.stdout)[0]
+        if repair:
+            assert result["state"] == ("held" if attempt else "reseated")
+            row[3] = SUCC
+        else:
+            assert result["reason"] == ("predecessor_row_mismatch" if mismatch else "retirement_unproven")
+        assert selectors(call.stdout) == [r[1] for r in c["owned"][int(not repair):]]
+        rows = transferred_rows(c["succ"])
+        assert len(rows) == 2 and rows[0] == row and rows[1][3] == SUCC
+        assert c["pred"].read_bytes() == source
 
 
 def _mode_0644(case):
@@ -1572,7 +1612,7 @@ def test_transferred_row_matches_the_guard_grammar_and_plans_for_the_successor(c
 
     result = run_transfer(scratch, pred="seat", succ="seat-next", env=case["env"])
     assert result.returncode == 0, result.stderr
-    assert result.stdout == "cleanup_transfer: 1 rows from seat to seat-next\n"
+    assert "cleanup_transfer: 1 rows from seat to seat-next\n" in result.stdout
     lines = succ.read_text(encoding="utf-8").split("\n")
     assert lines[0] == HEADER and lines[-1] == "" and len(lines) == 3, lines
     fields = lines[1].split("\t")
@@ -1602,7 +1642,7 @@ def test_transfer_matching_caller_registry_reports_all_carried_paths(transfer_ca
             case["scratch"], caller_registry=str(case["succ"]), report_paths=True,
         )
         assert result.returncode == 0, result.stderr
-        assert result.stdout.splitlines() == [
+        assert result.stdout.splitlines()[-3:] == [
             f"cleanup_transfer: {count} rows from {PRED} to {SUCC}",
             *(f"cleanup_transfer_path: {row[1]}" for row in case["owned"]),
         ]
@@ -1680,22 +1720,52 @@ def test_plan_path_selector_intersects_seat_and_accepts_repeated_paths(cleanup_c
     ], "path selection must intersect seat ownership and exclude unselected rows"
 
 
-def test_transfer_refuses_a_copy_row_already_holding_an_inherited_path(transfer_case):
-    case = transfer_case
-    repo, path, _, _, _, stamp = case["owned"][1]
-    case["succ"].write_text(
-        HEADER + "\n" + "\t".join((repo, path, "copy", SUCC, "ROW9", stamp)) + "\n",
-        encoding="utf-8",
-    )
-    before = case["succ"].read_bytes()
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert result.stdout == ""
-    assert (
-        f"worktree-sweep: cleanup_transfer refused: successor registry {case['succ']}: "
-        f"{path} already registered with different ownership (copy row ROW9 of {SUCC})"
-    ) in result.stderr, result.stderr
-    assert case["succ"].read_bytes() == before
+@pytest.mark.parametrize("index,value,reason", [
+    (0, "/different", "repository_mismatch"), (2, "copy", "kind_mismatch"),
+    (3, "unrelated", "owner_mismatch"), (4, "wrong", "predecessor_row_mismatch"),
+])
+@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("reverse", [False, True])
+def test_transfer_isolates_each_conflict(transfer_case, index, value, reason, position, reverse):
+    c = transfer_case
+    rows = c["owned"]
+    rows.append((rows[0][0], str(c["scratch"] / "third"), *rows[0][2:]))
+    collision = list(rows[position])
+    collision[index] = value
+    if reverse:
+        rows.reverse()
+    c["pred"].write_text(HEADER + "\n" + "".join("\t".join(row) + "\n" for row in rows))
+    _append(c["succ"], *collision)
+    source, target = c["pred"].read_bytes(), c["succ"].read_bytes()
+    done = run_transfer(c["scratch"], report_paths=True, reclaim=True)
+    assert done.returncode == 1, done.stderr
+    safe = [r[1] for r in rows if r[1] != collision[1]]
+    assert selectors(done.stdout) == safe
+    assert [r[1] for r in transferred_rows(c["succ"])] == [collision[1], *safe]
+    assert c["pred"].read_bytes() == source and c["succ"].read_bytes().startswith(target)
+    outcomes = results(done.stdout)
+    assert [r["source"] for r in outcomes] == list(map(list, rows))
+    assert [(r["target"], r["reason"]) for r in outcomes if r["state"] == "conflict"] == [(collision, reason)]
+
+
+def test_partial_selectors_and_mixed_kind_plan(transfer_case):
+    c = transfer_case
+    a, b = c["owned"]
+    _append(c["succ"], *a[:3], SUCC, *a[4:])
+    _append(c["succ"], *b)
+    for name in ("new", "collision"):
+        add_owned_row(c, c["base"] / name)
+    _append(c["succ"], a[0], str(c["base"] / "collision"), "copy", SUCC, *a[4:])
+    done = run_transfer(c["scratch"], report_paths=True, reclaim=True)
+    assert done.returncode == 1, done.stderr
+    expected = [a[1], b[1], str(c["base"] / "new")]
+    assert selectors(done.stdout) == expected
+    plan_result = subprocess.run([sys.executable, str(SWEEP), "plan", "--registry", str(c["succ"]),
+                                  "--seat", SUCC], text=True, capture_output=True, check=True)
+    assert plan_result.stdout.splitlines() == ["gone " + p for p in expected]
+    c["pred"].write_text(HEADER + "\n")
+    add_owned_row(c, c["base"] / "collision")
+    assert selectors(run_transfer(c["scratch"], report_paths=True).stdout) == []
 
 
 def _append(registry: Path, *fields: str) -> None:
@@ -1775,9 +1845,326 @@ def test_transfer_refuses_a_malformed_row_of_any_kind_by_name(transfer_case, spo
     assert case["succ"].read_bytes() == before
 
 
-# --- transfer carries only rows under the predecessor's own roots --------
+TXN = "cleanup-registry-txn.json"
+OUTCOMES = "cleanup-transitions.jsonl"
 
-LANE_ROOTS_HEADER = "path\trepo\tbranch\tcreated_at\n"
+
+def private(path, text):
+    path.write_text(text)
+    path.chmod(0o600)
+    return path
+
+
+@pytest.fixture
+def lifecycle(cleanup_case, monkeypatch):
+    c = cleanup_case
+    root = c["tmp"].resolve()
+    sweep = load_sweep()
+    monkeypatch.setattr(sweep, "mounted_id", lambda root: "expected")
+    proof = private(root / "volumes", json.dumps(
+        {"version": 1, "volumes": [{"root": str(root), "id": "expected"}]}))
+    gone = root / "vanished"
+    run_git(c["repo"], "worktree", "add", "--detach", str(gone))
+    run_git(c["repo"], "worktree", "remove", str(gone))
+    row = (str(c["repo"]), str(gone), "worktree", "seat", "ROW", "2025-01-01T00:00:00Z")
+    keep = (row[0], str(root / "other"), "copy", *row[3:])
+    src = seat_registry_file(root, "seat", [row, keep])
+    provenance = private(src.parent / "inherited-roots.tsv", INHERITED_HEADER +
+                         "".join("\t".join((r[1], PRED, *r[4:])) + "\n" for r in (row, keep)))
+    dst = seat_registry_file(root, SUCC, [(*row[:3], SUCC, *row[4:])])
+    reconcile = ["reconcile-gone", "--registry", str(src), "--row", "ROW", "--path", str(gone),
+                 "--volume-proof", str(proof)]
+    transfer = ["transfer", "--scratch", str(root), "--from", "seat", "--to", SUCC,
+                "--report-paths", "--volume-proof", str(proof)]
+    admin = Path(run_git(c["worktree"], "rev-parse", "--git-dir"))
+    def snapshot():
+        return (admin.stat().st_ino, (admin / "gitdir").read_bytes(),
+                run_git(c["repo"], "worktree", "list", "--porcelain"))
+    before = snapshot()
+    yield dict(c, sweep=sweep, proof=proof, row=row, keep=keep, dst=dst, gone=gone,
+               provenance=provenance, reconcile=reconcile, transfer=transfer, admin=admin)
+    assert snapshot() == before
+    assert (c["worktree"] / "feature.txt").read_text() == "feature\n"
+
+
+@pytest.mark.parametrize("verb", ["transfer", "reconcile"])
+def test_reconcile_gone_discharges_exact_claim_and_reruns(lifecycle, verb, capsys):
+    c = lifecycle
+    src = c["registry"]
+    before = src.read_bytes()
+    assert plan(c).stdout == f"gone {c['gone']}\n"
+    assert src.read_bytes() == before
+    for _ in range(2):
+        assert c["sweep"].main(c[verb]) == 0
+        assert not selectors(capsys.readouterr().out)
+        assert transferred_rows(src) == [list(c["keep"])]
+        assert str(c["gone"]) not in c["provenance"].read_text()
+        assert c["keep"][1] in c["provenance"].read_text()
+        outcomes = (src.parent / OUTCOMES).read_text().splitlines()
+        assert len(outcomes) == 1
+        record = json.loads(outcomes[0])
+        assert record["source"] == list(c["row"]) and record["state"] == "gone"
+        if verb == "transfer":
+            assert transferred_rows(c["dst"]) == []
+
+
+@pytest.mark.parametrize("fault", ["missing", "offline", "wrong", "prefix", "error"])
+def test_gone_requires_expected_volume_identity(lifecycle, fault, monkeypatch, capsys):
+    c = lifecycle
+    args = c["transfer"]
+    if fault == "missing":
+        args = args[:-2]
+    elif fault == "prefix":
+        proof = c["proof"]
+        proof.write_text(proof.read_text().replace(str(proof.parent), str(proof.parent)[:-1]))
+    else:
+        def observe(root):
+            if fault == "error":
+                raise OSError("unavailable")
+            return None if fault == "offline" else "replacement"
+        monkeypatch.setattr(c["sweep"], "mounted_id", observe)
+    c["dst"].write_text(HEADER + "\n")
+    before = c["registry"].read_bytes()
+    assert c["sweep"].main(args) == 0
+    output = capsys.readouterr().out
+    assert results(output)[0]["reason"] == "volume_unverified"
+    assert selectors(output) == [str(c["gone"])]
+    assert transferred_rows(c["dst"])[0][3] == SUCC
+    assert c["registry"].read_bytes() == before
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("registered", "git_metadata_remaining"), ("inventory", "inventory_unknown"),
+    ("denied", "absence_unverified"), ("symlink", "absence_unverified"),
+    ("file", "absence_unverified"), ("present", "absence_unverified"),
+])
+def test_gone_keeps_metadata_or_unknown_filesystem_state(lifecycle, fault, reason, monkeypatch, capsys):
+    c = lifecycle
+    path, sweep = c["gone"], c["sweep"]
+    if fault == "registered":
+        path = c["worktree"]
+        src = c["registry"]
+        src.write_text(src.read_text().replace(str(c["gone"]), str(path)))
+        c["reconcile"][6] = str(path)
+        path.rename(c["gone"])
+    elif fault == "inventory":
+        real = sweep.report_git
+        def fail(repo, *args):
+            if args[0] == "worktree":
+                raise sweep.ProbeFailed("inventory")
+            return real(repo, *args)
+        monkeypatch.setattr(sweep, "report_git", fail)
+    elif fault == "denied":
+        real_stat = os.stat
+        def denied(name, *args, **kwargs):
+            if name == path.name and "dir_fd" in kwargs:
+                raise PermissionError()
+            return real_stat(name, *args, **kwargs)
+        monkeypatch.setattr(os, "stat", denied)
+    elif fault == "symlink":
+        path.symlink_to(path.parent / "missing")
+    elif fault == "file":
+        path.touch()
+        src = c["registry"]
+        src.write_text(src.read_text().replace(str(path), str(path / "child")))
+        c["reconcile"][6] = str(path / "child")
+    else:
+        path.mkdir()
+    before = c["registry"].read_bytes()
+    try:
+        assert sweep.main(c["reconcile"]) == 1
+        assert reason in capsys.readouterr().out
+        assert c["registry"].read_bytes() == before
+    finally:
+        if fault == "registered":
+            assert (c["admin"] / "gitdir").is_file()
+            c["gone"].rename(path)
+
+
+@pytest.mark.parametrize("bad", [
+    '{"version":1,"volumes":[],"volumes":[]}', '{"version":true,"volumes":[]}',
+    '{"version":2,"volumes":[]}', '{"version":1,"volumes":[],"extra":1}',
+    '{"version":1,"volumes":[{"root":"/","id":""}]}',
+    '{"version":1,"volumes":[{"root":"/","id":"a"},{"root":"/","id":"b"}]}',
+    '{"version":1,"volumes":[{"root":"relative","id":"a"}]}',
+])
+def test_volume_manifest_is_closed(lifecycle, bad, capsys):
+    c = lifecycle
+    c["proof"].write_text(bad)
+    before = c["registry"].read_bytes()
+    assert c["sweep"].main(c["transfer"]) == 2
+    assert not capsys.readouterr().out and c["registry"].read_bytes() == before
+
+
+def test_admin_swap_isolates_only_changed_claim(lifecycle, monkeypatch, capsys):
+    c = lifecycle
+    sweep, admin = c["sweep"], c["admin"]
+    _append(c["registry"], c["row"][0], str(c["worktree"]), *c["row"][2:])
+    saved = c["tmp"] / "old-admin"
+    original = sweep.publish_journal
+    def swap(path, data):
+        original(path, data)
+        if not saved.exists():
+            admin.rename(saved)
+            admin.mkdir()
+            for child in saved.iterdir():
+                child.rename(admin / child.name)
+    monkeypatch.setattr(sweep, "publish_journal", swap)
+    try:
+        assert sweep.main(c["transfer"][:-2]) == 1
+        output = capsys.readouterr().out
+        assert selectors(output) == [str(c["gone"])]
+        assert results(output)[1]["reason"] == "identity_changed"
+        assert transferred_rows(c["dst"])[0][1] == str(c["gone"])
+        assert len(transferred_rows(c["dst"])) == 1
+    finally:
+        for child in admin.iterdir():
+            child.rename(saved / child.name)
+        admin.rename(c["tmp"] / "replacement")
+        saved.rename(admin)
+
+
+def test_completed_registration_survives_concurrent_reconcile(lifecycle):
+    c = lifecycle
+    args = [sys.executable, str(SWEEP), "register", "--registry", str(c["registry"]),
+            "--repo", str(c["repo"]), "--path", str(c["worktree"]), "--kind", "worktree",
+            "--seat", "seat", "--row", "live"]
+    with subprocess.Popen(args, env=c["env"]) as writer:
+        assert c["sweep"].main(c["reconcile"]) == 0
+        assert writer.wait() == 0
+    assert [r[1] for r in transferred_rows(c["registry"])] == [c["keep"][1], str(c["worktree"])]
+
+
+@pytest.mark.parametrize("fault", ["short", "error"])
+def test_rewrite_write_failure_preserves_claim(lifecycle, monkeypatch, fault):
+    c = lifecycle
+    src = c["registry"]
+    before = src.read_bytes(), c["provenance"].read_bytes()
+    real = os.write
+    def torn(fd, data):
+        if os.path.samestat(os.fstat(fd), src.stat()) and b"vanished" not in data:
+            n = real(fd, data[:7])
+            if fault == "error":
+                raise OSError("interrupted")
+            return n
+        return real(fd, data)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", torn)
+        assert c["sweep"].main(c["reconcile"]) == 2
+    assert (src.read_bytes(), c["provenance"].read_bytes()) == before
+    assert c["sweep"].main(c["reconcile"]) == 0
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "malformed", TXN, OUTCOMES, "busy", "unsafe"])
+def test_infrastructure_failure_is_not_path_isolation(transfer_case, fault, capsys):
+    c = transfer_case
+    sweep = load_sweep()
+    target = c["succ"]
+    with target.open() as handle:
+        if fault == "duplicate":
+            _successor_duplicate_path(c)
+        elif fault == "malformed":
+            _successor_copy_relative_repo(c)
+        elif fault == "busy":
+            sweep.fcntl.flock(handle, sweep.fcntl.LOCK_EX)
+            sweep.LOCK_TIMEOUT_SECONDS = 0
+        elif fault == "unsafe":
+            (target.parent / OUTCOMES).mkdir()
+        else:
+            private(target.parent / fault, '{"version":1,"version":1}\n')
+        before = c["pred"].read_bytes(), target.read_bytes()
+        assert sweep.main(["transfer", "--scratch", str(c["scratch"]), "--from", PRED,
+                           "--to", SUCC, "--report-paths"]) == 2
+        assert capsys.readouterr().out == ""
+        assert (c["pred"].read_bytes(), target.read_bytes()) == before
+
+
+def interrupt(c, boundary):
+    child = """
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("sweep", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+s.mounted_id = lambda root: "expected"
+at = sys.argv[2]
+publish, write = s.publish_journal, s.write_image
+def journal(*args):
+    publish(*args)
+    if args[-1]["state"] == at:
+        os._exit(42)
+def image(fd, before, after, name):
+    if at == "partial" and "registry" in name:
+        def partial(handle, data):
+            os.pwrite(handle, data[:9], 0)
+            os._exit(42)
+        os.write = partial
+    write(fd, before, after, name)
+    if at in name:
+        os._exit(42)
+s.publish_journal, s.write_image = journal, image
+sys.exit(s.main(sys.argv[3:]))
+"""
+    result = subprocess.run([sys.executable, "-c", child, str(SWEEP), boundary, *c["reconcile"]])
+    assert result.returncode == 42
+
+
+@pytest.mark.parametrize("boundary", ["prepared", "inherited-roots", "partial", OUTCOMES, "committed"])
+def test_rewrite_recovers_after_each_interruption(lifecycle, boundary):
+    c = lifecycle
+    src = c["registry"]
+    def identity():
+        return [(p.stat().st_ino, p.stat().st_mode) for p in (src, c["provenance"])]
+    before = identity()
+    interrupt(c, boundary)
+    assert (src.parent / TXN).is_file()
+    assert c["sweep"].main(c["reconcile"]) == 0
+    assert identity() == before and not (src.parent / TXN).exists()
+    assert transferred_rows(src) == [list(c["keep"])]
+    assert json.loads((src.parent / OUTCOMES).read_text())["state"] == "gone"
+    assert str(c["gone"]) not in c["provenance"].read_text()
+
+
+@pytest.mark.parametrize("fault", ["pending", "registry", "ancestor", "bytes", "journal", "hash", "state"])
+def test_pending_or_replaced_transaction_fails_closed(lifecycle, fault, capsys):
+    c = lifecycle
+    src = c["registry"]
+    interrupt(c, "prepared")
+    if fault in ("hash", "state"):
+        journal = src.parent / TXN
+        data = json.loads(journal.read_text())
+        if fault == "hash":
+            data["files"][src.name]["old_hash"] = "0" * 64
+        else:
+            data["state"] = "committed"
+        journal.write_text(json.dumps(data))
+        assert c["sweep"].main(c["transfer"]) == 2
+        assert "recovery_required" in capsys.readouterr().err
+        assert transferred_rows(src) == [list(c["row"]), list(c["keep"])]
+        return
+    if fault == "pending":
+        for action in (plan, register, adopt):
+            refused = action(c)
+            assert refused.returncode == 2 and "recovery_required" in refused.stderr
+        assert c["sweep"].main(c["reconcile"]) == 0
+        return
+    if fault == "registry":
+        old = src.rename(src.with_suffix(".old"))
+        private(src, old.read_text())
+    elif fault == "ancestor":
+        old = src.parent.rename(src.parent.with_name("previous"))
+        src.parent.mkdir(mode=0o700)
+        for path in old.iterdir():
+            path.rename(src.parent / path.name)
+    elif fault == "journal":
+        with (src.parent / TXN).open("a") as stream:
+            stream.write("!")
+    else:
+        _append(src, "unexpected")
+    before = src.read_bytes()
+    assert c["sweep"].main(c["transfer"]) == 2
+    output = capsys.readouterr()
+    assert not output.out and "recovery_required" in output.err
+    assert src.read_bytes() == before
 
 
 def add_owned_row(case, path: Path, row: str = "ROWF") -> str:
@@ -1785,15 +2172,6 @@ def add_owned_row(case, path: Path, row: str = "ROWF") -> str:
     _append(case["pred"], str(case["base"] / "repo"), str(path), "worktree", PRED,
             row, "2026-10-01T00:00:00Z")
     return str(path)
-
-
-def write_lane_roots(scratch: Path, *paths: Path) -> None:
-    (scratch / "lane-roots.tsv").write_text(
-        LANE_ROOTS_HEADER + "".join(
-            f"{path}\t/repo\troll/x\t2026-10-01T00:00:00Z\n" for path in paths
-        ),
-        encoding="utf-8",
-    )
 
 
 def write_launch_row(scratch: Path, label: str, cwd: Path | str) -> None:
@@ -1811,44 +2189,27 @@ def owned_paths(case) -> list[str]:
     return [path for _, path, _, _, _, _ in case["owned"]]
 
 
-def test_transfer_names_and_drops_a_fixture_row_outside_the_seat_roots(transfer_case):
-    """A row a test run wrote through an inherited registry (a path under the
-    pytest temp root, outside the seat's scratch) is never carried: it is
-    named, and the seat's own rows still move. A rerun names it again and
-    carries nothing."""
-    case = transfer_case
-    fixture = add_owned_row(
-        case, case["base"] / "pytest-of-someone" / "pytest-1" / "wt" / "L5", row="L5"
-    )
-    before_pred = case["pred"].read_bytes()
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == (
-        f"transfer_foreign_row: {fixture}\n"
-        f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n"
-    )
-    assert successor_paths(case) == owned_paths(case)
-    assert fixture not in case["succ"].read_text(encoding="utf-8")
-    # Transfer never writes the predecessor's registry; the row stays there.
-    assert case["pred"].read_bytes() == before_pred
-
-    again = run_transfer(case["scratch"])
-    assert again.returncode == 0, again.stderr
-    assert again.stdout == (
-        f"transfer_foreign_row: {fixture}\n"
-        f"cleanup_transfer: 0 rows from {PRED} to {SUCC}\n"
-    )
-
-
-def test_transfer_root_match_ends_at_a_path_component(transfer_case):
-    """``<scratch>-sibling`` shares the scratch's string prefix but is not
-    under it."""
-    case = transfer_case
-    sibling = add_owned_row(case, Path(f"{case['scratch']}-sibling") / "wt")
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[0] == f"transfer_foreign_row: {sibling}"
-    assert successor_paths(case) == owned_paths(case)
+def test_transfer_carries_external_and_nested_claims(cleanup_case):
+    case = cleanup_case
+    base = case["tmp"].resolve()
+    scratch = base / "scratch"
+    outer = base / "SeatScratch" / "builder"
+    paths = [outer, outer / "dispatch" / "nested", base / "scratch-sibling" / "tree"]
+    for path in paths:
+        run_git(case["repo"], "worktree", "add", "--detach", str(path))
+    def snapshot():
+        return [(p.stat().st_ino, (p / ".git").read_bytes(), (p / "base.txt").read_bytes(),
+                 Path(run_git(p, "rev-parse", "--git-dir")).stat().st_ino) for p in paths]
+    before = snapshot()
+    seat_registry_file(scratch, PRED, [
+        (str(case["repo"]), str(p), "worktree", PRED if p in paths else "other",
+         p.name, "2025-10-01T00:00:00Z") for p in [*paths, case["worktree"]]])
+    target = seat_registry_file(scratch, SUCC)
+    write_launch_row(scratch, "another", outer)
+    done = run_transfer(scratch, report_paths=True)
+    assert done.returncode == 0, done.stderr
+    assert [r[1] for r in transferred_rows(target)] == selectors(done.stdout) == list(map(str, paths))
+    assert snapshot() == before and case["worktree"].is_dir()
 
 
 def test_transfer_resolves_a_symlinked_scratch_before_matching(transfer_case):
@@ -1859,149 +2220,8 @@ def test_transfer_resolves_a_symlinked_scratch_before_matching(transfer_case):
     alias.symlink_to(case["scratch"], target_is_directory=True)
     result = run_transfer(alias)
     assert result.returncode == 0, result.stderr
-    assert result.stdout == f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n"
+    assert f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n" in result.stdout
     assert successor_paths(case) == owned_paths(case)
-
-
-def test_transfer_carries_lane_roots_and_the_launch_worktree(transfer_case):
-    """Worktrees outside the scratch are the seat's own when its lane-roots.tsv
-    lists them or its launch row (followed through a symlink) started the
-    seat there. Another seat's launch row vouches for nothing."""
-    case = transfer_case
-    base = case["base"]
-    lane = add_owned_row(case, base / "work" / "wt" / "ROWL", row="ROWL")
-    real_seat_wt = base / "seat-wt"
-    real_seat_wt.mkdir()
-    seat_link = base / "seat-wt-link"
-    seat_link.symlink_to(real_seat_wt, target_is_directory=True)
-    seat_wt = add_owned_row(case, real_seat_wt, row=PRED)
-    other_wt = add_owned_row(case, base / "other-seat-wt", row="ROWO")
-    write_lane_roots(case["scratch"], Path(lane))
-    write_launch_row(case["scratch"], PRED, seat_link)
-    write_launch_row(case["scratch"], "seat-other", other_wt)
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == (
-        f"transfer_foreign_row: {other_wt}\n"
-        f"cleanup_transfer: 4 rows from {PRED} to {SUCC}\n"
-    )
-    assert successor_paths(case) == owned_paths(case) + [lane, seat_wt]
-
-
-def test_transfer_drops_a_fixture_nested_inside_a_seat_worktree(transfer_case):
-    """A test run inside a builder worktree makes fixture trees below it
-    (``.test-row-phase-queue-*``). They lie under the scratch but inside one
-    of the seat's worktrees, so they are named, not carried."""
-    case = transfer_case
-    builder = case["scratch"] / "wt" / "ROWB"
-    write_lane_roots(case["scratch"], builder)
-    own = add_owned_row(case, builder, row="ROWB")
-    nested = add_owned_row(
-        case, builder / ".test-row-phase-queue-abc" / "scr" / "L5" / "worktree", row="L5"
-    )
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == (
-        f"transfer_foreign_row: {nested}\n"
-        f"cleanup_transfer: 3 rows from {PRED} to {SUCC}\n"
-    )
-    assert successor_paths(case) == owned_paths(case) + [own]
-
-
-def test_transfer_keeps_scratch_rows_when_the_launch_dir_holds_the_scratch(transfer_case):
-    """A seat launched in a directory above its scratch still owns the
-    worktrees under that scratch."""
-    case = transfer_case
-    write_launch_row(case["scratch"], PRED, case["base"])
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n"
-    assert successor_paths(case) == owned_paths(case)
-
-
-def test_transfer_reads_no_roots_from_a_symlinked_lane_roots_file(transfer_case):
-    """lane-roots.tsv reached through a symlink gives no roots, so a row only
-    it would vouch for is named."""
-    case = transfer_case
-    lane = add_owned_row(case, case["base"] / "work" / "wt" / "ROWL", row="ROWL")
-    elsewhere = case["base"] / "planted"
-    elsewhere.mkdir()
-    write_lane_roots(elsewhere, Path(lane))
-    (case["scratch"] / "lane-roots.tsv").symlink_to(elsewhere / "lane-roots.tsv")
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[0] == f"transfer_foreign_row: {lane}"
-    assert successor_paths(case) == owned_paths(case)
-
-
-def write_lane_roots_text(scratch: Path, text: str) -> None:
-    (scratch / "lane-roots.tsv").write_text(text, encoding="utf-8")
-
-
-@pytest.mark.parametrize(
-    "first_line",
-    ["path\trepo\tbranch\n", "path\trepo\tbranch\tcreated_at\textra\n",
-     "/elsewhere/wt\t/repo\troll/x\t2026-10-01T00:00:00Z\n"],
-    ids=["short-header", "long-header", "data-line-first"],
-)
-def test_transfer_reads_no_roots_from_a_lane_roots_file_without_its_header(
-    transfer_case, first_line
-):
-    """A lane-roots.tsv whose first line is not lane_roots.py's exact header
-    gives no roots, so a row only it would vouch for is named."""
-    case = transfer_case
-    lane = add_owned_row(case, case["base"] / "work" / "wt" / "ROWL", row="ROWL")
-    write_lane_roots_text(
-        case["scratch"], first_line + f"{lane}\t/repo\troll/x\t2026-10-01T00:00:00Z\n"
-    )
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == (
-        f"transfer_foreign_row: {lane}\n"
-        f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n"
-    )
-    assert successor_paths(case) == owned_paths(case)
-
-
-@pytest.mark.parametrize("count", [12, 14])
-def test_transfer_reads_no_root_from_a_launch_row_of_another_width(transfer_case, count):
-    """Only a seat-lifecycle.tsv row of exactly 13 fields is a launch row; a
-    row one field short or long vouches for nothing."""
-    case = transfer_case
-    seat_wt = add_owned_row(case, case["base"] / "seat-wt", row=PRED)
-    fields = ["2026-10-01T00:00:00Z", "launch", PRED, "claude", seat_wt,
-              "workspace:1", "-", "123", "workspace", "-", "-", "-", "-"]
-    fields = fields[:count] + ["-"] * (count - len(fields))
-    with (case["scratch"] / "seat-lifecycle.tsv").open("a", encoding="utf-8") as stream:
-        stream.write("\t".join(fields) + "\n")
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == (
-        f"transfer_foreign_row: {seat_wt}\n"
-        f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n"
-    )
-    assert successor_paths(case) == owned_paths(case)
-
-
-@pytest.mark.parametrize("outer_via", ["lane-roots", "launch"])
-def test_transfer_carries_a_registered_worktree_nested_in_another(transfer_case, outer_via):
-    """A linked worktree that is itself a registered root is the seat's own
-    even when it lies inside another of the seat's worktrees: exact
-    membership is decided before the nesting test."""
-    case = transfer_case
-    outer = case["base"] / "work" / "wt" / "OUTER"
-    inner = outer / "nested" / "INNER"
-    outer_row = add_owned_row(case, outer, row="OUTER")
-    inner_row = add_owned_row(case, inner, row="INNER")
-    if outer_via == "launch":
-        write_lane_roots(case["scratch"], inner)
-        write_launch_row(case["scratch"], PRED, outer)
-    else:
-        write_lane_roots(case["scratch"], outer, inner)
-    result = run_transfer(case["scratch"])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == f"cleanup_transfer: 4 rows from {PRED} to {SUCC}\n"
-    assert successor_paths(case) == owned_paths(case) + [outer_row, inner_row]
 
 
 # --- carried rows keep their provenance across handoffs ------------------
@@ -2032,14 +2252,15 @@ def hop(scratch: Path, pred: str, succ: str) -> tuple[Path, subprocess.Completed
     return successor, run_transfer(scratch, pred=pred, succ=succ, successor_scratch=successor)
 
 
-def test_transfer_carries_inherited_rows_across_followed_handoffs(transfer_case):
-    """A→B→C→D, each successor launched with ``--scratch <prev>/watch-<it>``.
-    The rows lie under A's scratch only; each hop still carries them because
-    the previous transfer recorded them as inherited roots of its successor."""
+def test_followed_chain_survives_missing_source_provenance(transfer_case):
     case = transfer_case
-    b, first = hop(case["scratch"], PRED, SUCC)
+    a = case["owned"][0]
+    external = add_owned_row(case, case["base"] / "outside")
+    case["owned"].append((a[0], external, *a[2:4], "ROWF", a[5]))
+    b = followed_scratch(case["scratch"], SUCC)
+    _append(b / f"watch-{SUCC}" / "cleanup-items.tsv", *a[:3], SUCC, *a[4:])
+    first = run_transfer(case["scratch"], successor_scratch=b)
     assert first.returncode == 0, first.stderr
-    assert first.stdout == f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n"
     record = inherited_record(b, SUCC)
     assert stat.S_IMODE(record.stat().st_mode) == 0o600
     lines = record.read_text(encoding="utf-8").split("\n")
@@ -2049,64 +2270,20 @@ def test_transfer_carries_inherited_rows_across_followed_handoffs(transfer_case)
         [path, PRED, row] for _, path, _, _, row, _ in case["owned"]
     ]
     assert all(len(item) == 4 and re.fullmatch(STAMP_RE, item[3]) for item in entries)
+    record.unlink()
 
     c, second = hop(b, SUCC, "seat-c")
     assert second.returncode == 0, second.stderr
-    assert second.stdout == f"cleanup_transfer: 2 rows from {SUCC} to seat-c\n"
+    assert f"cleanup_transfer: 3 rows from {SUCC} to seat-c\n" in second.stdout
     c_registry = c / "watch-seat-c" / "cleanup-items.tsv"
     assert [item[:5] for item in transferred_rows(c_registry)] == owned_rows(case, "seat-c")
 
     d, third = hop(c, "seat-c", "seat-d")
     assert third.returncode == 0, third.stderr
-    assert third.stdout == "cleanup_transfer: 2 rows from seat-c to seat-d\n"
+    assert "cleanup_transfer: 3 rows from seat-c to seat-d\n" in third.stdout
+    assert [s.split("\t")[0] for s in inherited_record(d, "seat-d").read_text().splitlines()[1:]] == owned_paths(case)
     d_registry = d / "watch-seat-d" / "cleanup-items.tsv"
     assert [item[:5] for item in transferred_rows(d_registry)] == owned_rows(case, "seat-d")
-
-
-def test_an_inherited_root_vouches_only_for_its_exact_path(transfer_case):
-    """A row below an inherited root is not carried on that root's word."""
-    case = transfer_case
-    b, first = hop(case["scratch"], PRED, SUCC)
-    assert first.returncode == 0, first.stderr
-    nested = str(Path(case["owned"][0][1]) / "fixture" / "wt")
-    _append(b / f"watch-{SUCC}" / "cleanup-items.tsv", str(case["base"] / "repo"),
-            nested, "worktree", SUCC, "L5", "2026-10-01T00:00:00Z")
-    c, second = hop(b, SUCC, "seat-c")
-    assert second.returncode == 0, second.stderr
-    assert second.stdout == (
-        f"transfer_foreign_row: {nested}\n"
-        f"cleanup_transfer: 2 rows from {SUCC} to seat-c\n"
-    )
-
-
-def test_a_carried_row_without_its_record_is_named_until_the_transfer_reruns(transfer_case):
-    """The torn state: the successor registry holds the carried rows but the
-    record of them is missing (rows carried before the record existed, or a
-    record lost since). The next hop names those rows and carries none of
-    them; rerunning the original transfer appends no row but writes the
-    record, and the next hop then carries them."""
-    case = transfer_case
-    b, first = hop(case["scratch"], PRED, SUCC)
-    assert first.returncode == 0, first.stderr
-    inherited_record(b, SUCC).unlink()
-    c = followed_scratch(b, "seat-c")
-    c_registry = c / "watch-seat-c" / "cleanup-items.tsv"
-    before = c_registry.read_bytes()
-    named = run_transfer(b, pred=SUCC, succ="seat-c", successor_scratch=c)
-    assert named.returncode == 0, named.stderr
-    assert named.stdout == "".join(
-        f"transfer_foreign_row: {path}\n" for path in owned_paths(case)
-    ) + f"cleanup_transfer: 0 rows from {SUCC} to seat-c\n"
-    assert c_registry.read_bytes() == before
-
-    rerun = run_transfer(case["scratch"], successor_scratch=b)
-    assert rerun.returncode == 0, rerun.stderr
-    assert rerun.stdout == f"cleanup_transfer: 0 rows from {PRED} to {SUCC}\n"
-    assert inherited_record(b, SUCC).is_file()
-    healed = run_transfer(b, pred=SUCC, succ="seat-c", successor_scratch=c)
-    assert healed.returncode == 0, healed.stderr
-    assert healed.stdout == f"cleanup_transfer: 2 rows from {SUCC} to seat-c\n"
-    assert [item[:5] for item in transferred_rows(c_registry)] == owned_rows(case, "seat-c")
 
 
 def _record_symlinked(record: Path, base: Path) -> None:
@@ -2167,19 +2344,14 @@ RECORD_SPOILS = [
 
 
 @pytest.mark.parametrize("spoil", RECORD_SPOILS, ids=lambda spoil: spoil.__name__.lstrip("_"))
-def test_an_untrusted_inherited_record_gives_no_inherited_roots(transfer_case, spoil):
-    """A record that is symlinked, loosely permissioned, outside its grammar
-    in any line, or missing vouches for nothing: the rows only it would vouch
-    for are named, and none is carried."""
+def test_source_provenance_is_not_transfer_authority(transfer_case, spoil):
     case = transfer_case
     b, first = hop(case["scratch"], PRED, SUCC)
     assert first.returncode == 0, first.stderr
     spoil(inherited_record(b, SUCC), case["base"])
     c, second = hop(b, SUCC, "seat-c")
     assert second.returncode == 0, second.stderr
-    assert second.stdout == "".join(
-        f"transfer_foreign_row: {path}\n" for path in owned_paths(case)
-    ) + f"cleanup_transfer: 0 rows from {SUCC} to seat-c\n"
+    assert [r[:5] for r in transferred_rows(c / "watch-seat-c" / "cleanup-items.tsv")] == owned_rows(case, "seat-c")
 
 
 def _target_symlinked(record: Path, base: Path) -> str:
@@ -2305,6 +2477,7 @@ def test_transfer_cuts_a_torn_append_back_to_the_original_registry(
     before = case["succ"].read_bytes()
     real_write = os.write
 
+    # Match the registry bytes, not the JSON-escaped journal image.
     def torn_write(descriptor, data):
         if f"\tworktree\t{SUCC}\t".encode() not in bytes(data):
             return real_write(descriptor, data)
@@ -2313,7 +2486,7 @@ def test_transfer_cuts_a_torn_append_back_to_the_original_registry(
             raise OSError(28, "No space left on device")
         return written
 
-    # A foreign row is named only after a transfer succeeds.
+    # An external claim is subject to the same rollback.
     add_owned_row(case, case["base"] / "pytest-fixture" / "wt")
     monkeypatch.setattr(os, "write", torn_write)
     code, captured = transfer_in_process(case, capsys)
