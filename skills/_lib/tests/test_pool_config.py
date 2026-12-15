@@ -298,6 +298,8 @@ def test_defaults_fixture_is_complete(guard):
     config = pool_config.load_pool_config(
         None, defaults_path=FIXTURES / "defaults.json", model_selection_guard=guard
     )
+    assert config.pools_by_id["p1"].label == "Primary quota"
+    assert config.pools_by_id["p2"].label is None
     for kind in instance_document()["work_kinds"]:
         assert pool_config.resolve_eligible_models(config, kind["id"]) == tuple(kind["models"])
 
@@ -491,6 +493,85 @@ def test_non_string_note_fails_named():
 # ---------------------------------------------------------------------------
 # pools
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("label", [
+    "A", "Équipe 🚀", "e\u0301quipe", "🚀" * 80, "inside space", "\ue000",
+], ids=["one", "unicode", "combining", "80-code-points", "inner-space", "private-use"])
+def test_quota_label_preserves_text_and_allows_duplicates(label):
+    document = base_document()
+    document["pools"][0]["label"] = label
+    document["pools"][1]["label"] = label
+    config = validate(document)
+    assert config.pools_by_id["big-a"].label == label, "quota label must be preserved exactly"
+    assert config.pools_by_id["big-b"].label == label, "duplicate labels must not change pool identity"
+    assert config.pools_by_id["big-a"].id == "big-a"
+    assert config.pools_by_id["big-b"].id == "big-b"
+
+
+def test_absent_label_loads_none():
+    assert all(pool.label is None for pool in validate(base_document()).pools), (
+        "unlabelled pools must load label=None"
+    )
+
+
+@pytest.mark.parametrize("index", [0, 2])
+@pytest.mark.parametrize("label", [
+    "", " leading", "trailing ", "\u00a0leading", "trailing\u2003",
+    "a\nb", "a\rb", "a\tb", "a\x00b", "a\x7fb", "a\x85b",
+    "a\u200bb", "a\ud800b", "a\u2028b", "a\u2029b", "x" * 81,
+    42, True, [], {}, None,
+], ids=[
+    "empty", "leading", "trailing", "unicode-leading", "unicode-trailing",
+    "newline", "carriage-return", "tab", "nul", "del", "c1",
+    "format", "surrogate", "line-separator", "paragraph-separator", "too-long",
+    "number", "bool", "list", "object", "null",
+])
+def test_invalid_label_fails_named(index, label):
+    document = base_document()
+    document["pools"][index]["label"] = label
+    pool_id = document["pools"][index]["id"]
+    message = assert_named_error(
+        lambda: validate(document),
+        names=f"pools[{index}] ('{pool_id}').label",
+        condition="invalid label must fail closed",
+    )
+    assert "must be a non-empty single-line string of at most 80 characters" in message
+
+
+@pytest.mark.parametrize("layer", ["seed", "baseline", "overlay"])
+@pytest.mark.parametrize("label", [42, "x" * 81, "a\u200bb", None],
+                         ids=["number", "too-long", "format", "null"])
+def test_invalid_label_in_each_layer_cannot_be_shadowed(tmp_path, monkeypatch, guard, layer, label):
+    document = instance_document()
+    document["pools"][0]["label"] = label
+    seed = write_json(tmp_path / "seed.json", document if layer == "seed" else instance_document())
+    install_baseline(monkeypatch, document if layer == "baseline" else instance_document())
+    overlay = write_json(
+        tmp_path / "overlay.json", document if layer == "overlay" else instance_document()
+    )
+    # Use a full later replacement so invalid seed/baseline labels would disappear
+    # if only the merged document were checked.
+    monkeypatch.setattr(pool_config, "SHIPPED_DEFAULTS_PATH", seed)
+    message = assert_named_error(
+        lambda: pool_config.load_pool_config(overlay, model_selection_guard=guard),
+        names="pools[0] ('p1').label",
+        condition=f"invalid {layer} label must be checked before replacement",
+    )
+    assert f"{layer} layer" in message
+
+
+@pytest.mark.parametrize("layer", ["seed", "baseline", "overlay"])
+def test_label_loads_from_each_selected_layer(tmp_path, monkeypatch, guard, layer):
+    document = instance_document()
+    document["pools"][0]["label"] = "Exact Équipe 🚀"
+    seed = write_json(tmp_path / "seed.json", document if layer == "seed" else neutral_document())
+    monkeypatch.setattr(pool_config, "SHIPPED_DEFAULTS_PATH", seed)
+    if layer == "baseline":
+        install_baseline(monkeypatch, document)
+    overlay = write_json(tmp_path / "overlay.json", document) if layer == "overlay" else None
+    config = pool_config.load_pool_config(overlay, model_selection_guard=guard)
+    assert config.pools_by_id["p1"].label == "Exact Équipe 🚀"
 
 
 def test_missing_pools_section_fails_named():
@@ -1107,6 +1188,20 @@ def test_cli_refuses_an_undeclared_work_kind(capsys, guard):
     assert captured.out == ""
 
 
+@pytest.mark.parametrize("label", [42, "x" * 81, None], ids=["number", "too-long", "null"])
+def test_cli_invalid_label_has_only_named_stderr(tmp_path, capsys, guard, label):
+    document = instance_document()
+    document["pools"][0]["label"] = label
+    config = write_json(tmp_path / "config.json", document)
+    assert pool_config.main([
+        "--work-kind", "docs", "--config", str(config),
+        "--model-selection-guard", str(guard),
+    ]) == 2, "invalid label must produce CLI exit 2"
+    captured = capsys.readouterr()
+    assert captured.out == "", "invalid label must not emit a model"
+    assert "pools[0] ('p1').label" in captured.err
+
+
 def test_cli_requires_a_work_kind():
     with pytest.raises(SystemExit) as raised:
         pool_config.main([])
@@ -1271,10 +1366,11 @@ def test_duplicate_validation_boundaries(monkeypatch, guard, layer, section):
 def test_billing_inherits_effective_baseline_only(monkeypatch, guard):
     document = instance_document()
     document["pools"][0]["note"] = "not inherited"
+    document["pools"][0]["label"] = "not inherited"
     install_baseline(monkeypatch, document)
     write_json(pool_config.pool_override_path(), {"pools": [{"id": "p1", "tier": "primary", "windows": ["monthly"]}]})
     pool = pool_config.load_pool_config(model_selection_guard=guard).pools_by_id["p1"]
-    assert (pool.billing, pool.windows, pool.note) == ("quota", ("monthly",), None)
+    assert (pool.billing, pool.windows, pool.note, pool.label) == ("quota", ("monthly",), None, None)
 
 
 def test_api_billing_inherits_effective_baseline(monkeypatch, guard):
@@ -1283,6 +1379,7 @@ def test_api_billing_inherits_effective_baseline(monkeypatch, guard):
     write_json(pool_config.pool_override_path(), {"pools": [{"id": "work-api", "tier": "primary", "ceiling": 6}]})
     config = pool_config.load_pool_config(model_selection_guard=guard)
     assert config.pools_by_id["work-api"].billing == "api"
+    assert config.pools_by_id["work-api"].label is None, "replacing api entries must not inherit labels"
     assert pool_config.cheapest_within_ceiling(config, "work-api", ("forge::anvil.8", "forge::anvil.9")) == ("forge::anvil.9",)
 
 
@@ -1496,6 +1593,26 @@ def test_retirement_precedes_unknown_at_both_boundaries(tmp_path, guard, boundar
         else:
             fixture = write_json(tmp_path / "retired.json", document)
             pool_config.load_pool_config(None, defaults_path=fixture, model_selection_guard=guard)
+
+
+@pytest.mark.parametrize("retired_layer", ["seed", "baseline", "overlay"])
+@pytest.mark.parametrize("label_layer", ["seed", "baseline", "overlay"])
+def test_retirement_precedes_bad_label_across_selected_layers(
+    tmp_path, monkeypatch, guard, retired_layer, label_layer
+):
+    layers = {name: instance_document() for name in ("seed", "baseline", "overlay")}
+    layers[retired_layer]["pools"][0]["id"] = "old-forge"
+    layers[label_layer]["pools"][0]["label"] = 42
+    seed = write_json(tmp_path / "seed.json", layers["seed"])
+    monkeypatch.setattr(pool_config, "SHIPPED_DEFAULTS_PATH", seed)
+    install_baseline(monkeypatch, layers["baseline"])
+    overlay = write_json(tmp_path / "overlay.json", layers["overlay"])
+    message = assert_named_error(
+        lambda: pool_config.load_pool_config(overlay, model_selection_guard=guard),
+        names="pool_config_retired_pool",
+        condition="retirement must precede bad labels in every selected layer",
+    )
+    assert f"{retired_layer}: pools[0].id" in message
 
 
 @pytest.mark.parametrize("number", ["NaN", "Infinity", "1e999"])
