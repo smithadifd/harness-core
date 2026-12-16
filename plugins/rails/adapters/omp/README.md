@@ -76,6 +76,32 @@ The hook path goes back to the default above. A review or blind lane then
 refuses `lane_launch_review_guard_missing` unless a regular file is there, and
 passes that file if one is.
 
+## Pinned two-file install
+
+For a standalone copy, resolve a trusted harness-core release to its full
+commit ID (`<provider-commit>`). Pin that ID and both rows of the
+[install manifest](PROVENANCE.md#install-manifest) from the same commit.
+Use a fresh directory under a root you control:
+
+```text
+<root>/<provider-commit>/plugins/rails/
+  hooks/destructive-command-guard.sh             0755
+  adapters/omp/destructive-command-guard.mjs     0644
+```
+
+Copy the two blobs from that commit at their repository-relative paths.
+Set the installed modes explicitly: Git stores both files as 100644.
+Before importing the module, verify both regular files, their modes and
+their SHA-256 values against the pin. Reject the entire install on any
+difference. If interrupted, start in a fresh directory; do not update a
+live pair in place or allow concurrent writers.
+
+Copying does not activate the guard. Import alone does not check the shell
+file: the first guarded Bash call resolves it relative to the module.
+The adapter checks the shell digest, not its execute bit or the module's
+own digest. `test_omp_guard_install_layout.py` checks the installed pair
+and exercises that lookup from outside the install.
+
 ## Contract
 
 The default export registers a `tool_call` callback. Only exact lowercase
@@ -98,8 +124,9 @@ Missing or unreadable files block `dependency_missing`; nonregular entries and
 digest mismatches block `dependency_incompatible`. There is no alternate engine,
 configuration override, home lookup or PATH fallback. Keep the rails layout.
 
-The adapter invokes `/bin/bash --noprofile --norc -p` with the non-executable
-policy and `--policy`. Inherited environment is preserved, including registry
+The adapter invokes `/bin/bash --noprofile --norc -p` with the
+policy and `--policy`; it does not require the execute bit. Inherited
+environment is preserved, including registry
 and repository selectors. The stdin object contains exactly `command` and
 physical judged `cwd`; the child starts in the physical process directory.
 Reviewed command text is never executed by the adapter.

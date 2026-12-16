@@ -2,7 +2,8 @@
 
 Public repository: harness-core.
 Baseline commit: `9ef04d8ea87892f9ba204575d73b3f0cdcbd4b30`.
-All paths below are relative to that repository; all modes are Git 100644.
+Paths in the source table are repository-relative; both source files have
+Git mode 100644. Installed modes are listed in the [install manifest](#install-manifest).
 
 | Artifact | Path | Blob at baseline | SHA-256 |
 |---|---|---|---|
@@ -20,7 +21,7 @@ leading `~/`.
 The historical adapter is a public source locator, not a second engine or a
 claim of byte identity. It and `adapters/omp.json` remain unchanged. The optional
 adapter invokes only the existing public shell policy. LICENSE at the repository
-root applies. All six new adapter/document/test files are repository-only,
+root applies. The adapter, documentation and tests are repository-only,
 registered in VENDORING.md; none is a vendored core file.
 
 ## Adaptation map
@@ -63,3 +64,10 @@ protect against editing both payload and pin or replacing parent directories.
 
 [Contract and limits](README.md) distinguish availability from activation,
 callback coverage from startup admission, and package behavior from confinement.
+
+## Install manifest
+
+| Installed path relative to `<root>/<provider-commit>/` | Mode | SHA-256 |
+|---|---|---|
+| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391` |
+| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `cb11fbdfedb0465b2f03c162767fa993eb3e5b3ea6ae3913e8cee858e098ccf4` |

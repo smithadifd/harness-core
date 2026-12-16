@@ -90,6 +90,7 @@ the text itself.
 | `plugins/rails/tests/omp-destructive-command-guard.test.mjs` | callback, cwd, process, protocol and logging tests for the optional OMP adapter |
 | `plugins/rails/tests/omp-destructive-command-guard-package.test.mjs` | relocated-package callback tests for the optional OMP adapter |
 | `plugins/rails/tests/test_omp_destructive_guard.py` | focused pytest wrappers for the optional OMP callback and relocated-package suites |
+| `plugins/rails/tests/test_omp_guard_install_layout.py` | verifies the two-file OMP guard install, modes, digests and policy lookup |
 | `plugins/rails/hooks/hooks.json` | the rails plugin's hook registration: the destructive-command guard and the git guard on every Bash call, exec form, onFailure block |
 | `plugins/rails/hooks/destructive-command-guard.sh` | the destructive-command guard: denies an unsafe rm, git worktree remove or symlinked redirect, or stays silent; never allows |
 | `plugins/rails/hooks/git-guard.sh` | the git guard: asks before a push to main or a force-push, checks commit style when that option is on, denies by name when it cannot judge, or stays silent; never allows |
