@@ -65,6 +65,13 @@ protect against editing both payload and pin or replacing parent directories.
 [Contract and limits](README.md) distinguish availability from activation,
 callback coverage from startup admission, and package behavior from confinement.
 
+The machine-readable `release-manifest.json` contains exactly the two payload
+rows below, including installed modes; it contains no commit or verifier
+self-reference. `verify_release.py` and the manifest are additional installed
+regular files at their repository-relative paths, both mode 0644. Their hashes
+come from the independently approved authority, not this table. Package export
+checks also bind these two files to the resolved commit.
+
 ## Install manifest
 
 | Installed path relative to `<root>/<provider-commit>/` | Mode | SHA-256 |
