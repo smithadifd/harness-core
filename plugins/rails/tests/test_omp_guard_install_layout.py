@@ -74,6 +74,7 @@ def test_omp_guard_install_layout(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(verifier, "AUTHORITY", str(authority))
     monkeypatch.setattr(verifier, "__file__", str(install / V))
     monkeypatch.setattr(verifier, "trusted_metadata", lambda fd, directory: None)
+    capsys.readouterr()
     assert verifier.main([]) == 0
     observed = capsys.readouterr()
     assert observed.out == "guard_release_verified\n" and observed.err == ""
