@@ -49,7 +49,8 @@ listed in neither `.core-manifest` nor this table fails
 `scripts/check-core-manifest.py`. None of these files is copied into a
 consumer. `scripts/no-person-allowance.tsv` holds the few deny-list matches
 allowed in place, each by its path and the sha256 of the matched text, never
-the text itself.
+the text itself. The work-email term is the only hard person term; a name or
+handle is not denied and has no row there.
 
 | Path | What it is |
 |---|---|
@@ -175,7 +176,6 @@ This repository was carved, without history, from an unpublished source reposito
   scripts and their test, and the commit identity workflow and script) were
   copied from the same commit; this file, `README.md`, `SECURITY.md` and
   `CHANGELOG.md` were written from templates at that commit.
-- Allowed by the scan: the public ledger repository's owner/name slug, in `ledger-vendor.pin`, `scripts/ledger-vendor-bump.py` and `scripts/tests/test_check_ledger_vendor.py` only.
 - Allowed by the scan: the person and system words under `skills/_lib/ledger/`, the public ledger tree vendored unchanged.
 - Allowed by the scan: two no-person shapes in files under `skills/_lib/ledger/`, "private home folder" (a home-folder path to a dot folder or a user folder) and "decision number"; every other path, token and private-key pattern still applies there.
 - Allowed by the scan: the one tokenized os.open of the document-root home attribute in skills/_lib/ledger/verbs/doc.py, exactly once, only when the detected source encoding is UTF-8 or UTF-8-SIG and the hostname match is exactly the root dot home token pair; another encoding, a decode or tokenize error, or ERRORTOKEN gives no allowance.
