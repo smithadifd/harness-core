@@ -782,10 +782,17 @@ the setup record and differs from the plugin's default.
 #### Go back to an older tag
 
 To go back, use the three commands above with the older tag where `vX.Y.Z` is,
-install `rails` again if you had it, and then run `update` as above, so that
-`harness.md` matches the older plugin's default. Going back has not been tested:
-not those commands with an older tag, not `update` with an older default, and
-not an older `setup.py` reading a setup record that a newer one wrote.
+and install `rails` again if you had it. What happens to `harness.md` depends on
+the tag you go back to:
+
+- `v0.3.3` or later has `update`: run it as above, so that `harness.md` matches
+  that tag's default.
+- `v0.3.2` or earlier has no `update`. The newer `harness.md` stays in
+  `.claude/rules`, and this page has no step that replaces it.
+
+Going back has not been tested: not those commands with an older tag, not
+`update` with an older default, and not an older `setup.py` reading a setup
+record that a newer one wrote.
 
 What you can lose:
 
