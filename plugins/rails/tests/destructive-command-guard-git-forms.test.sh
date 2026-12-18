@@ -379,7 +379,10 @@ run_case "env -S, unlisted path, no force" deny "$PRIMARY" "env -S \"git worktre
 run_case "env -S, registered lane, no force, is a carrier" deny/removal_beside_env_split "$PRIMARY" "env -S \"git worktree remove $WT\""
 run_case "env -S of an unrelated command" no_opinion "$PRIMARY" "env -S \"echo hi\""
 run_case "env echo -S of the words is a mention" no_opinion "$PRIMARY" "env echo -S \"git worktree remove --force $WT\""
-run_case "echo env -S of the words: an env word anywhere carries its option list" deny/removal_beside_env_split "$PRIMARY" "echo env -S \"git worktree remove --force $WT\""
+run_case "printf env -S of the words: an env word anywhere carries its option list" deny/removal_beside_env_split "$PRIMARY" "printf '%s ' env -S \"git worktree remove --force $WT\""
+# After echo, a program the read-only pre-check lists, the same words are
+# accepted by the pre-check and get no opinion.
+run_case "echo env -S of the words, read-only pre-check" no_opinion "$PRIMARY" "echo env -S \"git worktree remove --force $WT\""
 
 printf '%s\n' '== commands that only mention a forced removal stay out of scope =='
 run_case "commit message, double quotes" no_opinion "$PRIMARY" 'git commit -m "docs: guard worktree remove --force"'

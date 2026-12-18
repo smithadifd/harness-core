@@ -272,7 +272,10 @@ for _ in $(seq 1 20); do NESTED="$NESTED\$("; CLOSERS="$CLOSERS)"; done
 run_case "runaway substitution nesting has no removal word" no_opinion "$PRIMARY" "echo ${NESTED}true${CLOSERS}"
 run_case "repeated identical substitutions are not a runaway" no_opinion "$PRIMARY" "echo \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date) \$(date)"
 run_case "duplicate after sixteen distinct fragments stays within cap" no_opinion "$PRIMARY" 'echo $(printf 1) $(printf 2) $(printf 3) $(printf 4) $(printf 5) $(printf 6) $(printf 7) $(printf 8) $(printf 9) $(printf 10) $(printf 11) $(printf 12) $(printf 13) $(printf 14) $(printf 15) $(printf 16) $(printf 1)'
-run_case "single-quoted substitution beside the words" deny/removal_beside_substitution "$PRIMARY" "echo '\$(git worktree remove --force $WT)'"
+run_case "single-quoted substitution beside the words" deny/removal_beside_substitution "$PRIMARY" "printf '%s' '\$(git worktree remove --force $WT)'"
+# After echo, a program the read-only pre-check lists, the single-quoted text
+# is accepted by the pre-check and gets no opinion.
+run_case "echo of a single-quoted substitution, read-only pre-check" no_opinion "$PRIMARY" "echo '\$(git worktree remove --force $WT)'"
 run_case "single-quoted subshell is a mention" no_opinion "$PRIMARY" "echo '(git worktree remove --force $WT)'"
 run_case "escaped substitution beside the words" deny/removal_beside_substitution "$PRIMARY" "echo \\\$(git worktree remove --force $WT)"
 run_case "substitution holding only a mention" deny/removal_beside_substitution "$PRIMARY" 'git commit -m "$(echo worktree remove --force)"'
@@ -312,8 +315,12 @@ run_case "continuation joins the halves of a word, double quotes" deny "$PRIMARY
 # denies (rule G): the segmenter does not split there.
 run_case "continuation joins the halves of a mention" deny/hidden_separator "$PRIMARY" $'echo git wor\\\nktree remove --force '"$WT"
 run_case "; inside single quotes does not split" no_opinion "$PRIMARY" "echo 'a;b'; true"
-run_case "operators inside single quotes do not split" deny/hidden_separator "$PRIMARY" "echo 'a && $F | b'"
-run_case "operators inside double quotes do not split" deny/hidden_separator "$PRIMARY" "echo \"a && $F | b\""
+run_case "operators inside single quotes do not split" deny/hidden_separator "$PRIMARY" "printf '%s' 'a && $F | b'"
+run_case "operators inside double quotes do not split" deny/hidden_separator "$PRIMARY" "printf '%s' \"a && $F | b\""
+# The same text after echo, a program the read-only pre-check lists, is
+# accepted by the pre-check and gets no opinion.
+run_case "echo of operators inside single quotes, read-only pre-check" no_opinion "$PRIMARY" "echo 'a && $F | b'"
+run_case "echo of operators inside double quotes, read-only pre-check" no_opinion "$PRIMARY" "echo \"a && $F | b\""
 run_case "escaped quote does not open a string" deny "$PRIMARY" "echo \\\"; $F"
 run_case "removal after a closed quote pair" deny "$PRIMARY" "echo 'a' \"b\"; $F"
 run_case "escaped quote inside double quotes before forced removal" deny "$PRIMARY" "echo \"a\\\"b\"; $F"
