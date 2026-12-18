@@ -3892,6 +3892,35 @@ def test_concurrent_lane_scratch_records_each_land_once(transfer_case):
     assert sorted(line.split("\t")[0] for line in entries[1:]) == sorted(map(str, scratches))
 
 
+@pytest.mark.parametrize("holder", ["LOCK_EX", "LOCK_SH"])
+def test_record_lane_scratch_waits_for_an_exclusive_lock_on_the_record(
+    transfer_case, monkeypatch, capsys, holder
+):
+    """While another descriptor holds the record's lock, shared or exclusive,
+    the writer gives up as busy and writes nothing; once released, it writes."""
+    case = transfer_case
+    lanes = case["base"] / "lanes"
+    lanes.mkdir()
+    other = case["base"] / "lanes-other"
+    other.mkdir()
+    record = write_lane_record(case, _valid(lanes))
+    before = record.read_bytes()
+    sweep = load_sweep()
+    monkeypatch.setattr(sweep, "LOCK_TIMEOUT_SECONDS", 0.1)
+    argv = ["record-lane-scratch", "--registry", str(case["pred"]),
+            "--seat", PRED, "--scratch", str(other)]
+    with record.open("rb") as handle:
+        sweep.fcntl.flock(handle, getattr(sweep.fcntl, holder))
+        code = sweep.main(argv)
+        refused = capsys.readouterr()
+    assert (code, refused.out, refused.err) == (
+        2, "", f"worktree-sweep: lane-scratch record {record}: lock busy\n"
+    )
+    assert record.read_bytes() == before
+    assert sweep.main(argv) == 0
+    assert capsys.readouterr().out == "added\n"
+
+
 @pytest.mark.parametrize("record", ["absent", "recorded", "malformed"])
 def test_transfer_carries_a_lane_worktree_whatever_its_scratch_record_says(transfer_case, record):
     """Transfer carries every worktree row the predecessor holds, wherever
