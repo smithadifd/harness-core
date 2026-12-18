@@ -779,6 +779,25 @@ file, or a hash it cannot read also refuses by name. `/harness:setup doctor`
 prints `newer default available` only when the installed file still matches
 the setup record and differs from the plugin's default.
 
+#### Go back to an older tag
+
+To go back, use the three commands above with the older tag where `vX.Y.Z` is,
+install `rails` again if you had it, and then run `update` as above, so that
+`harness.md` matches the older plugin's default. Going back has not been tested:
+not those commands with an older tag, not `update` with an older default, and
+not an older `setup.py` reading a setup record that a newer one wrote.
+
+What you can lose:
+
+- Whatever removing the marketplace deletes, as above: every plugin installed
+  from it and, where Claude Code can, their saved options, secrets and data.
+- What the newer tag added. Each tag pins its own releases of `sdlc` and
+  `ledger-hooks`, so they go back with it.
+- The use of your ledger database: one that a newer ledger release has written
+  may not open in an older one, or may be refused by some of its commands.
+- Going back to `v0.1.3` brings back the git guard behaviour that
+  "If you installed v0.1.3" below describes.
+
 ### Uninstall
 
 Three steps, in this order:
