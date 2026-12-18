@@ -158,17 +158,18 @@ Seven public parts, each in its own repository, listed from the bottom rung up.
 A part needs only what is beneath it, and the table says what that is. The
 install line in each row is the one that part's own README gives, which is the
 source if this page has fallen behind. `vX.Y.Z` stands for the latest release
-tag of that part's repository: read it on the repository's Tags page, and do not
-copy a version from this page, because a version written here would age.
+tag of that part's repository: read it on the repository's Tags page, or with
+the `git ls-remote` command that part's README gives, and do not copy a version
+from this page, because a version written here would age.
 
 | Part | Rung | Needs beneath it | Install line | Its README's install heading |
 |---|---|---|---|---|
-| [ledger](https://github.com/smithadifd/ledger) | Foundations | `git`, Python 3.11 or newer and `pipx` | `pipx install git+https://github.com/smithadifd/ledger@vX.Y.Z`. In a session, the `ledger-hooks` plugin: `claude plugin marketplace add https://github.com/smithadifd/ledger.git#vX.Y.Z`, then `claude plugin install ledger-hooks@ledger-plugins` | [Install](https://github.com/smithadifd/ledger#install) |
+| [ledger](https://github.com/smithadifd/ledger) | Foundations | `git`, Python 3.11 or newer, and `pipx` or a virtual environment | `pipx install git+https://github.com/smithadifd/ledger@vX.Y.Z`. In a session, the `ledger-hooks` plugin: `claude plugin marketplace add https://github.com/smithadifd/ledger.git#vX.Y.Z`, then `claude plugin install ledger-hooks@ledger-plugins` | [Install](https://github.com/smithadifd/ledger#install) |
 | [skills](https://github.com/smithadifd/skills) | Foundations | The `ledger` command, for the `ticket` skill; the GitHub CLI (`gh`), for the `pr` skill; PyYAML, to run its own checks | `claude plugin marketplace add https://github.com/smithadifd/skills.git#vX.Y.Z`, then `claude plugin install sdlc@skills` | [Install](https://github.com/smithadifd/skills#install) |
-| [job-host](https://github.com/smithadifd/job-host) | Foundations | `bash` | `bash install.sh DEST` from a checkout of the tag. Its README has no `pipx` or plugin line | [Use](https://github.com/smithadifd/job-host#use) (it has no Install heading) |
+| [job-host](https://github.com/smithadifd/job-host) | Foundations | `git` and `bash` | `git clone --branch vX.Y.Z https://github.com/smithadifd/job-host.git job-host-vX.Y.Z`, then `bash job-host-vX.Y.Z/install.sh DEST`, with `DEST` a folder that does not exist yet. Its README has no `pipx` or plugin line | [Install](https://github.com/smithadifd/job-host#install) |
 | harness-core, this repository | Default | Sits on ledger and skills, and brings both | `claude plugin marketplace add https://github.com/smithadifd/harness-core.git#vX.Y.Z`, then `claude plugin install harness@harness-core`. The guards are a separate plugin: `claude plugin install rails@harness-core` | [Install the default tier](#install-the-default-tier-alpha) |
-| [review-gate](https://github.com/smithadifd/review-gate) | Default | The `ledger-hooks` plugin's root on `PYTHONPATH` (the accepted versions are listed in its README), `LEDGER_DB`, `gh` and PyYAML | `pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@v0.5.0'`, then in the shell that runs it `export PYTHONPATH=<ledger-hooks plugin root>` and `export LEDGER_DB=<file>`, each placeholder an absolute path (these are the lines its README gives) | [Install](https://github.com/smithadifd/review-gate#install) |
-| [workspace](https://github.com/smithadifd/workspace) | Default | Python 3.11 or newer and PyYAML | `pipx install git+https://github.com/smithadifd/workspace`. Its README line names no tag, which is a gap in that README: this line follows the default branch | [Install](https://github.com/smithadifd/workspace#install) |
+| [review-gate](https://github.com/smithadifd/review-gate) | Default | Python 3.11 or newer, the `ledger-hooks` plugin's root on `PYTHONPATH` (the accepted versions are listed in its README), `LEDGER_DB`, `gh` and PyYAML | `pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'`, then in the shell that runs it `export PYTHONPATH=<ledger-hooks plugin root>` and `export LEDGER_DB=<file>`, each placeholder an absolute path; the plugin root is the installed plugin's folder under `$HOME/.claude/plugins/cache` (these are the lines its README gives) | [Install](https://github.com/smithadifd/review-gate#install) |
+| [workspace](https://github.com/smithadifd/workspace) | Default | Python 3.11 or newer and PyYAML | `pipx install git+https://github.com/smithadifd/workspace@vX.Y.Z` | [Install](https://github.com/smithadifd/workspace#install) |
 | [mods](https://github.com/smithadifd/mods) | Default | The `ledger` command, 0.1.5 or newer | `claude plugin marketplace add https://github.com/smithadifd/mods.git#ledger--vX.Y.Z`, then `claude plugin install ledger@mods`. Its tags are per mod, and this one is the ledger mod's | [Install](https://github.com/smithadifd/mods#install) |
 
 Lanes, loop, seats and jobs are not public parts yet and have no install line.
@@ -393,11 +394,23 @@ claude plugin list
 `vX.Y.Z` is a release tag of this repository: use the current one, which is
 `v0.3.13`. Each release moves it, so if this text may be older than the
 repository, read the newest tag on the repository's Tags page on GitHub, or run
-one command and take the highest version it lists:
+one command that prints it:
+
+```text
+git ls-remote --tags --refs --sort=-v:refname https://github.com/smithadifd/harness-core.git 'v*' | sed -n '1s|.*refs/tags/||p'
+```
+
+The plain listing,
 
 ```text
 git ls-remote --tags https://github.com/smithadifd/harness-core.git
 ```
+
+sorts the tags by name, not by version, so `v0.3.13` comes before `v0.3.2`,
+and it adds a second line ending in `^{}` for each annotated tag: take the
+highest version wherever it stands, not the last line. Go by the tags, not by
+the Releases page: not every tag has a GitHub release, so the newest release
+there can be several tags behind the newest tag.
 
 The list shows `harness`, `sdlc` and `ledger-hooks` enabled. Its version
 column is each plugin's own version, not this repository's tag: `harness` shows
@@ -490,7 +503,11 @@ python3 "$setup_py" plan --home "$HOME" --operator '<operator>' --harness 'claud
 
 Read every `FILE`, the three `LEDGER` options and the `FIRST LEDGER WRITE`
 command. These have no approval IDs: choosing to run `apply` and
-`ledger-init` below approves them. Each `OPTIONAL <id>` names one optional
+`ledger-init` below approves them. The plan is long, because it prints the
+whole rules file, and its last line is `CONSENT CODE <code>`, with a
+four-character code that the `apply` command below takes as `<code>`. Read
+the plan to its end; a plan cut short, for example with `head`, loses the
+code. Each `OPTIONAL <id>` names one optional
 settings change and prints its exact text; only those IDs go to `--approve`.
 For example, `sandbox` and `deny:Read(.env)` are separate IDs.
 
@@ -501,6 +518,10 @@ every optional settings change is left out; the setup is still complete:
 ```sh
 python3 "$setup_py" apply --home "$HOME" --operator '<operator>' --harness 'claude-code' --consent '<code>'
 ```
+
+Replace `<code>` with the code from the plan's last line. A missing code, or
+one that does not match the plan for the same values, refuses with
+`consent_code_mismatch` and writes nothing.
 
 To opt into individual optional changes instead, append one `--approve '<id>'`
 per approved ID from your plan to that command, for example
@@ -742,6 +763,14 @@ or the settings items:
 /harness:setup update
 ```
 
+Without a session, run the same step from a shell, with `setup_py` set as in
+**Set up from a shell** to the `setup.py` of the newly installed version, since
+`update` copies the default that sits beside the script it runs:
+
+```sh
+python3 "$setup_py" update --home "$HOME"
+```
+
 `update` replaces `harness.md` with the installed plugin's default only when
 the installed file's hash still equals the hash in the setup record, then
 writes the new hash to the record. If you have edited the file since setup, it
@@ -764,7 +793,17 @@ Three steps, in this order:
    names only what it kept, what was already gone, the ledger database and the
    setup record it removed; it does not list the placed files and settings
    items it took out one by one. No hook runs at uninstall, which is why this
-   comes first.
+   comes first. Without a session, step 1 is two commands in a terminal, with
+   `setup_py` set as in **Set up from a shell**. The first shows what will go
+   (a file marked unchanged and a settings item marked in place are removed),
+   and the second removes it. From a shell nothing asks first: running
+   `remove` is your yes.
+
+   ```sh
+   python3 "$setup_py" doctor --home "$HOME"
+   python3 "$setup_py" remove --home "$HOME"
+   ```
+
 2. In a terminal, uninstall the plugin and the dependencies its install pulled
    in: `claude plugin uninstall harness@harness-core --prune -y`. The `-y` is
    needed when the command is not run from an interactive terminal. Without
