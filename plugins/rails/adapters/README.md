@@ -18,14 +18,17 @@ An intentional update changes both copies and both pins together; never edit
 a copied module alone. A partial update fails the drift check. The source
 revision and digests are pinned in `tests/test_omp_adapter.py` too. A concurrent
 update must recheck the final bytes; a stopped update reruns the same checks.
+The destructive module was last updated this way to add the guard log's
+outer command word (logging only); the git module's bytes and digest did
+not change, and its pin is rechecked at the new revision.
 No caller switch, remote write or branch deletion is part of this copy.
 
 From a clone of the private configuration repository, recompute the source
 pins with these exact commands:
 
 ```sh
-git show dd21c8f51d5ff54d9658323ccceca5ecd1289a57:dot_claude/hooks/destructive-command-guard.omp-hook.mjs | shasum -a 256
-git show dd21c8f51d5ff54d9658323ccceca5ecd1289a57:dot_claude/hooks/git-guard.omp-hook.mjs | shasum -a 256
+git show 5d49774f4d99f97d8b94b7260d64d01f92d92901:dot_claude/hooks/destructive-command-guard.omp-hook.mjs | shasum -a 256
+git show 5d49774f4d99f97d8b94b7260d64d01f92d92901:dot_claude/hooks/git-guard.omp-hook.mjs | shasum -a 256
 ```
 
 From harness-core, hash the copies:

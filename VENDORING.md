@@ -91,6 +91,7 @@ handle is not denied and has no row there.
 | `plugins/rails/tests/omp-destructive-command-guard.test.mjs` | callback, cwd, process, protocol and logging tests for the optional OMP adapter |
 | `plugins/rails/tests/omp-destructive-command-guard-package.test.mjs` | relocated-package callback tests for the optional OMP adapter |
 | `plugins/rails/tests/test_omp_destructive_guard.py` | focused pytest wrappers for the optional OMP callback and relocated-package suites |
+| `plugins/rails/tests/test_destructive_guard_log_equivalence.py` | the guard log's command word: one vector table through the three deny-record writers, writer refusal, static derivation checks, mixed old and new records, and per-fixture decision equivalence against the pre-word baseline |
 | `plugins/rails/tests/test_omp_guard_install_layout.py` | verifies the two-file OMP guard install, modes, digests and policy lookup |
 | `plugins/rails/hooks/hooks.json` | the rails plugin's hook registration: the destructive-command guard and the git guard on every Bash call, exec form, onFailure block |
 | `plugins/rails/hooks/destructive-command-guard.sh` | the destructive-command guard: denies an unsafe rm, git worktree remove or symlinked redirect, or stays silent; never allows |

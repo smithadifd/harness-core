@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
-const ENGINE_SHA256 = '248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391';
+const ENGINE_SHA256 = '5a2be2edf0b39608ed6993432a8ab4a79bf6985df3ee6be6315d1056e74e6c25';
 const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 const HINTS = {
   unsafe_rm: 'an rm target is not a literal path accepted by the existing rails policy',
@@ -37,6 +37,36 @@ function logClass(code) {
   return 'other';
 }
 
+// The audit record's word: the basename of the command's first complete
+// unquoted literal word, or the marker; the same derivation as the shell
+// adapter and the historical module. Only the first 4096 code units are read,
+// leading spaces, tabs and LFs are skipped, and the head must end at a space,
+// tab, LF, ;, & or | inside that prefix, or at the true end of the command.
+// Nothing is dequoted, expanded, case-folded or normalized, and the scan never
+// moves past the head, so no argument can supply the word.
+const UNRECORDED = '<unrecorded>';
+const RESERVED_HEADS = new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done',
+  'case', 'esac', 'in', 'select', 'function', 'time', 'coproc']);
+const HEAD_SPACE = /[ \t\n]/;
+const HEAD_CHAR = /[A-Za-z0-9_./+-]/;
+const HEAD_END = /[ \t\n;&|]/;
+const BASENAME = /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$/;
+function logWord(command) {
+  if (typeof command !== 'string') return UNRECORDED;
+  const limit = Math.min(command.length, 4096);
+  let end = 0;
+  while (end < limit && HEAD_SPACE.test(command[end])) end++;
+  let base = end;
+  while (end < limit && HEAD_CHAR.test(command[end])) {
+    if (command[end] === '/') base = end + 1;
+    end++;
+  }
+  if (end < command.length && (end === limit || !HEAD_END.test(command[end]))) return UNRECORDED;
+  if (end - base > 128) return UNRECORDED;
+  const word = command.slice(base, end);
+  return BASENAME.test(word) && !RESERVED_HEADS.has(word) ? word : UNRECORDED;
+}
+
 // Armed, deny-only audit. No fallback, no raw capture. The writer's child owns
 // filesystem I/O; its parent and the caller each impose an independent bound.
 const WRITER = String.raw`
@@ -44,9 +74,10 @@ use strict;
 use Fcntl qw(O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK S_ISREG);
 use POSIX qw(strftime WNOHANG);
 use Time::HiRes ();
-my ($base, $code, $class, $cwd) = @ARGV;
+my ($base, $code, $class, $cwd, $word) = @ARGV;
 exit 1 unless defined $cwd && $base =~ m{\A/} && -d $base;
 exit 1 unless $code =~ /\A[a-z_]{1,64}\z/ && $class =~ /\A(?:git-worktree-remove|rm|redirect|other)\z/;
+exit 1 unless defined $word && ($word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/);
 my %short = ("\x08" => "\\b", "\t" => "\\t", "\n" => "\\n", "\x0c" => "\\f", "\r" => "\\r");
 sub json_string {
   my $s = shift;
@@ -62,7 +93,8 @@ if ($pid == 0) {
   umask 077;
   my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime))
     . ",\"event\":\"deny\",\"code\":" . json_string($code)
-    . ",\"class\":" . json_string($class) . ",\"cwd\":" . json_string($cwd) . "}\n";
+    . ",\"class\":" . json_string($class) . ",\"cwd\":" . json_string($cwd)
+    . ",\"word\":" . json_string($word) . "}\n";
   sysopen(my $fh, "$base/guard.log", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or POSIX::_exit(1);
   my @st = stat($fh); POSIX::_exit(1) unless @st && S_ISREG($st[2]) && $st[3] == 1 && $st[4] == $>;
   my $wrote = syswrite($fh, $line);
@@ -140,17 +172,19 @@ function childRun(executable, args, options, input, budget, complete) {
     }
   });
 }
-async function appendLog(code, cwd) {
+async function appendLog(code, cwd, command) {
   try {
     if (process.env.CLAUDE_SEAT_UNATTENDED === '1') return;
     const scratch = process.env.SEAT_SCRATCH;
     if (typeof scratch !== 'string' || !scratch.startsWith('/') || scratch.includes('\0') || !fs.statSync(scratch).isDirectory()) return;
-    await childRun('/usr/bin/perl', ['-e', WRITER, '--', scratch, code, logClass(code), cwd],
+    let word = UNRECORDED;
+    try { word = logWord(command); } catch { /* A recovery fault keeps the record, with the marker. */ }
+    await childRun('/usr/bin/perl', ['-e', WRITER, '--', scratch, code, logClass(code), cwd, word],
       { env: {}, detached: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] }, '', 500, () => undefined);
   } catch { /* Audit failure never weakens or replaces a denial. */ }
 }
-async function blocked(code, cwd) {
-  await appendLog(code, cwd);
+async function blocked(code, cwd, command) {
+  await appendLog(code, cwd, command);
   return denial(code);
 }
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
@@ -220,35 +254,37 @@ function verdict(report) {
 
 export default function register(pi) {
   pi.on('tool_call', async (event, context) => {
-    let logCwd = '';
+    // The audit word comes only from the single command snapshot below, the
+    // value the engine judges; a block before that snapshot logs the marker.
+    let logCwd = '', command;
     try {
-      if (!object(event)) return await blocked('adapter_input_invalid', logCwd);
+      if (!object(event)) return await blocked('adapter_input_invalid', logCwd, command);
       const type = event.type, toolName = event.toolName;
-      if (type !== 'tool_call' || typeof toolName !== 'string' || toolName.length === 0) return await blocked('adapter_input_invalid', logCwd);
+      if (type !== 'tool_call' || typeof toolName !== 'string' || toolName.length === 0) return await blocked('adapter_input_invalid', logCwd, command);
       if (toolName !== 'bash') return undefined;
       const toolCallId = event.toolCallId, input = event.input;
-      if (typeof toolCallId !== 'string' || toolCallId.length === 0 || !object(input)) return await blocked('adapter_input_invalid', logCwd);
-      const command = input.command;
-      if (typeof command !== 'string') return await blocked('adapter_input_invalid', logCwd);
+      if (typeof toolCallId !== 'string' || toolCallId.length === 0 || !object(input)) return await blocked('adapter_input_invalid', logCwd, command);
+      command = input.command;
+      if (typeof command !== 'string') return await blocked('adapter_input_invalid', logCwd, command);
       let session;
       try { session = directory(process.cwd()); }
-      catch { return await blocked('invalid_cwd', logCwd); }
+      catch { return await blocked('invalid_cwd', logCwd, command); }
       logCwd = session;
       const judged = inputCwd(input, session);
-      if (judged.code) return await blocked(judged.code, logCwd);
+      if (judged.code) return await blocked(judged.code, logCwd, command);
       logCwd = judged.cwd;
       const snapshots = new Map([[event, { type, toolName, toolCallId, input }]]);
       snapshots.set(input, { ...snapshots.get(input), command });
       const metadataCode = metadata(event, session, input, snapshots) || metadata(context, session, input, snapshots);
-      if (metadataCode) return await blocked(metadataCode, logCwd);
+      if (metadataCode) return await blocked(metadataCode, logCwd, command);
       const dependencyCode = dependency();
-      if (dependencyCode) return await blocked(dependencyCode, logCwd);
+      if (dependencyCode) return await blocked(dependencyCode, logCwd, command);
       return await childRun('/bin/bash', ['--noprofile', '--norc', '-p', ENGINE, '--policy'],
         { cwd: session, env: process.env, detached: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] },
         JSON.stringify({ command, cwd: judged.cwd }), 8000, async report => {
           const code = verdict(report);
-          return code ? blocked(code, logCwd) : undefined;
+          return code ? blocked(code, logCwd, command) : undefined;
         });
-    } catch { return await blocked('adapter_input_invalid', logCwd); }
+    } catch { return await blocked('adapter_input_invalid', logCwd, command); }
   });
 }

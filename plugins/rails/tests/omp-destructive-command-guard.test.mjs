@@ -328,6 +328,7 @@ row('C38', [['bad output', { stdout: 'output-marker' }], ['spawn fault', { spawn
   const scratch = fs.mkdtempSync(path.join(storage, 'privacy-'));
   const host = await load({ ...options, env: { SEAT_SCRATCH: scratch } });
   block(await host.invoke(event()), options.stdout ? 'engine_output_invalid' : 'engine_failed');
+  assert.equal(records(scratch)[0].word, 'printf', 'adapter fault lost the command word');
   const text = host.consoleOutput.join('') + fs.readFileSync(path.join(scratch, 'guard.log'), 'utf8');
   for (const marker of ['command-marker', 'call-marker', 'error-marker', 'output-marker']) assert.ok(!text.includes(marker), `private marker logged: ${marker}`);
 });
@@ -338,8 +339,9 @@ row('C39', [['schema and per-call cwd', null]], async () => {
   for (const cwd of [session, other]) block(await host.invoke(event({ cwd })), 'unsafe_rm');
   const lines = records(scratch); assert.equal(lines.length, 2);
   assert.deepEqual(lines.map(line => line.cwd), [session, other]);
+  assert.deepEqual(lines.map(line => line.word), ['printf', 'printf'], 'word missing from deny record');
   for (const line of lines) {
-    assert.deepEqual(Object.keys(line).sort(), ['class', 'code', 'cwd', 'event', 'timestamp']);
+    assert.deepEqual(Object.keys(line), ['timestamp', 'event', 'code', 'class', 'cwd', 'word']);
     assert.match(line.timestamp, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/); assert.equal(line.event, 'deny'); assert.equal(line.code, 'unsafe_rm'); assert.equal(line.class, 'rm');
   }
   assert.equal(fs.statSync(path.join(scratch, 'guard.log')).mode & 0o777, 0o600);
@@ -395,4 +397,38 @@ row('C43', [['rm roots', ['rm_roots_invalid', 'rm']], ['cleanup', ['cleanup_inva
   fs.writeFileSync(log, '', { mode: 0o664 }); fs.chmodSync(log, 0o664);
   block(await (await load({ stdout: frame('deny', code), env: { SEAT_SCRATCH: scratch } })).invoke(event()), code);
   assert.equal(records(scratch)[0].class, cls); assert.equal(fs.statSync(log).mode & 0o777, 0o664);
+});
+// Every deny branch carries the word of the one command snapshot, or the
+// marker when the block comes before that snapshot.
+row('C44', [
+  ['not an object', { value: null, word: '<unrecorded>', code: 'adapter_input_invalid' }],
+  ['missing command', { value: { ...event(), input: {} }, word: '<unrecorded>', code: 'adapter_input_invalid' }],
+  ['throwing command', { value: { ...event(), input: { get command() { throw error(); } } }, word: '<unrecorded>', code: 'adapter_input_invalid' }],
+  ['invalid input cwd', { value: event({ command: 'rm private-argument', cwd: 'relative' }), word: 'rm', code: 'invalid_cwd' }],
+  ['process cwd fault', { options: { cwd() { throw error(); } }, word: 'rm', code: 'invalid_cwd' }],
+  ['metadata mismatch', { context: { cwd: other }, word: 'rm', code: 'cwd_mismatch' }],
+  ['metadata fault', { context: { get cwd() { throw error(); } }, word: 'rm', code: 'adapter_input_invalid' }],
+  ['dependency fault', { options: { fs: { lstatSync() { throw error('ENOENT'); } } }, word: 'rm', code: 'dependency_missing' }],
+  ['engine denial', { options: { stdout: frame('deny', 'unsafe_rm') }, word: 'rm', code: 'unsafe_rm' }],
+  ['engine fault', { options: { exit: 1 }, word: 'rm', code: 'engine_failed' }],
+  ['quoted head', { value: event({ command: '"rm" private-argument' }), options: { stdout: frame('deny', 'unsafe_rm') }, word: '<unrecorded>', code: 'unsafe_rm' }],
+], async ({ value = event({ command: 'rm private-argument' }), options = {}, context, word, code }) => {
+  const scratch = fs.mkdtempSync(path.join(storage, 'word-'));
+  const host = await load({ ...options, env: { SEAT_SCRATCH: scratch } });
+  block(await host.invoke(value, context), code);
+  const text = fs.readFileSync(path.join(scratch, 'guard.log'), 'utf8');
+  assert.deepEqual(records(scratch).map(line => line.word), [word], 'deny record word missing or incorrect');
+  assert.ok(!text.includes('private-argument'), 'argument text reached the record');
+});
+// One snapshot: the word is the first read, the value the engine judged; a
+// known word followed by a malformed call does not carry the word over.
+row('C45', [['snapshot and per-call state', null]], async () => {
+  const scratch = fs.mkdtempSync(path.join(storage, 'word-state-'));
+  let reads = 0;
+  const value = { ...event(), input: { get command() { reads++; return reads === 1 ? 'jq first' : 'grep second'; } } };
+  const host = await load({ stdout: frame('deny', 'unsafe_rm'), env: { SEAT_SCRATCH: scratch } });
+  block(await host.invoke(value), 'unsafe_rm');
+  assert.equal(reads, 1); assert.equal(host.calls.find(call => call.payload).payload.command, 'jq first');
+  block(await host.invoke(null), 'adapter_input_invalid');
+  assert.deepEqual(records(scratch).map(line => line.word), ['jq', '<unrecorded>'], 'a word carried over between callbacks');
 });
