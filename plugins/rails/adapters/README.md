@@ -72,5 +72,5 @@ The separate [deny-only adapter](omp/README.md) invokes the existing public
 rails policy and never returns explicit permission. Its
 [provenance](omp/PROVENANCE.md) binds the public source identities, adaptation
 and digests. It is available, not activated or declared by `omp.json`.
-The Claude plugin does not install it. These artifacts do not authorize a
-caller switch or establish installed OMP protection.
+The Claude plugin copies it but does not load it. These artifacts do not
+authorize a caller switch or establish installed OMP protection.

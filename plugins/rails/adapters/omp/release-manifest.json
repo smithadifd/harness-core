@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "artifacts": {
+    "policy": {
+      "path": "plugins/rails/hooks/destructive-command-guard.sh",
+      "mode": "0755",
+      "sha256": "248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391"
+    },
+    "module": {
+      "path": "plugins/rails/adapters/omp/destructive-command-guard.mjs",
+      "mode": "0644",
+      "sha256": "cb11fbdfedb0465b2f03c162767fa993eb3e5b3ea6ae3913e8cee858e098ccf4"
+    }
+  }
+}
