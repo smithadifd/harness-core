@@ -325,13 +325,13 @@ def test_derivations_have_no_locale_or_unicode_dependence():
 # The pre-word baseline, rebuilt by reversing FORWARD_DIFF
 
 FORWARD_DIFF = r'''diff --git a/plugins/rails/adapters/omp/destructive-command-guard.mjs b/plugins/rails/adapters/omp/destructive-command-guard.mjs
-index d146ec3..2860ba1 100644
+index d146ec3..10b80ef 100644
 --- a/plugins/rails/adapters/omp/destructive-command-guard.mjs
 +++ b/plugins/rails/adapters/omp/destructive-command-guard.mjs
 @@ -11,3 +11,3 @@ import { fileURLToPath } from 'node:url';
  const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
 -const ENGINE_SHA256 = '248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391';
-+const ENGINE_SHA256 = '3b7a117c790c779316251c8e0d11227db956c14b7e20d85fa653d7b48ff4e1b9';
++const ENGINE_SHA256 = '5a2be2edf0b39608ed6993432a8ab4a79bf6985df3ee6be6315d1056e74e6c25';
  const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 @@ -39,2 +39,32 @@ function logClass(code) {
  
@@ -590,7 +590,7 @@ index b772763..cb82cc9 100644
 +        logDeny(result.code);
          return { block: true, reason: result.reason };
 diff --git a/plugins/rails/hooks/destructive-command-guard.sh b/plugins/rails/hooks/destructive-command-guard.sh
-index b27bc2a..0b064d0 100644
+index b27bc2a..ab6e0ac 100644
 --- a/plugins/rails/hooks/destructive-command-guard.sh
 +++ b/plugins/rails/hooks/destructive-command-guard.sh
 @@ -258,4 +258,5 @@ TIMEOUT_SECONDS=8
@@ -704,7 +704,7 @@ index b27bc2a..0b064d0 100644
 +  # The writer refuses any other value, so the marker replaces it here.
 +  [[ "$word" =~ $GUARD_LOG_WORD_RE ]] || word="<unrecorded>"
 +  case "$word" in
-+    if|then|else|elif|fi|for|while|until|do|done|case|esac|in|select|function|time|coproc) word="<unrecorded>" ;;
++    if|then|else|elif|fi|for|while|until|do|done|case|'esac'|in|select|function|time|coproc) word="<unrecorded>" ;;
 +  esac
 +  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" </dev/null >/dev/null 2>&1 || :
    return 0

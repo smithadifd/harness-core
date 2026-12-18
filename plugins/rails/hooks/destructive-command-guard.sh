@@ -458,7 +458,7 @@ guard_log_append() { # EVENT CODE
   # The writer refuses any other value, so the marker replaces it here.
   [[ "$word" =~ $GUARD_LOG_WORD_RE ]] || word="<unrecorded>"
   case "$word" in
-    if|then|else|elif|fi|for|while|until|do|done|case|esac|in|select|function|time|coproc) word="<unrecorded>" ;;
+    if|then|else|elif|fi|for|while|until|do|done|case|'esac'|in|select|function|time|coproc) word="<unrecorded>" ;;
   esac
   /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" </dev/null >/dev/null 2>&1 || :
   return 0
