@@ -2,14 +2,14 @@
   "schema": "rails-omp-adapter/v1",
   "source": {
     "repository": "private-config",
-    "commit": "dd21c8f51d5ff54d9658323ccceca5ecd1289a57"
+    "commit": "5d49774f4d99f97d8b94b7260d64d01f92d92901"
   },
   "modules": {
     "destructive": {
       "module": "hooks/destructive-command-guard.omp-hook.mjs",
       "policy": "hooks/destructive-command-guard.sh",
       "source_path": "dot_claude/hooks/destructive-command-guard.omp-hook.mjs",
-      "sha256": "e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb"
+      "sha256": "d0c938c24bf01611baa54b09b6b510e3eb59feaa2bdb81f27cba9b743b06b4ab"
     },
     "git": {
       "module": "hooks/git-guard.omp-hook.mjs",

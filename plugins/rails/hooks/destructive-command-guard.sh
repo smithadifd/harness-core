@@ -256,8 +256,9 @@ TIMEOUT_RUNNER="/usr/bin/perl"
 # never the harness's generic hook timeout.
 TIMEOUT_SECONDS=8
 ARG_ERROR=0
-# The adapter's normalized input, kept only so a denial can name its cwd in
-# the persistent guard log; empty until the input is normalized.
+# The adapter's normalized input, kept only so a denial can name its cwd and
+# its outer command word in the persistent guard log; empty until the input
+# is normalized.
 GUARD_LOG_INPUT=""
 
 while [ "$#" -gt 0 ]; do
@@ -317,7 +318,7 @@ policy_deny_dependency() {
 # non-symlinked between inspection and open, so this record never opens a
 # configured path. Stderr is the fixed audit sink; stdout remains the JSON
 # protocol. The persistent guard log below is separate: it opens its file only
-# through the no-follow writer and adds the cwd.
+# through the no-follow writer and adds the cwd and the outer command word.
 audit_record() {
   local code="$2"
   case "$code" in ''|*[!a-z_]*) code=engine_output_invalid ;; esac
@@ -333,20 +334,25 @@ redacted_log() {
 # The persistent guard log, armed only. In an attended session
 # (CLAUDE_SEAT_UNATTENDED is not 1) whose SEAT_SCRATCH is an existing absolute
 # directory, every denial this adapter emits also appends one line to
-# $SEAT_SCRATCH/guard.log. Unarmed, nothing is written anywhere. Like the
-# stderr record above, the line never holds the command or any argument text:
-# only the time, the event, the reason code, the command class and the hook
-# input's cwd. The class is a pure function of the reason code
-# (guard_log_class), never a re-parse of the command. The log fails open: a
-# failed or slow append is ignored and never changes the decision, the output
-# or the exit code. The --policy engine never writes this log; the adapter
-# does, once per denial, after the deny line is printed.
+# $SEAT_SCRATCH/guard.log. Unarmed, nothing is written anywhere. The line
+# holds only the time, the event, the reason code, the command class, the hook
+# input's cwd and the outer command word; it never holds an argument or any
+# other command text. The class is a pure function of the reason code
+# (guard_log_class), never a re-parse of the command. The word is the basename
+# of the command's first literal word, or the marker <unrecorded>
+# (guard_log_word below); nothing after that word is copied. The log fails
+# open: a failed or slow append, or a word that cannot be recovered, is ignored
+# and never changes the decision, the output or the exit code. The --policy
+# engine never writes this log; the adapter does, once per denial, after the
+# deny line is printed.
 # The persistent guard log writer (core Perl only). Arguments: BASE NAME EVENT
-# CODE CLASS CWD. BASE must be an existing absolute directory. The file is
-# opened for append with O_NOFOLLOW and O_NONBLOCK, created 0600, and written
-# only when it is a regular file, so a symlink, FIFO or directory planted at
-# the log path is never followed, waited on or written. One JSON object per
-# line with exactly the keys timestamp, event, code, class, cwd; strings are
+# CODE CLASS CWD WORD. BASE must be an existing absolute directory. WORD must
+# be <unrecorded> or a safe basename (the caller substitutes the marker for
+# anything else); any other value exits 1. The file is opened for append with
+# O_NOFOLLOW and O_NONBLOCK, created 0600, and written only when it is a
+# regular file, so a symlink, FIFO or directory planted at the log path is
+# never followed, waited on or written. One JSON object per line with exactly
+# the keys timestamp, event, code, class, cwd, word, in that order; strings are
 # escaped the way JSON.stringify escapes them. The whole append is bounded by
 # a 0.5 s alarm. Exit 0 means the line was written; any failure exits 1, and
 # the caller ignores the status.
@@ -359,8 +365,9 @@ use POSIX qw(strftime);
 use Time::HiRes ();
 $SIG{ALRM} = sub { exit 1 };
 Time::HiRes::alarm(0.5);
-my ($base, $name, $event, $code, $class, $cwd) = @ARGV;
+my ($base, $name, $event, $code, $class, $cwd, $word) = @ARGV;
 exit 1 unless defined $cwd;
+exit 1 unless defined $word && ($word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/);
 exit 1 unless $event eq "deny" && $code =~ /\A[a-z_]+\z/;
 exit 1 unless $class =~ /\A(?:git-worktree-remove|rm|redirect|other)\z/;
 exit 1 unless $name =~ /\A[a-z.]+\z/ && $base =~ m{\A/} && -d $base;
@@ -376,7 +383,8 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
   . ",\"event\":" . json_string($event)
   . ",\"code\":" . json_string($code)
   . ",\"class\":" . json_string($class)
-  . ",\"cwd\":" . json_string($cwd) . "}\n";
+  . ",\"cwd\":" . json_string($cwd)
+  . ",\"word\":" . json_string($word) . "}\n";
 sysopen(my $fh, "$base/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
 exit 1 unless -f $fh;
 my $wrote = syswrite($fh, $line);
@@ -396,8 +404,44 @@ guard_log_class() {
   esac
 }
 
+# The guard log's word, the same derivation as both OMP adapters. Only the
+# first 4096 characters of the command are read. Leading spaces, tabs and LFs
+# are skipped; the head is the run of [A-Za-z0-9_./+-] that follows, and it
+# counts only when a space, tab, LF, ;, & or | ends it inside those 4096
+# characters, or the command itself ends there. The word is the head's text
+# after its last /, at most 128 characters. Anything else gives the marker: a
+# quote, backslash, $, =, redirection, comment, group or other character at or
+# right after the head, a reserved word, a trailing /, . or .., or a head that
+# starts with - or another character outside [A-Za-z0-9_]. Nothing is dequoted,
+# expanded, case-folded or normalized, and the scan never moves past the head.
+# The jq program prints only the word or the marker, never more of the input.
+# The single-quoted jq program must retain jq's own $ variables.
+# shellcheck disable=SC2016
+GUARD_LOG_WORD_FILTER='.command as $c
+| ([($c | length), 4096] | min) as $limit
+| ($c[0:$limit] | explode) as $p
+| (first(range(0; $limit) | select($p[.] != 32 and $p[.] != 9 and $p[.] != 10)) // $limit) as $start
+| (first(range($start; $limit) | select($p[.] as $x
+    | ($x >= 65 and $x <= 90) or ($x >= 97 and $x <= 122) or ($x >= 48 and $x <= 57)
+      or $x == 95 or $x == 46 or $x == 47 or $x == 43 or $x == 45 | not)) // $limit) as $end
+| if $end < ($c | length) and ($end == $limit
+      or ($p[$end] as $x | $x == 32 or $x == 9 or $x == 10 or $x == 59 or $x == 38 or $x == 124 | not))
+  then "<unrecorded>"
+  else ($c[$start:$end] | split("/") | last // "") as $base
+    | if ($base | length) > 128 then "<unrecorded>" else $base end
+  end'
+GUARD_LOG_WORD_RE='^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$'
+
+# Prints the word for GUARD_LOG_INPUT. guard_log_append runs it only in a
+# command substitution with stderr discarded, so a fault here (a failed or
+# missing jq, an unset variable) costs only the word, never the record, the
+# decision, the output or a stderr byte.
+guard_log_word() {
+  printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j "$GUARD_LOG_WORD_FILTER"
+}
+
 guard_log_append() { # EVENT CODE
-  local cwd=""
+  local cwd="" word="<unrecorded>"
   [ "${CLAUDE_SEAT_UNATTENDED:-}" = "1" ] && return 0
   [ -x /usr/bin/perl ] || return 0
   # Armed only: an existing absolute SEAT_SCRATCH directory, read live at
@@ -409,8 +453,14 @@ guard_log_append() { # EVENT CODE
   guard_log_class "$2"
   if [ -n "$GUARD_LOG_INPUT" ] && [ -n "$JQ_BIN" ]; then
     cwd="$(printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j '.cwd' 2>/dev/null)" || cwd=""
+    word="$(guard_log_word 2>/dev/null)" || word="<unrecorded>"
   fi
-  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" </dev/null >/dev/null 2>&1 || :
+  # The writer refuses any other value, so the marker replaces it here.
+  [[ "$word" =~ $GUARD_LOG_WORD_RE ]] || word="<unrecorded>"
+  case "$word" in
+    if|then|else|elif|fi|for|while|until|do|done|case|esac|in|select|function|time|coproc) word="<unrecorded>" ;;
+  esac
+  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" </dev/null >/dev/null 2>&1 || :
   return 0
 }
 

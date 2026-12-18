@@ -100,6 +100,7 @@ const HINT_GROUPS = [
   [["malformed_normalized_input", "extraction_failure", "adapter_input_invalid"], "the hook input could not be read"],
   [["engine_timeout"], "the guard did not finish within 8 seconds; retry the same command once and keep commands under about 4 KB"],
   [["engine_failed", "engine_output_invalid", "engine_stderr_on_allow"], "the guard's engine failed; retry once and report the code if it repeats"],
+  [["ledger_capture"], "the ledger capture verb belongs to the harness hooks, not to an agent Bash call"],
 ];
 export const DENY_HINTS = Object.freeze(Object.fromEntries(
   HINT_GROUPS.flatMap(([codes, hint]) => codes.map((code) => [code, hint])),
@@ -163,8 +164,33 @@ export function guardLogClass(code) {
   return "other";
 }
 
-// The guard log writer (core Perl only, the same record as the Claude
-// adapter's GUARD_LOG_WRITER). Arguments: SCRATCH HOME EVENT CODE CLASS CWD.
+const UNRECORDED = "<unrecorded>";
+const RESERVED_HEADS = new Set([
+  "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done",
+  "case", "esac", "in", "select", "function", "time", "coproc",
+]);
+const HEAD_SPACE = /[ \t\n]/;
+const HEAD_CHAR = /[A-Za-z0-9_./+-]/;
+const BASENAME = /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$/;
+
+// Stop at the first boundary, never searching arguments for a better candidate.
+// A prefix ending at the inspection limit is complete only at actual EOF.
+function guardLogWord(command) {
+  if (typeof command !== "string") return UNRECORDED;
+  const limit = Math.min(command.length, 4096);
+  let end = 0;
+  while (end < limit && HEAD_SPACE.test(command[end])) end++;
+  let base = end;
+  while (end < limit && HEAD_CHAR.test(command[end])) {
+    if (command[end] === "/") base = end + 1;
+    end++;
+  }
+  if (end < command.length && (end === limit || !/[ \t\n;&|]/.test(command[end]))) return UNRECORDED;
+  return end - base > 128 ? UNRECORDED : command.slice(base, end);
+}
+
+// The guard log writer (core Perl only).
+// Arguments: SCRATCH HOME EVENT CODE CLASS CWD WORD.
 // The writer forks: the child picks the target, creates missing folders 0700,
 // opens the file no-follow and non-blocking (created 0600), writes only when it
 // is a regular file, and exits on a 0.5 s alarm. The parent never touches the
@@ -177,7 +203,7 @@ use strict;
 use Fcntl qw(O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK);
 use POSIX qw(strftime WNOHANG);
 use Time::HiRes ();
-my ($scratch, $home, $event, $code, $class, $cwd) = @ARGV;
+my ($scratch, $home, $event, $code, $class, $cwd, $word) = @ARGV;
 exit 1 unless defined $cwd;
 exit 1 unless $event =~ /\A(?:allow|ask|deny)\z/ && $code =~ /\A[a-z_]+\z/;
 exit 1 unless $class =~ /\A(?:git-worktree-remove|rm|redirect|other)\z/;
@@ -212,7 +238,8 @@ if ($pid == 0) {
     . ",\"event\":" . json_string($event)
     . ",\"code\":" . json_string($code)
     . ",\"class\":" . json_string($class)
-    . ",\"cwd\":" . json_string($cwd) . "}\n";
+    . ",\"cwd\":" . json_string($cwd)
+    . ",\"word\":" . json_string($word) . "}\n";
   sysopen(my $fh, "$dir/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or POSIX::_exit(1);
   POSIX::_exit(1) unless -f $fh;
   my $wrote = syswrite($fh, $line);
@@ -235,13 +262,14 @@ const GUARD_LOG_PERL = "/usr/bin/perl";
 export const GUARD_LOG_TIMEOUT_MS = 500;
 
 /**
- * The persistent guard log, the same record the Claude adapter writes. In an
- * attended session (CLAUDE_SEAT_UNATTENDED is not "1") a denial appends one
- * JSON line with exactly the keys timestamp, event, code, class, cwd to
+ * The persistent guard log adds the outer executable basename or <unrecorded>
+ * to the Claude adapter's fields. In an attended session
+ * (CLAUDE_SEAT_UNATTENDED is not "1") a denial appends one
+ * JSON line with exactly the keys timestamp, event, code, class, cwd, word to
  * $SEAT_SCRATCH/guard.log when SEAT_SCRATCH is an existing absolute directory,
  * else to $HOME/.local/state/guard/guard.jsonl (missing folders created 0700,
- * the file 0600). The line never holds the command or any argument text. The
- * file is opened no-follow and non-blocking and written only when it is a
+ * the file 0600). The line never holds argument text. The file is opened
+ * no-follow and non-blocking and written only when it is a
  * regular file. Every failure is swallowed: the log never changes a decision.
  * Both env values are read at append time.
  *
@@ -256,7 +284,7 @@ export const GUARD_LOG_TIMEOUT_MS = 500;
  * the hook factory is given another one, the same way `enginePath` names the
  * engine; tests pass a writer that hangs.
  */
-export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PERL } = {}) {
+export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PERL, word = UNRECORDED } = {}) {
   try {
     if (!env || env.CLAUDE_SEAT_UNATTENDED === "1") return;
     if (!["allow", "ask", "deny"].includes(event)) return;
@@ -267,9 +295,11 @@ export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PER
     const home = typeof env["HOME"] === "string" && !env["HOME"].includes("\0") ? env["HOME"] : "";
     const logCwd = typeof cwd === "string" ? cwd : "";
     if (logCwd.includes("\0")) return;
+    // Direct callers also get the marker for anything but a safe basename.
+    if (typeof word !== "string" || !BASENAME.test(word) || RESERVED_HEADS.has(word)) word = UNRECORDED;
     const result = spawnSync(
       perlPath,
-      ["-e", GUARD_LOG_WRITER, "--", scratch, home, event, code, guardLogClass(code), logCwd],
+      ["-e", GUARD_LOG_WRITER, "--", scratch, home, event, code, guardLogClass(code), logCwd, word],
       {
         cwd: "/",
         env: {},
@@ -386,17 +416,14 @@ function readInputCwd(input) {
   return { cwd: resolved };
 }
 
-function classifyToolCall(event) {
-  if (!isObject(event) || event.type !== "tool_call") return "malformed";
-  if (typeof event.toolName !== "string" || event.toolName.length === 0) return "malformed";
-  if (event.toolName !== "bash") return "non_bash";
-  if (
-    typeof event.toolCallId !== "string" || event.toolCallId.length === 0 ||
-    !isObject(event.input) || typeof event.input.command !== "string"
-  ) {
-    return "malformed";
-  }
-  return "bash";
+// undefined: unrelated tool; null: malformed; string: validated Bash command.
+function readToolCommand(event) {
+  if (!isObject(event) || event.type !== "tool_call") return null;
+  if (typeof event.toolName !== "string" || event.toolName.length === 0) return null;
+  if (event.toolName !== "bash") return undefined;
+  if (typeof event.toolCallId !== "string" || event.toolCallId.length === 0 || !isObject(event.input)) return null;
+  const command = event.input.command;
+  return typeof command === "string" ? command : null;
 }
 
 /**
@@ -475,21 +502,30 @@ export function createDestructiveCommandGuardHook({
   timeoutMs = ENGINE_TIMEOUT_MS,
   guardLogPerl = GUARD_LOG_PERL,
 } = {}) {
-  const logOptions = { perlPath: guardLogPerl };
   return function destructiveCommandGuardHook(pi) {
     pi.on("tool_call", async (event, ctx) => {
       // Every block this callback returns appends one guard log record; the
       // cwd is the judged working folder once it is known, the resolved
       // process cwd before that, else empty.
       let logCwd = "";
+      let command;
+      const logDeny = (code) => {
+        let word = UNRECORDED;
+        try {
+          word = guardLogWord(command);
+        } catch {
+          // Missing metadata must not cost the record or change the decision.
+        }
+        appendGuardLog(env, "deny", code, logCwd, { perlPath: guardLogPerl, word });
+      };
       const block = (code) => {
-        appendGuardLog(env, "deny", code, logCwd, logOptions);
+        logDeny(code);
         return { block: true, reason: denyReason(code) };
       };
       try {
-        const classification = classifyToolCall(event);
-        if (classification === "non_bash") return;
-        if (classification === "malformed") return block("adapter_input_invalid");
+        command = readToolCommand(event);
+        if (command === undefined) return;
+        if (command === null) return block("adapter_input_invalid");
 
         // Read and resolve these at callback time. The real capture proves
         // each Bash call starts fresh, even after `cd sub`: in input.cwd when
@@ -515,8 +551,10 @@ export function createDestructiveCommandGuardHook({
         const metadataFault = cwdLikeMetadataFault([event, ctx], cwd, event.input);
         if (metadataFault !== null) return block(metadataFault);
 
+        // A getter can return a different value from the classification read.
+        command = event.input.command;
         const result = runDestructiveCommandPolicy(
-          event.input.command,
+          command,
           judgedCwd,
           env,
           { enginePath, timeoutMs },
@@ -528,7 +566,7 @@ export function createDestructiveCommandGuardHook({
           return { block: false, reason: result.reason };
         }
         if (result.decision === "no_opinion") return;
-        appendGuardLog(env, "deny", result.code, judgedCwd, logOptions);
+        logDeny(result.code);
         return { block: true, reason: result.reason };
       } catch {
         return block("adapter_input_invalid");

@@ -9,18 +9,23 @@ Git mode 100644. Installed modes are listed in the [install manifest](#install-m
 |---|---|---|---|
 | Existing policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `15fd50ed628b3e078ea5e9a58b8fe04f678b2ea6` | `78555c7c88025fe2a59df4bd079259dbabcd979aff9b5fcc24334aa87f5d5bfd` |
 | Historical adapter source | `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | `b77276352e7a07aed2951ab29eefcb85d36cd57d` | `e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb` |
-| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `cb11fbdfedb0465b2f03c162767fa993eb3e5b3ea6ae3913e8cee858e098ccf4` |
-| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `b27bc2a540d010d8340647bd5b743ba5a0d3d347` | `248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391` |
+| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `f2f72da31776231967c69f76061906dcbbac40197a79b33abe66d1e4b314c10b` |
+| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `0b064d048f2843ef0a8e88629ee61cf171d488c8` | `3b7a117c790c779316251c8e0d11227db956c14b7e20d85fa653d7b48ff4e1b9` |
 
 The adapter pins the engine named in the pinned policy engine row; the
 existing policy engine row records the engine at the baseline. The engine
-moved once since the baseline: a registered cleanup removal's `-C` operand
+moved twice since the baseline: a registered cleanup removal's `-C` operand
 may now reach the registered repository through a link or an unquoted
-leading `~/`.
+leading `~/`; and its persistent guard log records the denied command's outer
+word (logging only: no verdict, reason, exit status or message changed). The
+optional adapter's own audit record gained the same word in the same change,
+so the resulting optional adapter row moved with it.
 
 The historical adapter is a public source locator, not a second engine or a
-claim of byte identity. It and `adapters/omp.json` remain unchanged. The optional
-adapter invokes only the existing public shell policy. LICENSE at the repository
+claim of byte identity. Its row above records the historical copy at the
+baseline; the copy has since moved once, to the paired private source revision
+that adds the same guard log word, and `adapters/omp.json` pins its current
+bytes. The optional adapter invokes only the existing public shell policy. LICENSE at the repository
 root applies. The adapter, documentation and tests are repository-only,
 registered in VENDORING.md; none is a vendored core file.
 
@@ -33,7 +38,7 @@ Line references below identify the historical adapter at the baseline.
 | 1–46 | Deny-only coverage, explicit startup boundary and race limits; no raw capture or activation claim |
 | 48–78 | One module-relative regular engine file, live SHA-256 admission on every guarded call; eight-second child budget |
 | 79–120, 134–164 | No allow reason or fork-warning exception; fixed safe hints and generic unknown-code hint; current rm-root and cleanup log classes |
-| 175–286 | Armed-only bounded Perl audit, denials only, no home fallback; append only through a single-link regular descriptor owned by the effective uid; existing modes preserved |
+| 175–286 | Armed-only bounded Perl audit, denials only, no home fallback; the record adds the outer command word or `<unrecorded>`, derived the same way as the shell adapter; append only through a single-link regular descriptor owned by the effective uid; existing modes preserved |
 | 299–349 | Explicit process-group cleanup outcomes and cycle-safe physical cwd metadata validation |
 | 369–400 | Exact lowercase Bash classification, required-field snapshots and strict optional input-cwd grammar |
 | 407–470 | Async bounded streams and group cleanup; privileged absolute Bash reads mode-0644 policy; anchored literal two-key verdict grammar |
@@ -69,5 +74,5 @@ callback coverage from startup admission, and package behavior from confinement.
 
 | Installed path relative to `<root>/<provider-commit>/` | Mode | SHA-256 |
 |---|---|---|
-| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391` |
-| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `cb11fbdfedb0465b2f03c162767fa993eb3e5b3ea6ae3913e8cee858e098ccf4` |
+| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `3b7a117c790c779316251c8e0d11227db956c14b7e20d85fa653d7b48ff4e1b9` |
+| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `f2f72da31776231967c69f76061906dcbbac40197a79b33abe66d1e4b314c10b` |
