@@ -3658,3 +3658,404 @@ def test_bound_reconciliation_requires_original_volume(owner):
     o.patch.setattr(o.s, "mounted_id", lambda root: "replacement")
     result = o.run(1, "reconcile-gone", *o.reg, "--volume-proof", o.proof)
     assert "identity_changed" in result and registry_rows(o.c) and not o.receipts()
+
+
+# --- lane scratches recorded under the seat's own name -------------------
+
+LANE_STAMP = "2026-10-01T00:00:00Z"
+
+
+def record_lane_scratch(registry: Path, seat: str, scratch: Path | str):
+    return subprocess.run(
+        [sys.executable, str(SWEEP), "record-lane-scratch", "--registry", str(registry),
+         "--seat", seat, "--scratch", str(scratch)],
+        text=True, capture_output=True, check=False, env=os.environ.copy(),
+    )
+
+
+def lane_record(case) -> Path:
+    return case["pred"].parent / "lane-scratches.tsv"
+
+
+def write_lane_record(case, text: str | bytes, mode: int = 0o600) -> Path:
+    record = lane_record(case)
+    if isinstance(text, bytes):
+        record.write_bytes(text)
+    else:
+        record.write_text(text, encoding="utf-8")
+    record.chmod(mode)
+    return record
+
+
+def record_state(record: Path):
+    """What a refused write must leave unchanged: the bytes behind the name,
+    or the fact that the name is a directory or absent."""
+    if record.is_dir():
+        return "directory"
+    if not record.exists():
+        return None
+    return record.read_bytes()
+
+
+def _valid(lanes: Path) -> str:
+    return f"path\tcreated_at\n{lanes}\t{LANE_STAMP}\n"
+
+
+def test_record_lane_scratch_writes_one_private_line_per_scratch(transfer_case):
+    case = transfer_case
+    lanes = case["base"] / "lanes"
+    lanes.mkdir()
+    registry_before = case["pred"].read_bytes()
+    first = record_lane_scratch(case["pred"], PRED, lanes)
+    assert first.returncode == 0, first.stderr
+    assert first.stdout == "added\n"
+    again = record_lane_scratch(case["pred"], PRED, lanes)
+    assert again.returncode == 0, again.stderr
+    assert again.stdout == "exists\n"
+    record = lane_record(case)
+    body = record.read_text(encoding="utf-8")
+    assert re.fullmatch(
+        "path\tcreated_at\n" + re.escape(str(lanes)) + r"\t\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n",
+        body,
+    ), body
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600
+    # The registry the guard reads is never written.
+    assert case["pred"].read_bytes() == registry_before
+
+
+def test_record_lane_scratch_reads_back_a_record_in_the_documented_form(transfer_case):
+    """A record in exactly the documented form is read back: its scratch
+    exists, and a second scratch is appended below it without a new header."""
+    case = transfer_case
+    lanes = case["base"] / "lanes"
+    lanes.mkdir()
+    other = case["base"] / "lanes-other"
+    other.mkdir()
+    record = write_lane_record(case, _valid(lanes))
+    again = record_lane_scratch(case["pred"], PRED, lanes)
+    assert (again.returncode, again.stdout) == (0, "exists\n"), again.stderr
+    assert record.read_text(encoding="utf-8") == _valid(lanes)
+    added = record_lane_scratch(case["pred"], PRED, other)
+    assert (added.returncode, added.stdout) == (0, "added\n"), added.stderr
+    lines = record.read_text(encoding="utf-8").splitlines()
+    assert lines[:2] == ["path\tcreated_at", f"{lanes}\t{LANE_STAMP}"]
+    assert len(lines) == 3 and lines[2].startswith(f"{other}\t"), lines
+
+
+@pytest.mark.parametrize(
+    "form, named",
+    [
+        ("another-seats-registry", "is not the seat's own watch-seat-b/cleanup-items.tsv"),
+        ("not-the-registry-name", "is not the seat's own watch-seat-a/cleanup-items.tsv"),
+        ("relative", "lane scratch must be an absolute real directory"),
+        ("symlinked", "lane scratch must be an absolute real directory"),
+        ("unnormalised", "lane scratch must be an absolute real directory"),
+        ("not-a-directory", "lane scratch must be an absolute real directory"),
+        ("missing", "lane scratch must be an absolute real directory"),
+        ("registry-mode-0644", "mode 0644, expected 0600"),
+        ("malformed-record", "malformed record"),
+        ("record-mode-0644", "mode 0644, expected 0600"),
+    ],
+)
+def test_record_lane_scratch_refuses_by_name_and_writes_nothing(transfer_case, form, named):
+    case = transfer_case
+    base = case["base"]
+    lanes = base / "lanes"
+    lanes.mkdir()
+    registry, seat, scratch = case["pred"], PRED, str(lanes)
+    record = lane_record(case)
+    if form == "another-seats-registry":
+        seat = SUCC
+    elif form == "not-the-registry-name":
+        registry = case["pred"].with_name("other-items.tsv")
+        registry.write_bytes(case["pred"].read_bytes())
+        registry.chmod(0o600)
+    elif form == "relative":
+        scratch = "lanes"
+    elif form == "symlinked":
+        alias = base / "lanes-link"
+        alias.symlink_to(lanes, target_is_directory=True)
+        scratch = str(alias)
+    elif form == "unnormalised":
+        scratch = f"{lanes}/."
+    elif form == "not-a-directory":
+        plain = base / "lanes-file"
+        plain.write_text("x\n")
+        scratch = str(plain)
+    elif form == "missing":
+        scratch = str(base / "nowhere")
+    elif form == "registry-mode-0644":
+        case["pred"].chmod(0o644)
+    elif form == "malformed-record":
+        write_lane_record(case, f"path\tcreated_at\nlanes\t{LANE_STAMP}\n")
+    elif form == "record-mode-0644":
+        write_lane_record(case, "", mode=0o644)
+    before = record_state(record)
+    registry_before = case["pred"].read_bytes()
+    result = record_lane_scratch(registry, seat, scratch)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert named in result.stderr, result.stderr
+    assert result.stdout == ""
+    assert record_state(record) == before
+    assert case["pred"].read_bytes() == registry_before
+
+
+@pytest.mark.parametrize(
+    "spoil, named",
+    [
+        ("symlinked", "cannot open"),
+        ("mode-0644", "mode 0644, expected 0600"),
+        ("directory", "cannot open"),
+        ("not-utf8", "not UTF-8"),
+        ("upper-case-header", "malformed record"),
+        ("short-header", "malformed record"),
+        ("torn-tail", "malformed record"),
+        ("extra-field", "malformed record"),
+        ("space-separated", "malformed record"),
+        ("bullet", "malformed record"),
+        ("relative-path", "malformed record"),
+        ("unnormalised-path", "malformed record"),
+        ("bad-stamp", "malformed record"),
+        ("blank-line", "malformed record"),
+        ("fenced", "malformed record"),
+        ("carriage-return", "malformed record"),
+    ],
+)
+def test_record_lane_scratch_refuses_an_untrusted_record_and_writes_nothing(
+    transfer_case, spoil, named
+):
+    """Every near miss of the record's grammar, and every record the trust
+    checks refuse, is refused by name; nothing is appended to it."""
+    case = transfer_case
+    lanes = case["base"] / "lanes"
+    lanes.mkdir()
+    other = case["base"] / "lanes-other"
+    other.mkdir()
+    record = lane_record(case)
+    valid = _valid(lanes)
+    texts = {
+        "upper-case-header": valid.replace("path\tcreated_at", "PATH\tcreated_at"),
+        "short-header": valid.replace("path\tcreated_at\n", "path\n"),
+        "torn-tail": valid[:-1],
+        "extra-field": valid[:-1] + "\textra\n",
+        "space-separated": f"path\tcreated_at\n{lanes} {LANE_STAMP}\n",
+        "bullet": f"path\tcreated_at\n- {lanes}\t{LANE_STAMP}\n",
+        "relative-path": f"path\tcreated_at\nlanes\t{LANE_STAMP}\n",
+        "unnormalised-path": f"path\tcreated_at\n{lanes}/.\t{LANE_STAMP}\n",
+        "bad-stamp": f"path\tcreated_at\n{lanes}\t2026-10-01 00:00:00\n",
+        "blank-line": f"path\tcreated_at\n\n{lanes}\t{LANE_STAMP}\n",
+        "fenced": f"```\npath\tcreated_at\n{lanes}\t{LANE_STAMP}\n```\n",
+        "carriage-return": f"path\tcreated_at\n{lanes}\r\t{LANE_STAMP}\n",
+    }
+    if spoil == "symlinked":
+        real = case["base"] / "planted-record.tsv"
+        real.write_text(valid, encoding="utf-8")
+        real.chmod(0o600)
+        record.symlink_to(real)
+    elif spoil == "mode-0644":
+        write_lane_record(case, valid, mode=0o644)
+    elif spoil == "directory":
+        record.mkdir()
+    elif spoil == "not-utf8":
+        write_lane_record(case, b"path\tcreated_at\n\xff\t" + LANE_STAMP.encode() + b"\n")
+    else:
+        write_lane_record(case, texts[spoil])
+    before = record_state(record)
+    result = record_lane_scratch(case["pred"], PRED, other)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr.startswith(
+        f"worktree-sweep: lane-scratch record {record}: {named}"
+    ), result.stderr
+    assert result.stdout == ""
+    assert record_state(record) == before
+
+
+def test_concurrent_lane_scratch_records_each_land_once(transfer_case):
+    case = transfer_case
+    scratches = []
+    for number in range(5):
+        lanes = case["base"] / f"lanes-{number}"
+        lanes.mkdir()
+        scratches.append(lanes)
+    argv = [sys.executable, str(SWEEP), "record-lane-scratch",
+            "--registry", str(case["pred"]), "--seat", PRED, "--scratch"]
+    procs = [
+        subprocess.Popen(argv + [str(lanes)], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+        for lanes in scratches + scratches
+    ]
+    outs = [(proc.communicate(timeout=60), proc.returncode) for proc in procs]
+    assert all(code == 0 for _, code in outs), outs
+    assert sorted(out for (out, _), _ in outs) == ["added\n"] * 5 + ["exists\n"] * 5
+    entries = lane_record(case).read_text(encoding="utf-8").splitlines()
+    assert entries[0] == "path\tcreated_at"
+    assert sorted(line.split("\t")[0] for line in entries[1:]) == sorted(map(str, scratches))
+
+
+@pytest.mark.parametrize("holder", ["LOCK_EX", "LOCK_SH"])
+def test_record_lane_scratch_waits_for_an_exclusive_lock_on_the_record(
+    transfer_case, monkeypatch, capsys, holder
+):
+    """While another descriptor holds the record's lock, shared or exclusive,
+    the writer gives up as busy and writes nothing; once released, it writes."""
+    case = transfer_case
+    lanes = case["base"] / "lanes"
+    lanes.mkdir()
+    other = case["base"] / "lanes-other"
+    other.mkdir()
+    record = write_lane_record(case, _valid(lanes))
+    before = record.read_bytes()
+    sweep = load_sweep()
+    monkeypatch.setattr(sweep, "LOCK_TIMEOUT_SECONDS", 0.1)
+    argv = ["record-lane-scratch", "--registry", str(case["pred"]),
+            "--seat", PRED, "--scratch", str(other)]
+    with record.open("rb") as handle:
+        sweep.fcntl.flock(handle, getattr(sweep.fcntl, holder))
+        code = sweep.main(argv)
+        refused = capsys.readouterr()
+    assert (code, refused.out, refused.err) == (
+        2, "", f"worktree-sweep: lane-scratch record {record}: lock busy\n"
+    )
+    assert record.read_bytes() == before
+    assert sweep.main(argv) == 0
+    assert capsys.readouterr().out == "added\n"
+
+
+@pytest.mark.parametrize("record", ["absent", "recorded", "malformed"])
+def test_transfer_carries_a_lane_worktree_whatever_its_scratch_record_says(transfer_case, record):
+    """Transfer carries every worktree row the predecessor holds, wherever
+    its path lies; the lane-scratch record is not a transfer input, so a
+    lane worktree outside the predecessor's scratch is carried whether its
+    scratch is recorded, unrecorded or the record is malformed."""
+    case = transfer_case
+    lanes = case["base"] / "lanes"
+    lanes.mkdir()
+    lane = add_owned_row(case, case["base"] / "lane-trees" / "ROWL", row="ROWL")
+    if record == "recorded":
+        assert record_lane_scratch(case["pred"], PRED, lanes).returncode == 0
+    elif record == "malformed":
+        write_lane_record(case, "not a record\n")
+    result = run_transfer(case["scratch"])
+    assert result.returncode == 0, result.stderr
+    assert f"cleanup_transfer: 3 rows from {PRED} to {SUCC}\n" in result.stdout
+    assert result.stderr == ""
+    assert successor_paths(case) == owned_paths(case) + [lane]
+
+
+def test_report_counts_a_lane_scratch_record_as_seat_metadata(fleet):
+    """The record beside a seat's registry is seat metadata: report neither
+    lists it as an artifact nor reads it as a registry."""
+    case, root, tree = fleet
+    registry = root / f"watch-{PRED}" / "cleanup-items.tsv"
+    recorded = record_lane_scratch(registry, PRED, root / "build")
+    assert recorded.returncode == 0, recorded.stderr
+    assert (registry.parent / "lane-scratches.tsv").is_file()
+    result = invoke(case, "report", "--root", str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "lane-scratches.tsv" not in result.stdout
+    assert "incomplete:" not in result.stdout
+    assert f"path={tree}\towner=seat-b\tlifecycle=transferred" in result.stdout
+
+
+# --- transfer --accepted: the recorded handoff ---------------------------
+
+
+def ack_fields(succ: str = SUCC, pred: str = PRED) -> list[str]:
+    return [LANE_STAMP, "ack", pred, "-", "-", "-", "-", "-", "-", "-", succ, "-", "-"]
+
+
+def write_lifecycle_rows(scratch: Path, *rows: list[str]) -> None:
+    with (scratch / "seat-lifecycle.tsv").open("a", encoding="utf-8") as stream:
+        for fields in rows:
+            stream.write("\t".join(fields) + "\n")
+
+
+def run_accepted_transfer(scratch: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(SWEEP), "transfer", "--scratch", str(scratch),
+         "--from", PRED, "--to", SUCC, "--accepted"],
+        text=True, capture_output=True, check=False, env=os.environ.copy(),
+    )
+
+
+def test_accepted_transfer_moves_rows_once_the_handoff_is_recorded(transfer_case):
+    case = transfer_case
+    write_launch_row(case["scratch"], PRED, case["base"])
+    write_lifecycle_rows(case["scratch"], ack_fields("seat-c", pred="seat-other"), ack_fields())
+    result = run_accepted_transfer(case["scratch"])
+    assert result.returncode == 0, result.stderr
+    assert f"cleanup_transfer: 2 rows from {PRED} to {SUCC}\n" in result.stdout
+    assert successor_paths(case) == owned_paths(case)
+
+
+def _replace(fields: list[str], index: int, value: str) -> list[str]:
+    copy = list(fields)
+    copy[index] = value
+    return copy
+
+
+@pytest.mark.parametrize(
+    "rows, reason",
+    [
+        ([], "acceptance not recorded: no ack row hands seat-a to seat-b"),
+        ([ack_fields("seat-c")], "acceptance ambiguous: an ack row for seat-a"),
+        ([ack_fields(), ack_fields()], "acceptance ambiguous: 2 ack rows hand seat-a to seat-b"),
+        ([ack_fields(), ack_fields("seat-c")], "acceptance ambiguous: an ack row for seat-a"),
+        ([ack_fields()[:12]], "acceptance ambiguous: an ack row for seat-a"),
+        ([ack_fields() + ["-"]], "acceptance ambiguous: an ack row for seat-a"),
+        ([_replace(ack_fields(), 5, "x")], "acceptance ambiguous: an ack row for seat-a"),
+        ([_replace(ack_fields(), 0, "2026-10-01 00:00:00")], "acceptance ambiguous: an ack row for seat-a"),
+        ([_replace(ack_fields(), 10, "seat-b ")], "acceptance ambiguous: an ack row for seat-a"),
+        ([_replace(ack_fields(), 11, "x")], "acceptance ambiguous: an ack row for seat-a"),
+        ([_replace(ack_fields(), 12, "1")], "acceptance ambiguous: an ack row for seat-a"),
+        ([_replace(ack_fields(), 1, "ACK")], "acceptance not recorded: no ack row hands seat-a to seat-b"),
+        ([ack_fields(pred="seat-a2")], "acceptance not recorded: no ack row hands seat-a to seat-b"),
+    ],
+    ids=["none", "other-successor", "twice", "two-successors", "short-row", "long-row",
+         "field-not-dash", "bad-stamp", "padded-successor", "eleventh-field", "trailing-field",
+         "upper-case-event", "other-predecessor"],
+)
+def test_accepted_transfer_refuses_without_the_recorded_handoff(transfer_case, rows, reason):
+    case = transfer_case
+    write_launch_row(case["scratch"], PRED, case["base"])
+    write_lifecycle_rows(case["scratch"], *rows)
+    before = case["succ"].read_bytes()
+    result = run_accepted_transfer(case["scratch"])
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"cleanup_transfer refused: {reason}" in result.stderr, result.stderr
+    assert result.stdout == ""
+    assert case["succ"].read_bytes() == before
+    assert not inherited_record(case["scratch"], SUCC).exists()
+
+
+@pytest.mark.parametrize("form", ["missing", "symlinked", "directory", "not-utf8"])
+def test_accepted_transfer_refuses_an_unreadable_lifecycle(transfer_case, form):
+    case = transfer_case
+    lifecycle = case["scratch"] / "seat-lifecycle.tsv"
+    if form == "symlinked":
+        real = case["base"] / "planted-lifecycle.tsv"
+        real.write_text("\t".join(ack_fields()) + "\n", encoding="utf-8")
+        lifecycle.symlink_to(real)
+    elif form == "directory":
+        lifecycle.mkdir()
+    elif form == "not-utf8":
+        lifecycle.write_bytes(("\t".join(ack_fields()) + "\n").encode() + b"\xff\n")
+    before = case["succ"].read_bytes()
+    result = run_accepted_transfer(case["scratch"])
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"cleanup_transfer refused: acceptance not recorded: {lifecycle} unreadable" in result.stderr
+    assert result.stdout == ""
+    assert case["succ"].read_bytes() == before
+
+
+def test_accepted_transfer_refuses_before_opening_either_registry(transfer_case):
+    """With no recorded handoff the refusal names the acceptance, not the
+    predecessor registry the transfer would have refused next."""
+    case = transfer_case
+    case["pred"].chmod(0o644)
+    result = run_accepted_transfer(case["scratch"])
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr.startswith(
+        "worktree-sweep: cleanup_transfer refused: acceptance not recorded: "
+    ), result.stderr
+    assert "0644" not in result.stderr
