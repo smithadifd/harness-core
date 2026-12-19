@@ -3,6 +3,116 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.14
+
+Eleven changes since v0.3.13. Tagging this release installs nothing; installing
+it is a separate step, described at the end of this entry. Read the guard log
+change (#92) and the worktree sweep changes (#85, #86) before you take it.
+
+- The README's parts table gives the `review-gate` install lines from that
+  part's own README (#80). Docs only.
+- The README and the optional OMP adapter's README document the opt-in
+  `ROLL_HOOK` line (#81). Docs only.
+- The adapter's README completes the activation steps: the prerequisites, how to
+  find the installed `rails` folder, how to check the setting and how to remove
+  it (#82). It says that no run in OMP has shown the module loading or blocking a
+  command. Docs only; nothing is activated.
+- `scripts/worktree-sweep.py` gains a `report` verb (#84): a read-only inventory
+  of lane worktrees, with each tree's owner, lifecycle, eligibility and reason,
+  last recorded refusal, volume and size. Unregistered trees and leftover
+  folders print in their own sections. It reads the `work/*-lane` folders under
+  the home folder and on each mounted volume, or the folders given with
+  `--root`, makes no network call and changes no file. It exits 0 when the scan
+  is complete with nothing unowned, 1 when it finds unowned trees or folders,
+  and 2 when the scan is incomplete.
+- **Breaking for consumers of the worktree sweep's `transfer`** (#85).
+  `transfer` now carries every `worktree` claim the predecessor holds, wherever
+  its path lies; rows outside the predecessor's own folders are no longer
+  skipped, and the `transfer_foreign_row:` line is gone. One conflicting path no
+  longer refuses the whole batch: each row prints a `cleanup_transfer_result:`
+  JSON line with its state and reason, exit 1 means committed with conflicts and
+  exit 2 means incomplete. `--reclaim-predecessor` asserts that the predecessor
+  is retired and moves a successor-registry row that is still an exact copy of
+  the predecessor's. The new `reconcile-gone` verb, and `transfer` with
+  `--volume-proof`, drop claims only for trees verified gone; neither removes a
+  tree. That verification uses `diskutil`, so it works on macOS only, and
+  elsewhere the claims stay. Registry changes are journaled beside the registry
+  (`cleanup-registry-txn.json`, `cleanup-transitions.jsonl`), and `register` and
+  `plan` refuse `recovery_required` while a journal is pending.
+- **Breaking for consumers of the worktree sweep's removal rule** (#86). `plan`
+  and `register --adopt-legacy` now judge a tree that has no recorded context by
+  one pull-request rule. An open pull request keeps it, as before. A single
+  merged pull request allows removal only when `HEAD` is that pull request's
+  final head or an ancestor of it; a remote branch holding `HEAD` is no longer
+  enough. A single closed, unmerged pull request keeps the tree
+  (`abandonment_missing`), even when its commits are pushed. A branch with more
+  than one merged or closed pull request is kept, reported as `gh unavailable`.
+  With no pull request, a remote branch that holds `HEAD` is enough. The other
+  checks of the two verbs, the removal guard among them, still apply. The sweep
+  also gains `record-context`, `lifecycle`, `prepare-remove`
+  and `finish-remove` for a removal with a receipt: `prepare-remove` prints the
+  literal `git -C REPO worktree remove PATH` command and never runs it, and
+  `finish-remove` takes the result and drops the claim only after checking that
+  both the checkout and git's registration of it are gone. While a removal is
+  pending, `register`, `plan`, `transfer` and `reconcile-gone` refuse on that
+  registry. This receipt path confirms the volume with `diskutil`, so it works
+  on macOS only.
+- The adapter's README documents a pinned two-file install of the optional OMP
+  adapter and the guard it runs, with their modes and digests in the adapter's
+  `PROVENANCE.md`, and a new test holds that manifest to the files (#89).
+  Nothing is activated.
+- The repository's own no-person check has one hard personal term, the
+  work-email one: a name or account handle is no longer on its deny list, and
+  the allowance rows for the handle are gone (#91). Repository-only.
+- `transfer` gains `--accepted`, which refuses before opening either registry
+  unless the predecessor's lifecycle file records the handoff to exactly that
+  successor (#94). The new `record-lane-scratch` verb records a lane scratch
+  folder in `lane-scratches.tsv` beside the seat's registry and never writes the
+  registry.
+- The README prints the newest tag with one command and says how the plain tag
+  listing sorts and why the Releases page can lag the tags. It also says where
+  the consent code is, gives the shell forms of `update` and of the first
+  uninstall step, says how to go back to an older tag (untested) and what can be
+  lost, and brings the parts table in line with the parts' READMEs (#93). Docs
+  only.
+- **The destructive-command guard's deny records gain a `word` field** (#92), so
+  each line now holds, in order, `timestamp`, `event`, `code`, `class`, `cwd` and
+  `word`. The word is the basename of the command's first literal word, such as
+  `rm` or `git`, or `<unrecorded>` when that word is quoted, escaped, assigned,
+  redirected, reserved or otherwise unsupported, or does not end within the first
+  4096 characters. No argument is copied. It is not a secrecy measure: the name
+  of an executable, or the basename of a `./name` or `/path/name` command,
+  reaches the log even when that name is private. A wrapper records itself
+  (`env`, `sudo`, `xargs`), not the program it runs, and a `hidden_separator`
+  denial names the command's first word, not the removal it mentions. The Claude
+  hook and the optional OMP adapter write the field to `guard.log` in
+  `SEAT_SCRATCH`; the inert OMP copy in `plugins/rails/hooks/` writes it too,
+  there or to `$HOME/.local/state/guard/guard.jsonl`. Older lines lack the field,
+  so a reader that expects exactly the earlier fields needs updating. When a
+  record is written does not change, and no verdict, reason code, exit status or
+  message changes. The git guard and its records are unchanged. The guard's bytes
+  changed, so the optional adapter's pinned digest and the two-file install
+  manifest move with it: take both files from the same tag.
+- `.core-manifest` is unchanged from v0.3.13. A consumer that vendors the listed
+  files re-copies `scripts/worktree-sweep.py` and
+  `scripts/tests/test_worktree_sweep.py`; other manifest-listed files, including
+  the vendored ledger, need no re-copy. The rails files are repository-only,
+  outside the manifest: a consumer copying them takes the changed guard
+  `plugins/rails/hooks/destructive-command-guard.sh`, its inert OMP copy
+  `destructive-command-guard.omp-hook.mjs` beside it, `plugins/rails/adapters/`
+  and the new and changed tests under `plugins/rails/tests/`. Claude hook
+  registration is unchanged.
+
+To install this release, move an existing install by the steps in the README's
+"Update to a newer tag": remove the marketplace, add it again at `v0.3.14`,
+install `harness` again, and install `rails` again if you had it. Until then an
+install stays on the tag it was added at. Files you copied out of the repository
+change only when you copy them again.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0, and `rails`
+moves from 0.2.1 to 0.2.2. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.7.0`. The README's named current tag moves to `v0.3.14`.
+
 ## v0.3.13
 
 One change to the recall package:

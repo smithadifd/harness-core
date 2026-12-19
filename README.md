@@ -392,7 +392,7 @@ claude plugin list
 ```
 
 `vX.Y.Z` is a release tag of this repository: use the current one, which is
-`v0.3.13`. Each release moves it, so if this text may be older than the
+`v0.3.14`. Each release moves it, so if this text may be older than the
 repository, read the newest tag on the repository's Tags page on GitHub, or run
 one command that prints it:
 
@@ -414,7 +414,7 @@ there can be several tags behind the newest tag.
 
 The list shows `harness`, `sdlc` and `ledger-hooks` enabled. Its version
 column is each plugin's own version, not this repository's tag: `harness` shows
-0.2.0 and `rails` shows 0.2.1, the versions in their manifests at this
+0.2.0 and `rails` shows 0.2.2, the versions in their manifests at this
 repository's tag,
 and `sdlc` shows 0.17.0, which is the skills release `v1.7.0` at the pinned
 commit; `ledger-hooks` shows 0.7.0, which is the ledger release `v0.7.0` at
