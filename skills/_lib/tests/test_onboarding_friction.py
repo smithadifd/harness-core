@@ -157,6 +157,30 @@ def test_digest_names_non_bool_needs_andrew_malformed(tmp_path):
     assert "String call" not in result
 
 
+def test_digest_keeps_a_non_bool_needs_owner_malformed_even_when_needs_andrew_is_a_bool(tmp_path):
+    friction.append(tmp_path, "Valid stumble", "Valid fix", False)
+    log = tmp_path / "topics" / "onboarding-friction.jsonl"
+    with log.open("a") as output:
+        output.write(
+            json.dumps(
+                {
+                    "obstacle": "String owner",
+                    "proposed_change": "Should not count",
+                    "needs_owner": "yes",
+                    "needs_andrew": True,
+                }
+            )
+            + "\n"
+        )
+
+    result = friction.digest(tmp_path)
+    assert "Onboarding friction: 1 logged" in result
+    assert "Skipped malformed line(s): 2." in result
+    assert "String owner" not in result
+    assert "Needs owner: yes" not in result
+    assert "Needs owner: no" in result
+
+
 def test_digest_does_not_rewrite_log_bytes(tmp_path):
     log = tmp_path / "topics" / "onboarding-friction.jsonl"
     log.parent.mkdir()
