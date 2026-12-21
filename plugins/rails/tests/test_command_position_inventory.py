@@ -97,10 +97,28 @@ def test_unreadable_input_is_not_empty_success(tmp_path):
     refuses("unreadable", I.load_matrix, tmp_path / "absent")
 
 
+def require_pinned_commits():
+    for commit in (I.BASELINE, I.CANDIDATE):
+        # Only Git's explicit missing-object response permits a skip.
+        result = I.git(I.ROOT, "cat-file", "--batch-check=%(objecttype)", data=f"{commit}\n".encode())
+        if result == f"{commit} missing\n".encode():
+            reason = f"pinned commits absent from this clone: {commit}"
+            if os.environ.get("B0_REQUIRE_OBJECTS") == "1":
+                pytest.fail(reason)
+            pytest.skip(reason)
+
+
 def test_immutable_inputs_reject_ref_or_absent_object():
+    require_pinned_commits()
     header, _ = authored()
     bound = I.immutable(I.ROOT, header)
     assert bound[I.BASELINE + ":" + I.HOOK] != bound[I.CANDIDATE + ":" + I.HOOK]
+
+
+def test_invalid_immutable_candidates_refuse():
+    # Resolve a real baseline even in a depth-one checkout so we reach the candidate.
+    header, _ = authored()
+    header["baseline"] = I.git(I.ROOT, "rev-parse", "HEAD").decode().strip()
     refuses("immutable_input", I.immutable, I.ROOT, dict(header, candidate="HEAD"))
     refuses("immutable_input", I.immutable, I.ROOT, dict(header, candidate="0" * 40))
 
@@ -143,6 +161,7 @@ def adapter(script, command, cwd, home):
 
 @pytest.mark.parametrize("attempt", I.ATTEMPTS)
 def test_every_copy_applies_distinguishing_patch(tmp_path, attempt):
+    require_pinned_commits()
     original = I.git(I.ROOT, "show", I.CANDIDATE + ":" + I.HOOK).decode()
     changed = original.replace("MAX_COMMAND_CHARS=6000", "MAX_COMMAND_CHARS=4")
     patch = "".join(difflib.unified_diff(original.splitlines(True), changed.splitlines(True),
@@ -237,6 +256,7 @@ def test_invalid_adapter_observation_refuses(output, policy):
 
 
 def test_baseline_reconstruction_preserves_fixture_rewrites():
+    require_pinned_commits()
     old = I.git(I.ROOT, "show", I.BASELINE + ":" + I.HOOK)
     new = I.git(I.ROOT, "show", I.CANDIDATE + ":" + I.HOOK)
     fixture = new.replace(b"TEMP_ROOTS=(/tmp /private/tmp /var/folders /private/var/folders)",
@@ -246,4 +266,8 @@ def test_baseline_reconstruction_preserves_fixture_rewrites():
     actual_start, actual_end = I.scanner(reconstructed)
     assert reconstructed[actual_start:actual_end] == old[start:end], "baseline scanner bytes changed"
     assert b"TEMP_ROOTS=()" in reconstructed, "fixture rewrite was lost"
-    refuses("immutable_input", I.baseline_copy, b"not the candidate scanner", new, old)
+
+
+def test_missing_candidate_scanner_refuses():
+    hook = I.read_bytes(I.ROOT / I.HOOK)
+    refuses("immutable_input", I.baseline_copy, b"not the candidate scanner", hook, hook)
