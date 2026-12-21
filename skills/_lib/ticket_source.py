@@ -13,7 +13,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from typing import Callable, Iterator, Mapping, Protocol
+from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
 
 Transport = Callable[[str, str, dict | None], dict]
@@ -72,6 +72,162 @@ class TicketSourceRefused(RuntimeError):
         super().__init__(reason)
 
 
+@dataclass(frozen=True)
+class PlannerComment:
+    text: str
+    id: str | None = None
+    created_time: str | None = None
+    author: str | None = None
+    is_bot: bool | None = None
+
+
+@dataclass(frozen=True)
+class PlannerTicket:
+    id: str
+    title: str
+    description: str
+    body: str
+    lane: str | None
+    type: str | None
+    sot_ref: str
+    url: str | None
+    comments: tuple[PlannerComment, ...]
+    ai_labels: tuple[str, ...]
+    seat: str | None
+    created_time: str | None
+
+
+class PlannerTaxonomy(Protocol):
+    UnknownTicketType: type[Exception]
+
+    def classify_type_value(self, value: str) -> object: ...
+
+
+class PlannerReadSource(Protocol):
+    def planner_read_available(self) -> bool: ...
+
+    def pull_for_planning(self, lane: str) -> tuple[PlannerTicket, ...]: ...
+
+    def read_taxonomy(self) -> PlannerTaxonomy: ...
+
+
+PlannerReader = Callable[[str], list[PlannerTicket] | tuple[PlannerTicket, ...]]
+TaxonomyLoader = Callable[[], PlannerTaxonomy]
+
+PLANNER_MAX_TICKETS = 1000
+PLANNER_MAX_COMMENTS = 1000
+PLANNER_MAX_AI_LABELS = 100
+PLANNER_MAX_TEXT = 1_000_000
+PLANNER_MAX_STRING = 2000
+
+
+def validate_taxonomy_result(result: object) -> None:
+    fields = ("kind", "tag", "cell_text", "type_value")
+    if result is None or isinstance(result, Mapping) or not all(
+        hasattr(result, field) for field in fields
+    ):
+        raise TicketSourceRefused("planner_taxonomy_invalid:result")
+    kind, tag, cell_text, type_value = (getattr(result, field) for field in fields)
+    if not isinstance(kind, str) or kind not in {
+        "tag", "route_to_topic", "route_to_direct", "route_to_proposal"
+    }:
+        raise TicketSourceRefused("planner_taxonomy_invalid:kind")
+    # This closed tag set mirrors the planner's current classifier.
+    if (kind == "tag" and (not isinstance(tag, str) or tag not in {
+        "BAU", "GROWTH", "RECORDS"
+    })) or (kind != "tag" and tag is not None):
+        raise TicketSourceRefused("planner_taxonomy_invalid:tag")
+    if not isinstance(cell_text, str):
+        raise TicketSourceRefused("planner_taxonomy_invalid:cell_text")
+    if not isinstance(type_value, str) or not type_value:
+        raise TicketSourceRefused("planner_taxonomy_invalid:type_value")
+
+
+class ValidatedTaxonomy:
+    def __init__(self, taxonomy: PlannerTaxonomy):
+        self._taxonomy = taxonomy
+        self.UnknownTicketType = taxonomy.UnknownTicketType
+
+    def classify_type_value(self, value: str) -> object:
+        result = self._taxonomy.classify_type_value(value)
+        validate_taxonomy_result(result)
+        return result
+
+
+def require_planner_read(source: object) -> PlannerReadSource:
+    if not all(callable(getattr(source, name, None)) for name in (
+        "planner_read_available", "pull_for_planning", "read_taxonomy"
+    )):
+        raise TicketSourceRefused("planner_capability_unavailable")
+    available = source.planner_read_available()
+    if not isinstance(available, bool) or not available:
+        raise TicketSourceRefused("planner_capability_unavailable")
+    return source
+
+
+def _planner_limit(value: Sequence, limit: int, field: str) -> None:
+    if len(value) > limit:
+        raise TicketSourceRefused(f"planner_limit_exceeded:{field}")
+
+
+def _planner_string(value: object, field: str, *, optional: bool = False,
+                    limit: int = PLANNER_MAX_STRING) -> None:
+    if optional and value is None:
+        return
+    if not isinstance(value, str):
+        raise TicketSourceRefused(f"planner_snapshot_invalid:{field}")
+    if field == "id" and not value:
+        raise TicketSourceRefused("planner_snapshot_invalid:id")
+    _planner_limit(value, limit, field)
+
+
+def _validate_planner_batch(batch: tuple[PlannerTicket, ...], lane: str) -> None:
+    _planner_limit(batch, PLANNER_MAX_TICKETS, "tickets")
+    seen: set[str] = set()
+    for ticket in batch:
+        if not isinstance(ticket, PlannerTicket):
+            raise TicketSourceRefused("planner_snapshot_invalid:ticket")
+        for field in (
+            "id", "title", "description", "body", "lane", "type", "sot_ref",
+            "url", "comments", "ai_labels", "seat", "created_time"
+        ):
+            value = getattr(ticket, field)
+            if field == "lane":
+                if not isinstance(value, str) or value != lane:
+                    raise TicketSourceRefused("planner_snapshot_invalid:lane")
+            elif field == "comments":
+                if not isinstance(value, tuple):
+                    raise TicketSourceRefused("planner_snapshot_invalid:comments")
+                _planner_limit(value, PLANNER_MAX_COMMENTS, "comments")
+                for comment in value:
+                    if not isinstance(comment, PlannerComment):
+                        raise TicketSourceRefused("planner_snapshot_invalid:comment")
+                    for name in ("text", "id", "created_time", "author"):
+                        _planner_string(
+                            getattr(comment, name), f"comment.{name}",
+                            optional=name != "text",
+                            limit=PLANNER_MAX_TEXT if name == "text" else PLANNER_MAX_STRING,
+                        )
+                    if comment.is_bot is not None and not isinstance(comment.is_bot, bool):
+                        raise TicketSourceRefused("planner_snapshot_invalid:comment.is_bot")
+            elif field == "ai_labels":
+                if not isinstance(value, tuple):
+                    raise TicketSourceRefused("planner_snapshot_invalid:ai_labels")
+                _planner_limit(value, PLANNER_MAX_AI_LABELS, "ai_labels")
+                for label in value:
+                    _planner_string(label, "ai_labels")
+            else:
+                _planner_string(
+                    value, field,
+                    optional=field in ("type", "url", "seat", "created_time"),
+                    limit=PLANNER_MAX_TEXT if field in ("description", "body")
+                    else PLANNER_MAX_STRING,
+                )
+        if ticket.id in seen:
+            raise TicketSourceRefused("planner_snapshot_invalid:id_duplicate")
+        seen.add(ticket.id)
+
+
 class NotionTicketSource:
     """Adapt the existing Notion helpers to the ticket-source interface."""
 
@@ -81,6 +237,8 @@ class NotionTicketSource:
         db_id: str | None = None,
         *,
         notion_tasks: NotionTasksLoader | None,
+        planner_reader: PlannerReader | None = None,
+        taxonomy_loader: TaxonomyLoader | None = None,
     ):
         if notion_tasks is None:
             raise TicketSourceRefused("notion_tasks_path_unset")
@@ -90,6 +248,35 @@ class NotionTicketSource:
             raise TicketSourceRefused("notion_helper_unavailable") from None
         self._transport = transport or self._notion.api
         self._db_id = db_id or self._notion.CFG["tasks_database_id"]
+
+        self._planner_reader = planner_reader
+        self._taxonomy_loader = taxonomy_loader
+
+    def planner_read_available(self) -> bool:
+        return self._planner_reader is not None and self._taxonomy_loader is not None
+
+    def pull_for_planning(self, lane: str) -> tuple[PlannerTicket, ...]:
+        require_planner_read(self)
+        if not isinstance(lane, str) or lane != "Ready":
+            raise TicketSourceRefused("planner_lane_unsupported")
+        with self._using_transport():
+            batch = self._planner_reader(lane)
+        if not isinstance(batch, (list, tuple)):
+            raise TicketSourceRefused("planner_snapshot_invalid:batch")
+        batch = tuple(batch)
+        _validate_planner_batch(batch, lane)
+        return batch
+
+    def read_taxonomy(self) -> ValidatedTaxonomy:
+        require_planner_read(self)
+        with self._using_transport():
+            taxonomy = self._taxonomy_loader()
+        if not callable(getattr(taxonomy, "classify_type_value", None)):
+            raise TicketSourceRefused("planner_taxonomy_invalid:classify_type_value")
+        unknown = getattr(taxonomy, "UnknownTicketType", None)
+        if not isinstance(unknown, type) or not issubclass(unknown, Exception):
+            raise TicketSourceRefused("planner_taxonomy_invalid:UnknownTicketType")
+        return ValidatedTaxonomy(taxonomy)
 
     @contextmanager
     def _using_transport(self) -> Iterator[None]:
@@ -275,17 +462,32 @@ class WorkTrackerStub:
     def comment(self, ticket_id: str, text: str) -> str:
         self._refuse()
 
+    def planner_read_available(self) -> bool:
+        return False
+
+    def pull_for_planning(self, lane: str) -> tuple[PlannerTicket, ...]:
+        self._refuse()
+
+    def read_taxonomy(self) -> PlannerTaxonomy:
+        self._refuse()
+
 
 def get_ticket_source(
     env: Mapping[str, str] = os.environ,
     *,
     notion_tasks: NotionTasksLoader | None,
+    planner_reader: PlannerReader | None = None,
+    taxonomy_loader: TaxonomyLoader | None = None,
 ) -> TicketSource | None:
     selected = env.get("TICKET_SOURCE")
     if selected is None or not selected.strip():
         return None
     if selected == "notion":
-        return NotionTicketSource(notion_tasks=notion_tasks)
+        return NotionTicketSource(
+            notion_tasks=notion_tasks,
+            planner_reader=planner_reader,
+            taxonomy_loader=taxonomy_loader,
+        )
     if selected == "work-stub":
         return WorkTrackerStub()
     raise TicketSourceRefused(f"unknown_ticket_source:{selected}")

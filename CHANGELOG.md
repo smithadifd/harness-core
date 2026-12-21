@@ -3,6 +3,278 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.14
+
+Eleven changes since v0.3.13. Tagging this release installs nothing; installing
+it is a separate step, described at the end of this entry. Read the guard log
+change (#92) and the worktree sweep changes (#85, #86) before you take it.
+
+- The README's parts table gives the `review-gate` install lines from that
+  part's own README (#80). Docs only.
+- The README and the optional OMP adapter's README document the opt-in
+  `ROLL_HOOK` line (#81). Docs only.
+- The adapter's README completes the activation steps: the prerequisites, how to
+  find the installed `rails` folder, how to check the setting and how to remove
+  it (#82). It says that no run in OMP has shown the module loading or blocking a
+  command. Docs only; nothing is activated.
+- `scripts/worktree-sweep.py` gains a `report` verb (#84): a read-only inventory
+  of lane worktrees, with each tree's owner, lifecycle, eligibility and reason,
+  last recorded refusal, volume and size. Unregistered trees and leftover
+  folders print in their own sections. It reads the `work/*-lane` folders under
+  the home folder and on each mounted volume, or the folders given with
+  `--root`, makes no network call and changes no file. It exits 0 when the scan
+  is complete with nothing unowned, 1 when it finds unowned trees or folders,
+  and 2 when the scan is incomplete.
+- **Breaking for consumers of the worktree sweep's `transfer`** (#85).
+  `transfer` now carries every `worktree` claim the predecessor holds, wherever
+  its path lies; rows outside the predecessor's own folders are no longer
+  skipped, and the `transfer_foreign_row:` line is gone. One conflicting path no
+  longer refuses the whole batch: each row prints a `cleanup_transfer_result:`
+  JSON line with its state and reason, exit 1 means committed with conflicts and
+  exit 2 means incomplete. `--reclaim-predecessor` asserts that the predecessor
+  is retired and moves a successor-registry row that is still an exact copy of
+  the predecessor's. The new `reconcile-gone` verb, and `transfer` with
+  `--volume-proof`, drop claims only for trees verified gone; neither removes a
+  tree. That verification uses `diskutil`, so it works on macOS only, and
+  elsewhere the claims stay. Registry changes are journaled beside the registry
+  (`cleanup-registry-txn.json`, `cleanup-transitions.jsonl`), and `register` and
+  `plan` refuse `recovery_required` while a journal is pending.
+- **Breaking for consumers of the worktree sweep's removal rule** (#86). `plan`
+  and `register --adopt-legacy` now judge a tree that has no recorded context by
+  one pull-request rule. An open pull request keeps it, as before. A single
+  merged pull request allows removal only when `HEAD` is that pull request's
+  final head or an ancestor of it; a remote branch holding `HEAD` is no longer
+  enough. A single closed, unmerged pull request keeps the tree
+  (`abandonment_missing`), even when its commits are pushed. A branch with more
+  than one merged or closed pull request is kept, reported as `gh unavailable`.
+  With no pull request, a remote branch that holds `HEAD` is enough. The other
+  checks of the two verbs, the removal guard among them, still apply. The sweep
+  also gains `record-context`, `lifecycle`, `prepare-remove`
+  and `finish-remove` for a removal with a receipt: `prepare-remove` prints the
+  literal `git -C REPO worktree remove PATH` command and never runs it, and
+  `finish-remove` takes the result and drops the claim only after checking that
+  both the checkout and git's registration of it are gone. While a removal is
+  pending, `register`, `plan`, `transfer` and `reconcile-gone` refuse on that
+  registry. This receipt path confirms the volume with `diskutil`, so it works
+  on macOS only.
+- The adapter's README documents a pinned two-file install of the optional OMP
+  adapter and the guard it runs, with their modes and digests in the adapter's
+  `PROVENANCE.md`, and a new test holds that manifest to the files (#89).
+  Nothing is activated.
+- The repository's own no-person check has one hard personal term, the
+  work-email one: a name or account handle is no longer on its deny list, and
+  the allowance rows for the handle are gone (#91). Repository-only.
+- `transfer` gains `--accepted`, which refuses before opening either registry
+  unless the predecessor's lifecycle file records the handoff to exactly that
+  successor (#94). The new `record-lane-scratch` verb records a lane scratch
+  folder in `lane-scratches.tsv` beside the seat's registry and never writes the
+  registry.
+- The README prints the newest tag with one command and says how the plain tag
+  listing sorts and why the Releases page can lag the tags. It also says where
+  the consent code is, gives the shell forms of `update` and of the first
+  uninstall step, says how to go back to an older tag (untested) and what can be
+  lost, and brings the parts table in line with the parts' READMEs (#93). Docs
+  only.
+- **The destructive-command guard's deny records gain a `word` field** (#92), so
+  each line now holds, in order, `timestamp`, `event`, `code`, `class`, `cwd` and
+  `word`. The word is the basename of the command's first literal word, such as
+  `rm` or `git`, or `<unrecorded>` when that word is quoted, escaped, assigned,
+  redirected, reserved or otherwise unsupported, or does not end within the first
+  4096 characters. No argument is copied. It is not a secrecy measure: the name
+  of an executable, or the basename of a `./name` or `/path/name` command,
+  reaches the log even when that name is private. A wrapper records itself
+  (`env`, `sudo`, `xargs`), not the program it runs, and a `hidden_separator`
+  denial names the command's first word, not the removal it mentions. The Claude
+  hook and the optional OMP adapter write the field to `guard.log` in
+  `SEAT_SCRATCH`; the inert OMP copy in `plugins/rails/hooks/` writes it too,
+  there or to `$HOME/.local/state/guard/guard.jsonl`. Older lines lack the field,
+  so a reader that expects exactly the earlier fields needs updating. When a
+  record is written does not change, and no verdict, reason code, exit status or
+  message changes. The git guard and its records are unchanged. The guard's bytes
+  changed, so the optional adapter's pinned digest and the two-file install
+  manifest move with it: take both files from the same tag.
+- `.core-manifest` is unchanged from v0.3.13. A consumer that vendors the listed
+  files re-copies `scripts/worktree-sweep.py` and
+  `scripts/tests/test_worktree_sweep.py`; other manifest-listed files, including
+  the vendored ledger, need no re-copy. The rails files are repository-only,
+  outside the manifest: a consumer copying them takes the changed guard
+  `plugins/rails/hooks/destructive-command-guard.sh`, its inert OMP copy
+  `destructive-command-guard.omp-hook.mjs` beside it, `plugins/rails/adapters/`
+  and the new and changed tests under `plugins/rails/tests/`. Claude hook
+  registration is unchanged.
+
+To install this release, move an existing install by the steps in the README's
+"Update to a newer tag": remove the marketplace, add it again at `v0.3.14`,
+install `harness` again, and install `rails` again if you had it. Until then an
+install stays on the tag it was added at. Files you copied out of the repository
+change only when you copy them again.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0, and `rails`
+moves from 0.2.1 to 0.2.2. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.7.0`. The README's named current tag moves to `v0.3.14`.
+
+## v0.3.13
+
+One change to the recall package:
+
+- **Breaking for consumers of recall.** The transcript-source table is now
+  supplied data, not a packaged file. `skills/_lib/recall/transcript-sources.json`
+  is gone, and `recall.sources` reads `transcript-sources.json` from the shared
+  configuration folder, `harness-core` under `$XDG_CONFIG_HOME` or `$HOME/.config`,
+  through `overrides.toolkit_override_path`. With no file there, loading
+  refuses `transcript_source_table_absent`; a linked, unreadable, malformed or
+  schema-invalid file refuses with the same codes as before. `load_sources()`
+  keeps its signature, and a table byte-identical to the old packaged file gives
+  every recall reader the same answers. The error gains a `path` attribute (its
+  text is still the bare code), and `ledger recall` prints the path after the
+  code. As before, a failed load is never cached, and a process keeps the one
+  snapshot of its first successful load. The new
+  `install-profiles/transcript-sources.example.json` is a starting table with
+  the `claude` source only; the README's new "Supplying the recall transcript
+  sources" section says how to install it. Put the table in place before
+  taking this tag, or every recall command refuses.
+- `.core-manifest` drops `skills/_lib/recall/transcript-sources.json`. A consumer
+  that vendors the recall folder re-copies `sources.py`, `ledger_verb.py`,
+  `__init__.py` and the recall tests (`conftest.py`, `recall_fixtures.py` and
+  `test_transcript_sources.py`) at this tag and removes the packaged table.
+  `skills/_lib/overrides.py` is unchanged, and recall now imports it. The
+  example and its test are repository-only, outside the manifest.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0 and `rails`
+at 0.2.1. The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The
+README's named current tag moves to `v0.3.13`.
+
+## v0.3.12
+
+One change since v0.3.11:
+
+- `skills/_lib/model-windows.tsv` drops the 18 `gemini-*` rows that v0.3.7
+  added. The table now holds only the `[1m]` suffix and the six `claude-*`
+  models, each at the window it had before. The table no longer answers for a
+  non-Claude model id: a consumer that needs such a window takes it from that
+  model's own catalog. A Claude id that is not in the table keeps the 200,000
+  default. The Gemini window test in `scripts/tests/test_core_model_registry.py`
+  is replaced by `test_shipped_windows_name_only_primary_family_ids`, which
+  checks every row: a model key must match `^claude-[a-z0-9][a-z0-9.-]*$` and a
+  suffix key must be `[1m]`.
+- `.core-manifest` is unchanged from v0.3.11. A consumer that vendors the file
+  re-copies `skills/_lib/model-windows.tsv`; other
+  manifest-listed files need no re-copy.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0 and `rails`
+at 0.2.1. The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The
+README's named current tag moves to `v0.3.12`.
+
+## v0.3.11
+
+Seven changes since v0.3.10:
+
+- Rails gains an optional deny-only OMP adapter in
+  `plugins/rails/adapters/omp/`, with its provenance record, its limits in
+  `KNOWN-LIMITS.md` and callback and relocated-package tests (#69). It hands
+  each `bash` call to the existing destructive-command guard and returns a
+  block or no objection, never an allow, and it blocks when the guard's bytes
+  do not match its pinned digest. It is available, not activated:
+  `hooks/hooks.json` does not load it, `adapters/omp.json` does not declare it,
+  and the two inert copies from v0.3.10 are unchanged.
+- The destructive-command guard's dependencies suite isolates its two
+  missing-`stat` cases from the running account's rm-roots file (#54). Test
+  only.
+- **Breaking for consumers of the pool inventory** (#70).
+  `skills/_lib/pool-defaults.json` is now a neutral version 1 seed: eight
+  work-kind names and no pools or models. Inventory comes from an optional
+  baseline `pool-defaults.json` and overlay `pool-config.json` in the shared
+  config folder, or from explicit file arguments; with none configured, loading
+  refuses `pool_config_unconfigured` (the CLI exits 2 with empty stdout). A
+  configured inventory needs a caller-supplied model-selection guard
+  (`model_selection_guard`, or `--model-selection-guard` on the CLI), which now
+  answers what the module used to hold: the retired pools and a model's
+  training family. A review model that is not a Claude model must also pass the
+  guard's selector check. `validate_document` now requires
+  `retired_pool_patterns`, `model_family` requires the guard, loaded
+  configurations record each file read with its SHA-256, and duplicate JSON
+  keys and non-finite numbers refuse. Take these files only when your callers
+  and your guard are ready together; the README's "Explicit pool inventory"
+  section gives the contract.
+- `skills/_lib/ticket_source.py` gains an optional planner-read capability
+  (#71). A caller opts in by supplying both `planner_reader` and
+  `taxonomy_loader`. It reads the `Ready` lane only, validates the whole batch
+  and each taxonomy result, and refuses an over-limit value instead of
+  truncating it. The base read and write methods never call these callbacks,
+  and the work-tracker stub reports the capability unavailable.
+- The test of a dangling trackers override refusing write-back moves from
+  `test_overrides.py` to `test_ticket_source.py` (#74). Test only.
+- The destructive-command guard accepts two more spellings of the repository in
+  a cleanup-registry removal, `git -C REPO worktree remove TARGET` (#75): REPO
+  may reach the registered repository through a symlink, or start with an
+  unquoted `~/`, taken from `HOME`. Both were denied before. TARGET must still
+  be the tree's own literal path, and the row, seat and clean-tree checks stay.
+  The optional OMP adapter's pinned digest and provenance move to the new guard.
+- Rails gains `plugins/rails/scripts/rails-read`, a read-only helper that is not
+  a hook (#73). It runs seven fixed reads (`pr`, `prs`, `runs`, `run-jobs`,
+  `annotations`, `runners` and `search`) with plain-word arguments and refuses
+  anything else with exit 2. `search` leaves out files and folders by name
+  (`.env`, `*.pem`, `*.key`, `.git` and the like), which is not a secrets
+  boundary. Neither guard hook names it or treats it differently.
+- `.core-manifest` is unchanged from v0.3.10. A consumer that vendors the shared
+  library re-copies `skills/_lib/pool-defaults.json`,
+  `skills/_lib/pool_config.py`, `skills/_lib/ticket_source.py`, the nine files
+  in `skills/_lib/tests/fixtures/pool_config/`, and `test_overrides.py`,
+  `test_pool_config.py`, `test_pool_config_assurance.py`,
+  `test_pool_config_billing.py` and `test_ticket_source.py` in
+  `skills/_lib/tests/`. Other manifest-listed files, including the vendored
+  ledger, need no re-copy. The rails files are repository-only, outside the
+  manifest: a consumer copying them takes the changed guard
+  `plugins/rails/hooks/destructive-command-guard.sh`,
+  `plugins/rails/adapters/`, `plugins/rails/scripts/rails-read` and their new
+  and changed tests under `plugins/rails/tests/`. Claude hook registration is
+  unchanged.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0, and `rails`
+moves from 0.2.0 to 0.2.1. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.7.0`. The README's named current tag moves to `v0.3.11`.
+
+## v0.3.10
+
+Four changes since v0.3.9:
+
+- The docstring in `skills/_lib/harness_root.py` uses neutral delivery and
+  second-harness export wording (#61). No runtime behavior changes.
+- Recall counts retained files from retired sources as unchanged, without
+  reading or reindexing them (#62). The text summary reports their count once
+  as `unknown source=N`; JSON keeps `unknown_sources`.
+- Rails gains pinned, byte-exact copies of the destructive-command and git OMP
+  guard adapters, their declaration in `plugins/rails/adapters/omp.json`,
+  documentation and callback tests (#66). These copies are inert: nothing
+  loads them until a later, separately approved caller switch, and
+  `hooks/hooks.json` stays Claude-only. The pairs are not ready for that
+  switch: the destructive adapter expects an executable policy and a different
+  acceptance protocol, and the git adapter omits the three option arguments
+  the rails policy requires. The documented parity gaps block a caller switch,
+  not this inert copy.
+- Shared override selection now checks entry presence, including a dangling
+  final symlink (#67). An entry in the current `harness-core` config folder
+  wins over one in the previous folder even when its target is missing; a
+  dangling entry in the previous folder also remains selected when there is
+  no current entry. Reading a dangling entry raises `OverrideError` naming
+  that path even with `missing_ok=True`, instead of treating it as an absent
+  optional file and returning defaults. A genuinely absent optional file
+  still returns `None`.
+- `.core-manifest` is unchanged from v0.3.9. A consumer that vendors the shared
+  library re-copies `skills/_lib/harness_root.py`, `skills/_lib/overrides.py`,
+  `skills/_lib/tests/test_overrides.py` and the `skills/_lib/recall/` folder
+  at this tag. Other manifest-listed files, including the vendored ledger,
+  need no re-copy. The new OMP adapter files are repository-only, outside the
+  manifest: a consumer copying those takes `plugins/rails/adapters/`, the two
+  `plugins/rails/hooks/*.omp-hook.mjs` modules and the three new adapter test
+  files under `plugins/rails/tests/`, without enabling them. Existing rails
+  shell policies and Claude hook registration are unchanged and need no
+  re-copy.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` and `rails` stay at 0.2.0.
+The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The README's
+named current tag moves to `v0.3.10`.
+
 ## v0.3.9
 
 One change to the recall package, plus one test file:

@@ -5,7 +5,6 @@ import copy
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 from dataclasses import FrozenInstanceError
@@ -48,20 +47,18 @@ def test_unknown_source_is_retained_but_not_served(home, tmp_path):
 
 
 @pytest.fixture
-def table(tmp_path, monkeypatch):
-    data = json.loads(sources._TABLE.read_text(encoding="utf-8"))
-    path = tmp_path / "sources.json"
-    monkeypatch.setattr(sources, "_TABLE", path)
-    sources.load_sources.cache_clear()
+def table(supplied_table):
+    """The supplied table: its parsed rows, its path in the configuration folder, a rewriter."""
+    path = supplied_table
+    data = json.loads(path.read_text(encoding="utf-8"))
 
     def install(value=data):
         sources.load_sources.cache_clear()
         path.write_text(json.dumps(value), encoding="utf-8")
         return path
 
-    install()
-    yield data, path, install
     sources.load_sources.cache_clear()
+    yield data, path, install
 
 
 def refuses(code):
@@ -79,6 +76,9 @@ def test_shipped_paths_and_immutable_cache(home, monkeypatch):
         loaded[0].tag = "changed"
     with monkeypatch.context() as scoped:
         scoped.setattr(sources.os, "open", lambda *a, **k: pytest.fail("cached load reopened table"))
+        assert sources.load_sources() is loaded
+        # One snapshot per process: a changed configuration folder is not looked at again.
+        scoped.setenv("XDG_CONFIG_HOME", str(home / "elsewhere"))
         assert sources.load_sources() is loaded
 
 
@@ -102,10 +102,24 @@ def test_absent_table_refuses_without_caching_failure(table):
     _, path, install = table
     path.unlink()
     for _ in range(2):
-        with refuses("transcript_source_table_absent"):
+        with refuses("transcript_source_table_absent") as caught:
             sources.load_sources()
+        assert caught.value.path == path, "the refusal must name the supplied path it tried"
     install()
     assert sources.load_sources()
+
+
+def test_package_holds_no_table():
+    assert not Path(sources.__file__).with_name("transcript-sources.json").exists()
+
+
+def test_table_under_a_linked_config_base_loads(table, tmp_path, monkeypatch):
+    _, path, _ = table
+    base = tmp_path / "linked-config"
+    base.symlink_to(path.parent.parent, target_is_directory=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(base))
+    sources.load_sources.cache_clear()
+    assert [row.tag for row in sources.load_sources()] == ["claude", "omp"]
 
 
 @pytest.mark.parametrize("state", ["symlink", "unreadable", "directory", "fifo"])
@@ -125,8 +139,9 @@ def test_unreadable_table(table, monkeypatch, state):
             path.mkdir()
         else:
             os.mkfifo(path)
-    with refuses("transcript_source_unreadable"):
+    with refuses("transcript_source_unreadable") as caught:
         sources.load_sources()
+    assert caught.value.path == path
 
 
 @pytest.mark.parametrize("value", [
@@ -136,20 +151,22 @@ def test_unreadable_table(table, monkeypatch, state):
 def test_malformed_table(table, value):
     _, path, _ = table
     path.write_bytes(value)
-    with refuses("transcript_source_malformed"):
+    with refuses("transcript_source_malformed") as caught:
         sources.load_sources()
+    assert caught.value.path == path
 
 
 @pytest.mark.parametrize("version", [2, None, 1.0, True], ids=["two", "missing", "float", "bool"])
 def test_table_version(table, version):
-    data, _, install = table
+    data, path, install = table
     if version is None:
         del data["version"]
     else:
         data["version"] = version
     install(data)
-    with refuses("transcript_source_version"):
+    with refuses("transcript_source_version") as caught:
         sources.load_sources()
+    assert caught.value.path == path
 
 
 @pytest.mark.parametrize("case,code", [
@@ -227,12 +244,10 @@ def test_tag_grammar(table, tag):
 
 @pytest.mark.parametrize("bad", ["absent", "malformed"])
 def test_fresh_import_and_help_are_lazy(tmp_path, bad):
-    package = tmp_path / "recall"
-    shutil.copytree(Path(index.__file__).parent, package,
-                    ignore=shutil.ignore_patterns("tests", "__pycache__"))
-    table_path = package / "transcript-sources.json"
+    config = tmp_path / "config"
+    (config / "harness-core").mkdir(parents=True)
+    table_path = config / "harness-core" / "transcript-sources.json"
     if bad == "absent":
-        table_path.unlink()
         code = "transcript_source_table_absent"
     else:
         table_path.write_text("{", encoding="utf-8")
@@ -256,14 +271,15 @@ for action in (
     try:
         action()
     except TranscriptSourceError as exc:
-        assert exc.code == CODE, exc
+        assert exc.code == CODE and str(exc.path) == PATH, exc
     else:
         raise AssertionError("operation accepted unavailable source table")
 print("operations refused")
 '''
-    env = dict(os.environ, HOME=str(tmp_path), PYTHONDONTWRITEBYTECODE="1",
-               PYTHONPATH=os.pathsep.join((str(tmp_path), str(Path(index.__file__).parents[1]))))
-    result = subprocess.run([sys.executable, "-c", "CODE = " + repr(code) + "\n" + script],
+    env = dict(os.environ, HOME=str(tmp_path), XDG_CONFIG_HOME=str(config), PYTHONDONTWRITEBYTECODE="1",
+               PYTHONPATH=str(Path(index.__file__).parents[1]))
+    result = subprocess.run([sys.executable, "-c",
+                             "CODE = " + repr(code) + "\nPATH = " + repr(str(table_path)) + "\n" + script],
                             cwd=tmp_path, env=env, text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "imports succeeded" in result.stdout and "operations refused" in result.stdout
@@ -287,11 +303,11 @@ def test_cli_refuses_before_open(table, home, tmp_path, monkeypatch, ledger_db, 
         Path(str(index_path) + suffix).write_bytes(b"untouched sidecar")
     before = {p.name: p.read_bytes() for p in index_path.parent.iterdir()}
     result, _, err = invoke(monkeypatch, home, ["--db", ledger_db, "recall", "--index", str(index_path), *args])
-    assert result == 3 and code in err, err
+    assert result == 3 and f"{code}: {path}" in err, err
     assert {p.name: p.read_bytes() for p in index_path.parent.iterdir()} == before, "database or sidecars changed"
     new_path = tmp_path / "new-cache" / "recall.db"
     result, _, err = invoke(monkeypatch, home, ["--db", ledger_db, "recall", "--index", str(new_path), *args])
-    assert result == 3 and code in err, err
+    assert result == 3 and f"{code}: {path}" in err, err
     assert not new_path.parent.exists(), "CLI opened the index before loading sources"
 
 
@@ -378,7 +394,7 @@ def test_unknown_source_cwd_rechecked_without_transcript(home, tmp_path, monkeyp
 
 
 def test_retired_source_survives_two_refreshes_then_is_purged(table, home, tmp_path, monkeypatch, ledger_db):
-    data, _, install = table
+    data, path, install = table
     cwd = home / "alias"
     cwd.symlink_to(home / "code" / "demo", target_is_directory=True)
     write_jsonl(claude_project(home / ".claude" / "projects", home / "code" / "demo") / "s.jsonl",
@@ -393,10 +409,8 @@ def test_retired_source_survives_two_refreshes_then_is_purged(table, home, tmp_p
         before = storage(conn)
         data["sources"].pop(0)
         install(data)  # a fresh cache snapshot of the edited table
-        package_root = tmp_path / "retired-package"
-        shutil.copytree(Path(index.__file__).parent, package_root / "recall",
-                        ignore=shutil.ignore_patterns("tests", "__pycache__"))
-        (package_root / "recall" / "transcript-sources.json").write_text(json.dumps(data), encoding="utf-8")
+        # The edited table is supplied through the configuration folder; the child process
+        # reads it from there, and the package carries no table to edit.
         script = '''
 import json, sys
 from pathlib import Path
@@ -410,11 +424,11 @@ rows = [conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
 conn.close()
 print(json.dumps([stats.files_removed, stats.unknown_sources, rows]))
 '''
-        env = dict(os.environ, HOME=str(home), PYTHONDONTWRITEBYTECODE="1",
-                   PYTHONPATH=os.pathsep.join((str(package_root), str(Path(index.__file__).parents[1]))))
+        env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(path.parent.parent),
+                   PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(Path(index.__file__).parents[1]))
         for _ in range(2):
             result = subprocess.run([sys.executable, "-c", script, str(home), str(index_path)],
-                                    cwd=package_root, env=env, text=True, capture_output=True, timeout=15)
+                                    cwd=tmp_path, env=env, text=True, capture_output=True, timeout=15)
             assert result.returncode == 0, result.stdout + result.stderr
             removed, unknown, rows = json.loads(result.stdout)
             assert removed == 0, "retiring a source deleted clean rows"

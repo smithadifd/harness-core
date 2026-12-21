@@ -158,21 +158,94 @@ Seven public parts, each in its own repository, listed from the bottom rung up.
 A part needs only what is beneath it, and the table says what that is. The
 install line in each row is the one that part's own README gives, which is the
 source if this page has fallen behind. `vX.Y.Z` stands for the latest release
-tag of that part's repository: read it on the repository's Tags page, and do not
-copy a version from this page, because a version written here would age.
+tag of that part's repository: read it on the repository's Tags page, or with
+the `git ls-remote` command that part's README gives, and do not copy a version
+from this page, because a version written here would age.
 
 | Part | Rung | Needs beneath it | Install line | Its README's install heading |
 |---|---|---|---|---|
-| [ledger](https://github.com/smithadifd/ledger) | Foundations | `git`, Python 3.11 or newer and `pipx` | `pipx install git+https://github.com/smithadifd/ledger@vX.Y.Z`. In a session, the `ledger-hooks` plugin: `claude plugin marketplace add https://github.com/smithadifd/ledger.git#vX.Y.Z`, then `claude plugin install ledger-hooks@ledger-plugins` | [Install](https://github.com/smithadifd/ledger#install) |
+| [ledger](https://github.com/smithadifd/ledger) | Foundations | `git`, Python 3.11 or newer, and `pipx` or a virtual environment | `pipx install git+https://github.com/smithadifd/ledger@vX.Y.Z`. In a session, the `ledger-hooks` plugin: `claude plugin marketplace add https://github.com/smithadifd/ledger.git#vX.Y.Z`, then `claude plugin install ledger-hooks@ledger-plugins` | [Install](https://github.com/smithadifd/ledger#install) |
 | [skills](https://github.com/smithadifd/skills) | Foundations | The `ledger` command, for the `ticket` skill; the GitHub CLI (`gh`), for the `pr` skill; PyYAML, to run its own checks | `claude plugin marketplace add https://github.com/smithadifd/skills.git#vX.Y.Z`, then `claude plugin install sdlc@skills` | [Install](https://github.com/smithadifd/skills#install) |
-| [job-host](https://github.com/smithadifd/job-host) | Foundations | `bash` | `bash install.sh DEST` from a checkout of the tag. Its README has no `pipx` or plugin line | [Use](https://github.com/smithadifd/job-host#use) (it has no Install heading) |
+| [job-host](https://github.com/smithadifd/job-host) | Foundations | `git` and `bash` | `git clone --branch vX.Y.Z https://github.com/smithadifd/job-host.git job-host-vX.Y.Z`, then `bash job-host-vX.Y.Z/install.sh DEST`, with `DEST` a folder that does not exist yet. Its README has no `pipx` or plugin line | [Install](https://github.com/smithadifd/job-host#install) |
 | harness-core, this repository | Default | Sits on ledger and skills, and brings both | `claude plugin marketplace add https://github.com/smithadifd/harness-core.git#vX.Y.Z`, then `claude plugin install harness@harness-core`. The guards are a separate plugin: `claude plugin install rails@harness-core` | [Install the default tier](#install-the-default-tier-alpha) |
-| [review-gate](https://github.com/smithadifd/review-gate) | Default | The `ledger-hooks` plugin's root on `PYTHONPATH` (the accepted versions are listed in its README), `LEDGER_DB`, `gh` and PyYAML | `python3 -m pip install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'` | [Install](https://github.com/smithadifd/review-gate#install) |
-| [workspace](https://github.com/smithadifd/workspace) | Default | Python 3.11 or newer and PyYAML | `pipx install git+https://github.com/smithadifd/workspace`. Its README line names no tag, which is a gap in that README: this line follows the default branch | [Install](https://github.com/smithadifd/workspace#install) |
+| [review-gate](https://github.com/smithadifd/review-gate) | Default | Python 3.11 or newer, the `ledger-hooks` plugin's root on `PYTHONPATH` (the accepted versions are listed in its README), `LEDGER_DB`, `gh` and PyYAML | `pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'`, then in the shell that runs it `export PYTHONPATH=<ledger-hooks plugin root>` and `export LEDGER_DB=<file>`, each placeholder an absolute path; the plugin root is the installed plugin's folder under `$HOME/.claude/plugins/cache` (these are the lines its README gives) | [Install](https://github.com/smithadifd/review-gate#install) |
+| [workspace](https://github.com/smithadifd/workspace) | Default | Python 3.11 or newer and PyYAML | `pipx install git+https://github.com/smithadifd/workspace@vX.Y.Z` | [Install](https://github.com/smithadifd/workspace#install) |
 | [mods](https://github.com/smithadifd/mods) | Default | The `ledger` command, 0.1.5 or newer | `claude plugin marketplace add https://github.com/smithadifd/mods.git#ledger--vX.Y.Z`, then `claude plugin install ledger@mods`. Its tags are per mod, and this one is the ledger mod's | [Install](https://github.com/smithadifd/mods#install) |
 
-Lanes, loop, seats, adapters and jobs are not public parts yet and have no
-install line.
+Lanes, loop, seats and jobs are not public parts yet and have no install line.
+Optional [OMP adapter artifacts](plugins/rails/adapters/README.md) are public,
+but the Claude plugin does not install them. The deny-only adapter's opt-in
+line, copied from [its README](plugins/rails/adapters/omp/README.md):
+
+```
+export ROLL_HOOK=<rails plugin root>/adapters/omp/destructive-command-guard.mjs
+```
+
+## Explicit pool inventory
+
+`skills/_lib/pool-defaults.json` is a neutral version-one seed: eight work-kind
+names, no pools, models, prices or preferences. A clean install refuses with
+`pool_config_unconfigured`; the CLI exits 2 with empty stdout. No installer
+creates an inventory.
+
+`load_pool_config(override_path=…, *, defaults_path=…, model_selection_guard=…)`
+reads these layers at call time:
+
+| Defaults argument | Override argument | Selected layers |
+|---|---|---|
+| omitted | omitted | packaged seed, optional instance baseline, optional discovered overlay |
+| omitted | `None` | packaged seed, optional instance baseline |
+| omitted | file | packaged seed, optional instance baseline, required overlay file |
+| file | omitted | required seed file, optional discovered overlay |
+| file | `None` | required seed file only |
+| file | file | required seed file, required overlay file |
+
+The baseline is `pool-defaults.json` and the overlay is `pool-config.json` in
+the shared config folder selected by `overrides.py`. Absolute `XDG_CONFIG_HOME`
+wins; relative values use the HOME fallback. Current/previous folder selection
+remains per filename, with the existing one-release transition unchanged.
+Explicit defaults never discover a baseline, even when they name the packaged
+seed; `defaults_path=None` is invalid. A present broken file never falls back.
+
+Entries replace whole by id in stable order; new ids append. Only omitted pool
+billing inherits from the preceding effective layer. Disabled-pool and policy
+override lists replace outright, including empty lists. Every enabled work kind
+retains a primary model and at most one secondary pool. Billing, price and
+dated-policy rules remain enforced.
+
+Configured inventory requires an explicit trusted guard path. Its shell
+`model_retired_pool_policy` function returns one version-one JSON object plus
+newline, with exact root keys `version`/`rules` and exactly one rule containing
+`kind: "retired"`, nonempty distinct `patterns`, and
+`refusal: "pool_config_retired_pool"`. Patterns must already be lowercase and
+normalized: printable ASCII without whitespace, `?`, brackets or backslash.
+Only `*` is special, matching zero or more characters including slash; other
+characters are literal. Direct `validate_document` instead requires a trusted
+explicit `retired_pool_patterns` tuple and never invokes a process.
+
+`model_family` requires the same supplied guard's `model_identity_family`
+operation: one lowercase family token plus newline. A serving route never
+establishes training-family independence; `unknown` cannot prove it. Non-Claude
+reviewers use `model_selector_drivable`, then `model_selection_check`: empty
+stdout, status 0 accepts, clean 1 rejects, every other status is an error.
+Transitive sourcing is supported; source failures and inherited functions
+cannot satisfy the contract. Guard errors are operation-prefixed. All operations
+have a ten-second deadline and receive only present PATH, HOME, XDG_CONFIG_HOME,
+TMPDIR and locale variables.
+These are caller-trusted scripts, not a script sandbox.
+
+The CLI takes `--config` and `--model-selection-guard`. Loaded configurations
+append immutable `read_sources`: seed/baseline/overlay records containing the
+selected path and SHA-256 of the exact bytes parsed. Missing optional files
+retain their candidate path with no digest; unselected layers have neither.
+Direct validation has no file provenance.
+
+This is a breaking consumer API and inventory change. At landing, the release
+owner assigns the version and writes its versioned CHANGELOG entry. Hold the
+switching tag until consumer callers and the real policy/identity/selector
+producer are ready together, including proof under the reduced environment.
+Vendor exact tagged bytes, never hand-edit a mirror. This source change does
+not install or activate a guard or live hook.
 
 ## Who it is for
 
@@ -319,17 +392,30 @@ claude plugin list
 ```
 
 `vX.Y.Z` is a release tag of this repository: use the current one, which is
-`v0.3.9`. Each release moves it, so if this text may be older than the
+`v0.3.14`. Each release moves it, so if this text may be older than the
 repository, read the newest tag on the repository's Tags page on GitHub, or run
-one command and take the highest version it lists:
+one command that prints it:
+
+```text
+git ls-remote --tags --refs --sort=-v:refname https://github.com/smithadifd/harness-core.git 'v*' | sed -n '1s|.*refs/tags/||p'
+```
+
+The plain listing,
 
 ```text
 git ls-remote --tags https://github.com/smithadifd/harness-core.git
 ```
 
+sorts the tags by name, not by version, so `v0.3.13` comes before `v0.3.2`,
+and it adds a second line ending in `^{}` for each annotated tag: take the
+highest version wherever it stands, not the last line. Go by the tags, not by
+the Releases page: not every tag has a GitHub release, so the newest release
+there can be several tags behind the newest tag.
+
 The list shows `harness`, `sdlc` and `ledger-hooks` enabled. Its version
-column is each plugin's own version, not this repository's tag: `harness` and
-`rails` show 0.2.0, the version in their manifests at this repository's tag,
+column is each plugin's own version, not this repository's tag: `harness` shows
+0.2.0 and `rails` shows 0.2.2, the versions in their manifests at this
+repository's tag,
 and `sdlc` shows 0.17.0, which is the skills release `v1.7.0` at the pinned
 commit; `ledger-hooks` shows 0.7.0, which is the ledger release `v0.7.0` at
 the pinned commit. Start a new session, or run `/reload-plugins` in an
@@ -417,7 +503,11 @@ python3 "$setup_py" plan --home "$HOME" --operator '<operator>' --harness 'claud
 
 Read every `FILE`, the three `LEDGER` options and the `FIRST LEDGER WRITE`
 command. These have no approval IDs: choosing to run `apply` and
-`ledger-init` below approves them. Each `OPTIONAL <id>` names one optional
+`ledger-init` below approves them. The plan is long, because it prints the
+whole rules file, and its last line is `CONSENT CODE <code>`, with a
+four-character code that the `apply` command below takes as `<code>`. Read
+the plan to its end; a plan cut short, for example with `head`, loses the
+code. Each `OPTIONAL <id>` names one optional
 settings change and prints its exact text; only those IDs go to `--approve`.
 For example, `sandbox` and `deny:Read(.env)` are separate IDs.
 
@@ -428,6 +518,10 @@ every optional settings change is left out; the setup is still complete:
 ```sh
 python3 "$setup_py" apply --home "$HOME" --operator '<operator>' --harness 'claude-code' --consent '<code>'
 ```
+
+Replace `<code>` with the code from the plan's last line. A missing code, or
+one that does not match the plan for the same values, refuses with
+`consent_code_mismatch` and writes nothing.
 
 To opt into individual optional changes instead, append one `--approve '<id>'`
 per approved ID from your plan to that command, for example
@@ -669,6 +763,14 @@ or the settings items:
 /harness:setup update
 ```
 
+Without a session, run the same step from a shell, with `setup_py` set as in
+**Set up from a shell** to the `setup.py` of the newly installed version, since
+`update` copies the default that sits beside the script it runs:
+
+```sh
+python3 "$setup_py" update --home "$HOME"
+```
+
 `update` replaces `harness.md` with the installed plugin's default only when
 the installed file's hash still equals the hash in the setup record, then
 writes the new hash to the record. If you have edited the file since setup, it
@@ -676,6 +778,33 @@ refuses by name and writes nothing. A missing record, a missing installed
 file, or a hash it cannot read also refuses by name. `/harness:setup doctor`
 prints `newer default available` only when the installed file still matches
 the setup record and differs from the plugin's default.
+
+#### Go back to an older tag
+
+To go back, use the three commands above with the older tag where `vX.Y.Z` is,
+and install `rails` again if you had it. What happens to `harness.md` depends on
+the tag you go back to:
+
+- `v0.3.3` or later has `update`: run it as above, so that `harness.md` matches
+  that tag's default. On an older tag `update` may refuse a setup record that a
+  newer version wrote; this has not been tested.
+- `v0.3.2` or earlier has no `update`. The newer `harness.md` stays in
+  `.claude/rules`, and this page has no step that replaces it.
+
+Going back has not been tested: not those commands with an older tag, not
+`update` with an older default, and not an older `setup.py` reading a setup
+record that a newer one wrote.
+
+What you can lose:
+
+- Whatever removing the marketplace deletes, as above: every plugin installed
+  from it and, where Claude Code can, their saved options, secrets and data.
+- What the newer tag added. Each tag pins its own releases of `sdlc` and
+  `ledger-hooks`, so they go back with it.
+- The use of your ledger database: one that a newer ledger release has written
+  may not open in an older one, or may be refused by some of its commands.
+- Going back to `v0.1.3` brings back the git guard behaviour that
+  "If you installed v0.1.3" below describes.
 
 ### Uninstall
 
@@ -691,7 +820,17 @@ Three steps, in this order:
    names only what it kept, what was already gone, the ledger database and the
    setup record it removed; it does not list the placed files and settings
    items it took out one by one. No hook runs at uninstall, which is why this
-   comes first.
+   comes first. Without a session, step 1 is two commands in a terminal, with
+   `setup_py` set as in **Set up from a shell**. The first shows what will go
+   (a file marked unchanged and a settings item marked in place are removed),
+   and the second removes it. From a shell nothing asks first: running
+   `remove` is your yes.
+
+   ```sh
+   python3 "$setup_py" doctor --home "$HOME"
+   python3 "$setup_py" remove --home "$HOME"
+   ```
+
 2. In a terminal, uninstall the plugin and the dependencies its install pulled
    in: `claude plugin uninstall harness@harness-core --prune -y`. The `-y` is
    needed when the command is not run from an interactive terminal. Without
@@ -785,7 +924,12 @@ v0.1.3 now reads as `ask`.
   plain `rm` with no option, an `rm` that carries a redirection, and an `rm`
   beside a `cd`, `mv`, `ln` or subshell on the same line. A
   `git worktree remove` with `--force`, or of a tree that no registry or
-  authorization accepts; a linked tree below a temp folder is accepted. An
+  authorization accepts; a linked tree below a temp folder is accepted. The
+  cleanup registry accepts only the whole command
+  `git -C REPO worktree remove TARGET` for a clean tree its row names for
+  this seat: REPO may reach the row's repository through a link or an
+  unquoted leading `~/` (taken from `HOME`), and TARGET must be the tree's
+  own literal path. An
   output redirection into an existing path reached through a symlink. Any rm
   or `git worktree remove` that shares the command with a `$(...)` or
   backtick substitution, a process substitution, a heredoc or here-string,
@@ -938,6 +1082,62 @@ or the fault (`push_main_branch`, `push_force`, `push_beside_substitution`,
 `commit_nonconventional`, `option_invalid_force_push`,
 `dependency_missing_git`, and so on); the hint never carries the command.
 
+### The read helper
+
+`plugins/rails/scripts/rails-read` is not a hook. It is a small read-only
+program for everyday repository, CI and tree reads, so that such a read needs
+no filter, pipe or pattern on the command line. Run it by its path in the
+installed plugin. Each call is one verb with a fixed number of plain-word
+arguments:
+
+| Call | What it reads |
+|---|---|
+| `rails-read pr OWNER/REPO NUMBER` | one pull request's state, draft flag, head commit, merge state and checks |
+| `rails-read prs OWNER/REPO` | open pull requests, at most 50 |
+| `rails-read runs OWNER/REPO SHA` | the workflow runs of one commit, named by its full 40-character SHA |
+| `rails-read run-jobs OWNER/REPO RUN` | the jobs of one workflow run |
+| `rails-read annotations OWNER/REPO JOB` | one check run's annotations |
+| `rails-read runners OWNER/REPO` | the repository's Actions runners |
+| `rails-read search PATTERNFILE DIR` | `grep -E` for the patterns in a file, below a folder; both paths absolute |
+
+- **Plain words only.** `OWNER/REPO`, the numbers and the SHA must match a
+  fixed ASCII allowlist in full, with exactly one slash in `OWNER/REPO`.
+  Anything else (an unknown verb, a missing or extra argument, a near miss,
+  a missing program) prints one line, `rails-read: refused: <reason>`, exits
+  2 and runs nothing. No verb takes a filter, a template or a field list.
+- **What it runs.** `gh`, `grep`, `readlink` and `env` come only from the
+  guards' trusted roots, never from `PATH`. The interpreter is `/bin/bash`
+  in privileged mode, so no `BASH_ENV` file or imported function runs. Every
+  child runs under `env -i` with only `HOME`, a fixed `PATH` that holds no
+  git, `GH_HOST=github.com`, `GH_PAGER=cat`, `PAGER=cat` and
+  `GH_PROMPT_DISABLED=1`, in `/`. The two `gh api` reads build their path
+  from the checked values and send an explicit GET.
+- **What search leaves out.** Files named `.env`, `.env.*`, `*.env`, `*.pem`
+  or `*.key`, every file in a folder with one of those names, and the `.git`
+  folder, all in any letter case (`.ENV`, `server.PEM`, `id.Key`, `.GIT`),
+  because the default macOS file system opens `.env` when asked for `.ENV`;
+  and devices, FIFOs, sockets, binary files and every symlink met inside the
+  folder. A pattern file or folder whose given or resolved path has one of
+  those names, in any letter case, is refused, and so is one whose given or
+  resolved path holds any byte outside ASCII (`non_ascii_path`), so a
+  spelling the file system folds to an excluded name, such as the Kelvin
+  sign for `k` in `k.key`, cannot name it. Inside the folder, a file or
+  folder whose stored name spells the `k` of `*.key` with the Kelvin sign
+  is left out as well, since that file system opens it as the ASCII name;
+  it is the only non-ASCII letter found to fold to a letter of a listed
+  name. The list goes by name and is not a secrets boundary: a private SSH
+  key, a netrc file or a token in an ordinarily named file is not covered.
+- **The guards do not know it.** Neither hook names the helper or treats it
+  differently; its calls get no opinion from either, as any ordinary read
+  does. Use it as a first choice for a read, never as a way to retry a
+  command a guard denied.
+- **What it trusts.** The installed `gh` and `grep`, the trusted roots, and
+  your gh configuration and login under `HOME`. A gh alias named `pr`, `run`
+  or `api` does not replace the core command (checked with gh 2.95.0). A
+  `GH_CONFIG_DIR` or `XDG_CONFIG_HOME` you set is not passed on, and on Linux
+  a login kept only in a desktop keyring may not be reachable once the
+  environment is cleared; gh then fails and says so.
+
 ## For repositories that vendor the core
 
 This part is for someone who maintains a repository that copies the shared
@@ -952,9 +1152,29 @@ files. If you only installed the plugins, you can skip it.
 | `skills/_lib/recall/` | a local full-text index over agent session transcripts, with a guard that refuses private folders |
 | `skills/_lib/ledger/` | the item ledger, itself vendored from the public ledger repository (see below) |
 | `.claude-plugin/marketplace.json`, `plugins/harness/` | the plugin marketplace and the `harness` plugin, including its setup skill and the script behind it (see "Install the default tier") |
-| `plugins/rails/` | the `rails` plugin: the destructive-command guard and git guard hooks and their tests (see "The rails plugin") |
+| `plugins/rails/` | the `rails` plugin: the destructive-command guard and git guard hooks, the read helper and their tests (see "The rails plugin") |
 | `scripts/`, `install-profiles/` | two maintenance scripts and an install profile |
 | `skills/_lib/tests/`, `skills/_lib/recall/tests/`, `scripts/tests/` | the tests of the vendored modules |
+
+### Supplying the recall transcript sources
+
+The recall index reads which session folders to index from one table,
+`transcript-sources.json`. The table is supplied data, not a vendored file:
+recall reads it from the shared configuration folder, `harness-core` under
+`$XDG_CONFIG_HOME` (or `$HOME/.config` when that is unset or not absolute).
+With no file there, recall refuses `transcript_source_table_absent` and prints
+the path it tried. The file must be a regular file: a link, an unreadable file,
+invalid JSON or a table that breaks the schema refuses by name too, and a
+failed load is never cached. To start from the shipped example, which declares
+the `claude` source only, copy it there as a regular file:
+
+```text
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/harness-core"
+cp install-profiles/transcript-sources.example.json "${XDG_CONFIG_HOME:-$HOME/.config}/harness-core/transcript-sources.json"
+```
+
+Add one row per further source; each row names a reader that exists in
+`skills/_lib/recall/extract.py`.
 
 ### Vendored, byte for byte
 
@@ -991,6 +1211,48 @@ the same way: `ledger-vendor.pin` pins its tag, commit and blob ids,
 `scripts/ledger-vendor-bump.py` moves it. A ledger fix reaches a consumer of
 this repository in two steps: a pin move here, then a pin move in the
 consumer.
+
+## Optional planner reads
+
+`skills/_lib/ticket_source.py` keeps the base `TicketSource` methods unchanged.
+To opt into `PlannerReadSource`, supply both keyword-only callbacks,
+`planner_reader` and `taxonomy_loader`, to `NotionTicketSource` or
+`get_ticket_source`. Check with `require_planner_read(source)` before use.
+Base reads and writes never invoke these callbacks.
+
+`pull_for_planning("Ready")` accepts only the `Ready` lane. The reader must
+return a list or tuple of `PlannerTicket` objects with all twelve
+fields supplied, including separate `body` and `description` strings and
+tuples of `PlannerComment` objects and labels. The library snapshots the batch
+as a tuple, preserves its order, returns the reader's own ticket objects, and
+validates the entire batch before returning. Frozen immutability holds for plain
+`PlannerTicket` instances only; subclasses pass the type check. It never fetches
+planner data itself or substitutes missing fields. Empty tuples mean known empty;
+optional `None` values mean known absent.
+The reader must raise if it cannot certify a complete read: the library checks
+shape and bounds, not completeness. A library release does not certify a callback;
+consumers pin their provider separately.
+
+Exported ceilings are `PLANNER_MAX_TICKETS` (1000), `PLANNER_MAX_COMMENTS`
+(1000 per ticket), `PLANNER_MAX_AI_LABELS` (100 per ticket),
+`PLANNER_MAX_TEXT` (1,000,000 characters for body, description and comment text),
+and `PLANNER_MAX_STRING` (2000 characters for other strings, except the fixed
+lane). Values at the ceiling pass; larger values refuse, never truncate.
+
+`read_taxonomy()` calls the loader on every call and returns a
+`ValidatedTaxonomy`, which validates each classifier result. Results use
+`tag`, `route_to_topic`, `route_to_direct` or `route_to_proposal`; only `tag`
+carries a tag, from the closed set `BAU`, `GROWTH`, `RECORDS`. This set mirrors
+the planner's current classifier. Reader and loader calls run under the
+adapter's transport and lock; classification runs directly, outside both.
+Classifier and callback exceptions propagate unchanged.
+
+Refusals are `TicketSourceRefused` with `planner_capability_unavailable`,
+`planner_lane_unsupported`, `planner_snapshot_invalid:<field>`,
+`planner_limit_exceeded:<field>` or `planner_taxonomy_invalid:<field>`.
+Invalid fields, duplicate ids and invalid taxonomy results refuse before
+return. Older or partial sources are unavailable; `WorkTrackerStub` reports
+unavailable and its planner methods refuse `work_tracker_not_implemented`.
 
 ## The default-tier load probe
 

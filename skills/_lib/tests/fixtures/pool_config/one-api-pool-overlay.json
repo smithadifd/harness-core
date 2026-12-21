@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "note": "The registry half of the one-api-pool shape: the two shipped records re-declared with billing api, and the sonnet record given hard_build as this person's own eligibility edit, so hard_build has two qualified api models and the cheapest one wins.",
+  "note": "Registry document, not pool configuration: the API inventory's models have API billing and explicit qualification data.",
   "models": [
     {
-      "id": "claude-opus-5-5",
-      "family": "anthropic",
-      "provider": "anthropic",
+      "id": "forge::anvil.8",
+      "family": "forge",
+      "provider": "forge",
       "billing": "api",
-      "line": "claude-opus",
+      "line": "anvil",
       "iteration": [
         5,
         5
@@ -35,11 +35,11 @@
       "cards": []
     },
     {
-      "id": "claude-sonnet-5-5",
-      "family": "anthropic",
-      "provider": "anthropic",
+      "id": "forge::anvil.9",
+      "family": "forge",
+      "provider": "forge",
       "billing": "api",
-      "line": "claude-sonnet",
+      "line": "anvil",
       "iteration": [
         5,
         5

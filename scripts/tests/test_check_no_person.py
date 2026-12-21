@@ -697,3 +697,37 @@ def test_run_from_a_subfolder_checks_the_repository_that_holds_the_script(tmp_pa
                             cwd=repo / "lib", env=env, capture_output=True, text=True)
     assert result.returncode == 1
     assert "lib/a.py:1: no-person shape: absolute home" in result.stdout.splitlines()
+
+
+# The live allowance and the wording of the stop: only the work-email term is a
+# hard person term, so no row covers a name or a handle.
+LIVE_ALLOWANCE = SCRIPT.parent / "no-person-allowance.tsv"
+LIVE_ALLOWED_PATHS = [
+    "scripts/omp-harness-rules.py",
+    "scripts/tests/test_omp_harness_rules.py",
+    "skills/_lib/overrides.py",
+    "skills/_lib/recall/tests/test_recall_guard.py",
+    "skills/_lib/recall/tests/test_recall_guard.py",
+]
+
+
+def live_rows() -> list[list[str]]:
+    return [line.split("\t") for line in LIVE_ALLOWANCE.read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")]
+
+
+def test_the_live_allowance_carries_no_row_for_a_name_or_handle():
+    rows = live_rows()
+    assert all(len(row) == 3 for row in rows)
+    assert sorted(row[0] for row in rows) == sorted(LIVE_ALLOWED_PATHS)
+    for _path, _digest, reason in rows:
+        assert not re.search(r"handle|owner|person", reason, re.IGNORECASE), reason
+
+
+def test_the_stop_wording_names_the_work_email_term_only():
+    docstring = SCRIPT.read_text(encoding="utf-8").split('"""')[1]
+    assert "work-email term" in docstring
+    assert "owner and private-system words" not in docstring
+    workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "The work-email term, the one hard person term" in workflow
+    assert "The person and owner words" not in workflow

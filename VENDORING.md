@@ -49,7 +49,8 @@ listed in neither `.core-manifest` nor this table fails
 `scripts/check-core-manifest.py`. None of these files is copied into a
 consumer. `scripts/no-person-allowance.tsv` holds the few deny-list matches
 allowed in place, each by its path and the sha256 of the matched text, never
-the text itself.
+the text itself. The work-email term is the only hard person term; a name or
+handle is not denied and has no row there.
 
 | Path | What it is |
 |---|---|
@@ -64,6 +65,7 @@ the text itself.
 | `README.md` | what this repository is and how it is vendored |
 | `SECURITY.md` | how to report a vulnerability |
 | `VENDORING.md` | this file |
+| `install-profiles/transcript-sources.example.json` | a starting transcript-source table for recall: the claude source only, to copy into the shared configuration folder |
 | `ledger-vendor.pin` | the vendored ledger's pin: repository, tag, commit and one blob id per file |
 | `plugins/harness/.claude-plugin/plugin.json` | the harness plugin's manifest: its version and the plugins it depends on |
 | `plugins/harness/files/harness-local.md` | the override starter: HTML comments only, grants nothing |
@@ -76,12 +78,31 @@ the text itself.
 | `plugins/harness/setup.py` | plan, apply, remove, update, doctor and ledger-init for the default-tier files and settings proposals, and instance-plan and instance-create for the optional instance folder |
 | `plugins/harness/skills/setup/SKILL.md` | the setup skill: sets up, checks, updates the rules default and uninstalls by driving the script |
 | `plugins/rails/.claude-plugin/plugin.json` | the rails plugin's manifest: name, version, description, license and the git guard's three options |
+| `plugins/rails/adapters/README.md` | the OMP adapter index: inert copies, source pins, update rule and parity boundary; separate optional deny-only adapter availability |
+| `plugins/rails/adapters/omp.json` | declares the pinned OMP modules, their digests and colocated policies |
+| `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | an inert byte-exact copy of the pinned destructive-command OMP adapter |
+| `plugins/rails/hooks/git-guard.omp-hook.mjs` | an inert byte-exact copy of the pinned git OMP adapter |
+| `plugins/rails/tests/test_omp_adapter.py` | rejects declaration drift and OMP registration in Claude hooks, and runs the Node callback suites under pytest |
+| `plugins/rails/tests/destructive-command-guard-omp-hook.test.mjs` | the copied destructive adapter's callback and failure fixtures against colocated policies, with source verdict parity reporting |
+| `plugins/rails/tests/git-guard-omp-hook.test.mjs` | the copied git adapter's callback and failure fixtures against colocated policies, with source verdict parity reporting |
+| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | optional deny-only OMP adapter for the existing rails destructive-command guard |
+| `plugins/rails/adapters/omp/README.md` | optional OMP adapter availability, opt-in activation and removal, contract and limits |
+| `plugins/rails/adapters/omp/PROVENANCE.md` | public harness-core source identity, adaptation map and engine and adapter digests |
+| `plugins/rails/tests/omp-destructive-command-guard.test.mjs` | callback, cwd, process, protocol and logging tests for the optional OMP adapter |
+| `plugins/rails/tests/omp-destructive-command-guard-package.test.mjs` | relocated-package callback tests for the optional OMP adapter |
+| `plugins/rails/tests/test_omp_destructive_guard.py` | focused pytest wrappers for the optional OMP callback and relocated-package suites |
+| `plugins/rails/tests/test_destructive_guard_log_equivalence.py` | the guard log's command word: one vector table through the three deny-record writers, writer refusal, static derivation checks, mixed old and new records, and per-fixture decision equivalence against the pre-word baseline |
+| `plugins/rails/tests/test_omp_guard_install_layout.py` | verifies the two-file OMP guard install, modes, digests and policy lookup |
 | `plugins/rails/hooks/hooks.json` | the rails plugin's hook registration: the destructive-command guard and the git guard on every Bash call, exec form, onFailure block |
 | `plugins/rails/hooks/destructive-command-guard.sh` | the destructive-command guard: denies an unsafe rm, git worktree remove or symlinked redirect, or stays silent; never allows |
 | `plugins/rails/hooks/git-guard.sh` | the git guard: asks before a push to main or a force-push, checks commit style when that option is on, denies by name when it cannot judge, or stays silent; never allows |
 | `plugins/rails/tests/test_destructive_guard_suites.py` | runs every destructive-command guard suite |
 | `plugins/rails/tests/test_git_guard_suites.py` | runs every git guard suite under pytest |
 | `plugins/rails/tests/test_rails_manifest.py` | checks the plugin's manifest, the git guard's three options and the two hook entries |
+| `plugins/rails/scripts/rails-read` | the read helper, not a hook: fixed read-only gh and grep reads whose arguments are plain words |
+| `plugins/rails/tests/test_rails_read_suites.py` | runs every read helper suite under pytest |
+| `plugins/rails/tests/rails-read.test.sh` | tests of the read helper: grammar and refusals, the exact gh argv, the children's folder, PATH and environment, search resolution and exclusions, and its start |
+| `plugins/rails/tests/rails-read-hook-pin.test.sh` | tests that each read helper call gets no opinion from either guard's policy mode and that no hook names the helper |
 | `plugins/rails/tests/destructive-command-guard.test.sh` | the guard's main suite: containment, wrappers, protocol faults, reason codes, redaction |
 | `plugins/rails/tests/git-guard-carriers.test.sh` | tests of the git guard's presumptions: a push beside a construct it does not read, rule G outside plain text, the data-consumer heredoc exemption and configuration on the command line, with the source suite's rows moved here |
 | `plugins/rails/tests/git-guard-commit.test.sh` | tests of the git guard's commit style check, with the source suite's commit rows moved here |
@@ -96,6 +117,7 @@ the text itself.
 | `plugins/rails/tests/git-guard-unattended.test.sh` | tests of the git guard's dormant loop layer: the unattended deny, the owed record and the guard log |
 | `plugins/rails/tests/destructive-command-guard-carriers.test.sh` | tests, through the real hook form, of the removal-word rule: a removal word beside a code-carrying construct denies without the guard reading inside it, and a removal with none is judged as a plain top-level command |
 | `plugins/rails/tests/destructive-command-guard-cleanup-worktree.test.sh` | tests of the seat-bound cleanup-registry removal and its mutation audit |
+| `plugins/rails/tests/destructive-command-guard-cleanup-home-repo.test.sh` | tests of a cleanup-registry removal whose -C operand is a link or an unquoted leading ~/, what stays denied, and its mutation audit |
 | `plugins/rails/tests/destructive-command-guard-compound.test.sh` | tests, through the real hook form, of a redirection before the command word and of an rm in a compound command or delegated shell |
 | `plugins/rails/tests/destructive-command-guard-dependencies.test.sh` | tests that a missing program denies by name, that programs are found only in the trusted roots, the crash and signal traps, the hook entry, inherited git variables and interpreter startup state |
 | `plugins/rails/tests/destructive-command-guard-dormant.test.sh` | tests that the lane-registry layer and the guard log are dormant unarmed and deny by name when armed and broken |
@@ -140,6 +162,7 @@ the text itself.
 | `scripts/tests/test_harness_setup.py` | fixture-home tests of the harness plan, apply, remove and update script, with a hard stop and an injected exception at every step |
 | `scripts/tests/test_marketplace_manifest.py` | tests of the marketplace check (folders, manifests, expected sources, full-commit pins, tag against pin with a fake API fetch and with urllib's opener over a local transport) and of the plugin validation job |
 | `scripts/tests/test_probe_default_tier_load.py` | tests of the load probe, against a stubbed claude and git |
+| `scripts/tests/test_transcript_sources_example.py` | tests that the shipped transcript-source example loads and declares the claude source alone |
 
 ## Carve record
 
@@ -154,7 +177,6 @@ This repository was carved, without history, from an unpublished source reposito
   scripts and their test, and the commit identity workflow and script) were
   copied from the same commit; this file, `README.md`, `SECURITY.md` and
   `CHANGELOG.md` were written from templates at that commit.
-- Allowed by the scan: the public ledger repository's owner/name slug, in `ledger-vendor.pin`, `scripts/ledger-vendor-bump.py` and `scripts/tests/test_check_ledger_vendor.py` only.
 - Allowed by the scan: the person and system words under `skills/_lib/ledger/`, the public ledger tree vendored unchanged.
 - Allowed by the scan: two no-person shapes in files under `skills/_lib/ledger/`, "private home folder" (a home-folder path to a dot folder or a user folder) and "decision number"; every other path, token and private-key pattern still applies there.
 - Allowed by the scan: the one tokenized os.open of the document-root home attribute in skills/_lib/ledger/verbs/doc.py, exactly once, only when the detected source encoding is UTF-8 or UTF-8-SIG and the hostname match is exactly the root dot home token pair; another encoding, a decode or tokenize error, or ERRORTOKEN gives no allowance.

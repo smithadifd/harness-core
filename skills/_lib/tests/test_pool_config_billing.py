@@ -77,7 +77,7 @@ def write_json(path, document):
 
 
 def validate(document):
-    return pool_config.validate_document(document)
+    return pool_config.validate_document(document, retired_pool_patterns=("old-forge", "old-forge/*"))
 
 
 def assert_named_error(call, *, names, condition):
@@ -100,21 +100,32 @@ def assert_named_error(call, *, names, condition):
 # ---------------------------------------------------------------------------
 
 
-def test_every_shipped_pool_declares_a_billing_shape():
-    document = json.loads(SHIPPED_DEFAULTS.read_text(encoding="utf-8"))
-    assert document["pools"], "the shipped defaults declare no pools"
-    for pool in document["pools"]:
-        assert pool.get("billing") in ("quota", "api"), (
-            f"shipped pool {pool['id']!r} does not declare billing quota|api"
-        )
+@pytest.fixture(autouse=True)
+def isolated_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
 
 
-def test_shipped_pools_are_all_quota_and_keep_their_windows():
-    config = pool_config.load_pool_config(None)
-    assert {pool.id: pool.billing for pool in config.pools} == {
-        pool.id: "quota" for pool in config.pools
-    }
-    assert all(pool.windows for pool in config.pools)
+@pytest.fixture
+def guard(tmp_path):
+    path = tmp_path / "guard.sh"
+    path.write_text(
+        'model_retired_pool_policy() { printf \'%s\\n\' '
+        '\'{"version":1,"rules":[{"kind":"retired","patterns":["old-forge","old-forge/*"],'
+        '"refusal":"pool_config_retired_pool"}]}\'; }\n', encoding="utf-8",
+    )
+    return path
+
+
+def test_api_inventory_fixture_is_complete(guard):
+    config = pool_config.load_pool_config(
+        None, defaults_path=Path(__file__).parent / "fixtures/pool_config/one-api-pool.json",
+        model_selection_guard=guard,
+    )
+    assert config.pools_by_id["work-api"].billing == "api"
+    assert pool_config.cheapest_within_ceiling(
+        config, "work-api", pool_config.resolve_eligible_models(config, "hard_build")
+    ) == ("forge::anvil.9", "forge::anvil.8")
 
 
 # ---------------------------------------------------------------------------
@@ -363,73 +374,73 @@ def test_quota_model_with_a_price_is_refused():
 # ---------------------------------------------------------------------------
 
 
-def test_override_naming_a_default_pool_without_billing_still_validates(tmp_path):
+def test_override_naming_a_default_pool_without_billing_still_validates(tmp_path, guard):
     defaults = write_json(tmp_path / "defaults.json", api_document())
     override = write_json(
         tmp_path / "override.json",
         {"pools": [{"id": "home", "tier": "primary", "windows": ["7d", "5h"]}]},
     )
-    config = pool_config.load_pool_config(override, defaults_path=defaults)
+    config = pool_config.load_pool_config(override, defaults_path=defaults, model_selection_guard=guard)
     home = config.pools_by_id["home"]
     assert home.billing == "quota", "the merged pool must inherit billing from the defaults"
     assert home.windows == ("7d", "5h"), "the override's own fields still replace the entry"
 
 
-def test_override_naming_an_api_default_pool_without_billing_inherits_api(tmp_path):
+def test_override_naming_an_api_default_pool_without_billing_inherits_api(tmp_path, guard):
     defaults = write_json(tmp_path / "defaults.json", api_document())
     override = write_json(
         tmp_path / "override.json",
         {"pools": [{"id": "work-api", "tier": "primary", "ceiling": 4}]},
     )
-    config = pool_config.load_pool_config(override, defaults_path=defaults)
+    config = pool_config.load_pool_config(override, defaults_path=defaults, model_selection_guard=guard)
     pool = config.pools_by_id["work-api"]
     assert (pool.billing, pool.ceiling) == ("api", 4.0)
 
 
-def test_inherited_api_billing_still_refuses_windows_in_the_override(tmp_path):
+def test_inherited_api_billing_still_refuses_windows_in_the_override(tmp_path, guard):
     defaults = write_json(tmp_path / "defaults.json", api_document())
     override = write_json(
         tmp_path / "override.json",
         {"pools": [{"id": "work-api", "tier": "primary", "windows": ["7d"]}]},
     )
     assert_named_error(
-        lambda: pool_config.load_pool_config(override, defaults_path=defaults),
+        lambda: pool_config.load_pool_config(override, defaults_path=defaults, model_selection_guard=guard),
         names="'work-api'",
         condition="an override giving windows to an inherited api pool must be refused",
     )
 
 
-def test_override_may_still_restate_billing_to_change_the_shape(tmp_path):
+def test_override_may_still_restate_billing_to_change_the_shape(tmp_path, guard):
     defaults = write_json(tmp_path / "defaults.json", api_document())
     override = write_json(
         tmp_path / "override.json",
         {"pools": [{"id": "home", "tier": "primary", "billing": "quota", "windows": ["5h"]}]},
     )
-    config = pool_config.load_pool_config(override, defaults_path=defaults)
+    config = pool_config.load_pool_config(override, defaults_path=defaults, model_selection_guard=guard)
     assert config.pools_by_id["home"].windows == ("5h",)
 
 
-def test_new_pool_in_an_override_must_declare_billing(tmp_path):
+def test_new_pool_in_an_override_must_declare_billing(tmp_path, guard):
     defaults = write_json(tmp_path / "defaults.json", api_document())
     override = write_json(
         tmp_path / "override.json",
         {"pools": [{"id": "brand-new", "tier": "secondary", "windows": ["7d"]}]},
     )
     message = assert_named_error(
-        lambda: pool_config.load_pool_config(override, defaults_path=defaults),
+        lambda: pool_config.load_pool_config(override, defaults_path=defaults, model_selection_guard=guard),
         names="missing required field 'billing'",
         condition="a new pool with no billing in the merged document must be refused",
     )
     assert "'brand-new'" in message, message
 
 
-def test_merged_document_with_a_pool_missing_billing_in_the_defaults_is_refused(tmp_path):
+def test_merged_document_with_a_pool_missing_billing_in_the_defaults_is_refused(tmp_path, guard):
     document = api_document()
     del document["pools"][0]["billing"]
     defaults = write_json(tmp_path / "defaults.json", document)
     override = write_json(tmp_path / "override.json", {"version": 1})
     assert_named_error(
-        lambda: pool_config.load_pool_config(override, defaults_path=defaults),
+        lambda: pool_config.load_pool_config(override, defaults_path=defaults, model_selection_guard=guard),
         names="missing required field 'billing'",
         condition="defaults with no billing must be refused after the merge",
     )
@@ -452,3 +463,15 @@ def test_merge_documents_itself_still_replaces_the_entry_whole():
 
 
 # ---- quota regression ----------------------------------------------------------
+
+
+def test_cheapest_ties_and_exact_ceiling_keep_declared_order():
+    document = api_document()
+    document["pools"][1]["ceiling"] = 5
+    document["models"][1]["price"] = price(5)
+    document["models"][2]["price"] = price(5)
+    document["models"].append({"id": "api-over", "pool": "work-api", "price": price(6)})
+    accepted = validate(document)
+    assert pool_config.cheapest_within_ceiling(
+        accepted, "work-api", ("claude-mid", "api-over", "claude-pricey", "claude-cheap")
+    ) == ("claude-cheap", "claude-mid", "claude-pricey")

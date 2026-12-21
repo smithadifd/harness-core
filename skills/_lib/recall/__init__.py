@@ -13,9 +13,12 @@ only new or changed files are read again. There is no background job and no
 hook.
 
 Transcript tags, session folders and layouts are declared once in the
-version-1 sibling ``transcript-sources.json``. The table is loaded lazily,
-validated without following symlinks and cached for the process. Missing or
-invalid declarations refuse refresh and search before opening the index.
+version-1 ``transcript-sources.json``, which is supplied, not packaged: it is
+read from the shared configuration folder (``harness-core`` under
+``$XDG_CONFIG_HOME``, or ``$HOME/.config``). The table is loaded lazily,
+validated without following symlinks and cached for the process. A missing or
+invalid declaration refuses refresh and search before opening the index, and
+the refusal prints the code and the path it tried.
 Readers stay in code; sources may share a reader. Compatibility tag exports
 use the first declared source for that reader.
 

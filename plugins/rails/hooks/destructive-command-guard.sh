@@ -256,8 +256,9 @@ TIMEOUT_RUNNER="/usr/bin/perl"
 # never the harness's generic hook timeout.
 TIMEOUT_SECONDS=8
 ARG_ERROR=0
-# The adapter's normalized input, kept only so a denial can name its cwd in
-# the persistent guard log; empty until the input is normalized.
+# The adapter's normalized input, kept only so a denial can name its cwd and
+# its outer command word in the persistent guard log; empty until the input
+# is normalized.
 GUARD_LOG_INPUT=""
 
 while [ "$#" -gt 0 ]; do
@@ -317,7 +318,7 @@ policy_deny_dependency() {
 # non-symlinked between inspection and open, so this record never opens a
 # configured path. Stderr is the fixed audit sink; stdout remains the JSON
 # protocol. The persistent guard log below is separate: it opens its file only
-# through the no-follow writer and adds the cwd.
+# through the no-follow writer and adds the cwd and the outer command word.
 audit_record() {
   local code="$2"
   case "$code" in ''|*[!a-z_]*) code=engine_output_invalid ;; esac
@@ -333,20 +334,25 @@ redacted_log() {
 # The persistent guard log, armed only. In an attended session
 # (CLAUDE_SEAT_UNATTENDED is not 1) whose SEAT_SCRATCH is an existing absolute
 # directory, every denial this adapter emits also appends one line to
-# $SEAT_SCRATCH/guard.log. Unarmed, nothing is written anywhere. Like the
-# stderr record above, the line never holds the command or any argument text:
-# only the time, the event, the reason code, the command class and the hook
-# input's cwd. The class is a pure function of the reason code
-# (guard_log_class), never a re-parse of the command. The log fails open: a
-# failed or slow append is ignored and never changes the decision, the output
-# or the exit code. The --policy engine never writes this log; the adapter
-# does, once per denial, after the deny line is printed.
+# $SEAT_SCRATCH/guard.log. Unarmed, nothing is written anywhere. The line
+# holds only the time, the event, the reason code, the command class, the hook
+# input's cwd and the outer command word; it never holds an argument or any
+# other command text. The class is a pure function of the reason code
+# (guard_log_class), never a re-parse of the command. The word is the basename
+# of the command's first literal word, or the marker <unrecorded>
+# (guard_log_word below); nothing after that word is copied. The log fails
+# open: a failed or slow append, or a word that cannot be recovered, is ignored
+# and never changes the decision, the output or the exit code. The --policy
+# engine never writes this log; the adapter does, once per denial, after the
+# deny line is printed.
 # The persistent guard log writer (core Perl only). Arguments: BASE NAME EVENT
-# CODE CLASS CWD. BASE must be an existing absolute directory. The file is
-# opened for append with O_NOFOLLOW and O_NONBLOCK, created 0600, and written
-# only when it is a regular file, so a symlink, FIFO or directory planted at
-# the log path is never followed, waited on or written. One JSON object per
-# line with exactly the keys timestamp, event, code, class, cwd; strings are
+# CODE CLASS CWD WORD. BASE must be an existing absolute directory. WORD must
+# be <unrecorded> or a safe basename (the caller substitutes the marker for
+# anything else); any other value exits 1. The file is opened for append with
+# O_NOFOLLOW and O_NONBLOCK, created 0600, and written only when it is a
+# regular file, so a symlink, FIFO or directory planted at the log path is
+# never followed, waited on or written. One JSON object per line with exactly
+# the keys timestamp, event, code, class, cwd, word, in that order; strings are
 # escaped the way JSON.stringify escapes them. The whole append is bounded by
 # a 0.5 s alarm. Exit 0 means the line was written; any failure exits 1, and
 # the caller ignores the status.
@@ -359,8 +365,9 @@ use POSIX qw(strftime);
 use Time::HiRes ();
 $SIG{ALRM} = sub { exit 1 };
 Time::HiRes::alarm(0.5);
-my ($base, $name, $event, $code, $class, $cwd) = @ARGV;
+my ($base, $name, $event, $code, $class, $cwd, $word) = @ARGV;
 exit 1 unless defined $cwd;
+exit 1 unless defined $word && ($word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/);
 exit 1 unless $event eq "deny" && $code =~ /\A[a-z_]+\z/;
 exit 1 unless $class =~ /\A(?:git-worktree-remove|rm|redirect|other)\z/;
 exit 1 unless $name =~ /\A[a-z.]+\z/ && $base =~ m{\A/} && -d $base;
@@ -376,7 +383,8 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
   . ",\"event\":" . json_string($event)
   . ",\"code\":" . json_string($code)
   . ",\"class\":" . json_string($class)
-  . ",\"cwd\":" . json_string($cwd) . "}\n";
+  . ",\"cwd\":" . json_string($cwd)
+  . ",\"word\":" . json_string($word) . "}\n";
 sysopen(my $fh, "$base/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
 exit 1 unless -f $fh;
 my $wrote = syswrite($fh, $line);
@@ -396,8 +404,44 @@ guard_log_class() {
   esac
 }
 
+# The guard log's word, the same derivation as both OMP adapters. Only the
+# first 4096 characters of the command are read. Leading spaces, tabs and LFs
+# are skipped; the head is the run of [A-Za-z0-9_./+-] that follows, and it
+# counts only when a space, tab, LF, ;, & or | ends it inside those 4096
+# characters, or the command itself ends there. The word is the head's text
+# after its last /, at most 128 characters. Anything else gives the marker: a
+# quote, backslash, $, =, redirection, comment, group or other character at or
+# right after the head, a reserved word, a trailing /, . or .., or a head that
+# starts with - or another character outside [A-Za-z0-9_]. Nothing is dequoted,
+# expanded, case-folded or normalized, and the scan never moves past the head.
+# The jq program prints only the word or the marker, never more of the input.
+# The single-quoted jq program must retain jq's own $ variables.
+# shellcheck disable=SC2016
+GUARD_LOG_WORD_FILTER='.command as $c
+| ([($c | length), 4096] | min) as $limit
+| ($c[0:$limit] | explode) as $p
+| (first(range(0; $limit) | select($p[.] != 32 and $p[.] != 9 and $p[.] != 10)) // $limit) as $start
+| (first(range($start; $limit) | select($p[.] as $x
+    | ($x >= 65 and $x <= 90) or ($x >= 97 and $x <= 122) or ($x >= 48 and $x <= 57)
+      or $x == 95 or $x == 46 or $x == 47 or $x == 43 or $x == 45 | not)) // $limit) as $end
+| if $end < ($c | length) and ($end == $limit
+      or ($p[$end] as $x | $x == 32 or $x == 9 or $x == 10 or $x == 59 or $x == 38 or $x == 124 | not))
+  then "<unrecorded>"
+  else ($c[$start:$end] | split("/") | last // "") as $base
+    | if ($base | length) > 128 then "<unrecorded>" else $base end
+  end'
+GUARD_LOG_WORD_RE='^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$'
+
+# Prints the word for GUARD_LOG_INPUT. guard_log_append runs it only in a
+# command substitution with stderr discarded, so a fault here (a failed or
+# missing jq, an unset variable) costs only the word, never the record, the
+# decision, the output or a stderr byte.
+guard_log_word() {
+  printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j "$GUARD_LOG_WORD_FILTER"
+}
+
 guard_log_append() { # EVENT CODE
-  local cwd=""
+  local cwd="" word="<unrecorded>"
   [ "${CLAUDE_SEAT_UNATTENDED:-}" = "1" ] && return 0
   [ -x /usr/bin/perl ] || return 0
   # Armed only: an existing absolute SEAT_SCRATCH directory, read live at
@@ -409,8 +453,14 @@ guard_log_append() { # EVENT CODE
   guard_log_class "$2"
   if [ -n "$GUARD_LOG_INPUT" ] && [ -n "$JQ_BIN" ]; then
     cwd="$(printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j '.cwd' 2>/dev/null)" || cwd=""
+    word="$(guard_log_word 2>/dev/null)" || word="<unrecorded>"
   fi
-  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" </dev/null >/dev/null 2>&1 || :
+  # The writer refuses any other value, so the marker replaces it here.
+  [[ "$word" =~ $GUARD_LOG_WORD_RE ]] || word="<unrecorded>"
+  case "$word" in
+    if|then|else|elif|fi|for|while|until|do|done|case|'esac'|in|select|function|time|coproc) word="<unrecorded>" ;;
+  esac
+  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" </dev/null >/dev/null 2>&1 || :
   return 0
 }
 
@@ -2471,6 +2521,33 @@ literal_cleanup_dir() {
   printf '%s' "$resolved"
 }
 
+# The -C operand of a registered cleanup removal. It is an absolute path, or a
+# bare ~/rest whose raw word equals its dequoted word (no quote or escape: bash
+# expands only an unquoted leading ~/), with ~/ taken from this process's HOME,
+# which must be set and absolute. On the expanded string, HOME included, the
+# forbidden characters, any . or .. component, // and a trailing slash refuse
+# before anything is resolved. The directory is then resolved physically, as
+# git's own chdir does, so the operand may hold links; the caller compares the
+# registry row's stored repository with this result. The typed word is never
+# used again.
+cleanup_repo_dir() { # WORD RAW-WORD
+  local word="$1" raw="$2" home="${HOME:-}" path resolved
+  case "$word" in
+    '~/'*)
+      [ "$raw" = "$word" ] || return 1
+      case "$home" in /*) ;; *) return 1 ;; esac
+      path="$home/${word#\~/}"
+      ;;
+    /*) path="$word" ;;
+    *) return 1 ;;
+  esac
+  case "$path" in */|*//*|*[\*\?\[\]\{\}\$\`\\\~\!\;\&\|\<\>\(\)\#]*) return 1 ;; esac
+  case "/$path/" in */../*|*/./*) return 1 ;; esac
+  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 1
+  case "$resolved" in /*) ;; *) return 1 ;; esac
+  printf '%s' "$resolved"
+}
+
 cleanup_raw_path_word_matches() { # RAW DEQUOTED
   [ "$1" = "$2" ] || [ "$1" = "'$2'" ] || [ "$1" = "\"$2\"" ]
 }
@@ -2746,7 +2823,7 @@ validate_registered_cleanup_worktree_remove() {
   cleanup_git_raw_shape "$raw_segment" || return 1
   [ "${#WORDS[@]}" -eq 6 ] && [ "${WORDS[0]}" = git ] && [ "${WORDS[1]}" = -C ] \
     && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || return 1
-  repo="$(literal_cleanup_dir "${WORDS[2]}")" || return 1
+  repo="$(cleanup_repo_dir "${WORDS[2]}" "${SPLIT_RAW[2]}")" || return 1
   target="$(literal_cleanup_dir "${WORDS[5]}")" || return 1
   cleanup_registry_worktree_row "$repo" "$target" 1 || return 1
   [ "$target" != "$repo" ] || return 1
@@ -2775,6 +2852,8 @@ validate_registered_lane_remove() {
     6)
       [ "${WORDS[1]}" = "-C" ] && [ "${WORDS[3]}" = "worktree" ] && [ "${WORDS[4]}" = "remove" ] || return 1
       repo_arg="${WORDS[2]}"
+      # A ~/ operand is admitted for the cleanup registry alone and is never
+      # expanded here: it is not absolute, so this rule refuses it.
       case "$repo_arg" in /*) ;; *) return 1 ;; esac
       repo="$(canonical_dir "$repo_arg")" || return 1
       target_arg="${WORDS[5]}"
@@ -3528,6 +3607,28 @@ initialize_context() {
   CONTEXT_READY=1
 }
 
+# The one ~ a worktree removal may hold: the leading ~/ of the -C operand of
+# the exact six-word whole command `git -C ~/rest worktree remove TARGET`.
+# parse_simple_command, which the rm checks share, still refuses every other
+# ~. The command must be the whole command, and with that leading ~ removed it
+# must parse as parse_simple_command reads any command, so a ~ anywhere else
+# (in rest, in TARGET, quoted or escaped) is still refused, as is a
+# redirection, a substitution or any other word. WORDS[2] keeps the ~/rest
+# spelling: only the cleanup registry validator expands it
+# (cleanup_repo_dir); every other rule reads a word that is not absolute.
+CLEANUP_HOME_REPO_RE='^git[[:blank:]]+-C[[:blank:]]+~/'
+parse_cleanup_home_repo_command() { # SEGMENT RAW-SEGMENT
+  local segment="$1" raw_segment="$2" head
+  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] && [ "$segment" = "$raw_segment" ] || return 1
+  [[ "$segment" =~ $CLEANUP_HOME_REPO_RE ]] || return 1
+  head="${BASH_REMATCH[0]}"
+  parse_simple_command "${head%\~/}/${segment#"$head"}" || return 1
+  [ "${#WORDS[@]}" -eq 6 ] && [ "${WORDS[0]}" = git ] && [ "${WORDS[1]}" = -C ] \
+    && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || return 1
+  case "${WORDS[2]}" in /?*) ;; *) return 1 ;; esac
+  WORDS[2]="~${WORDS[2]}"
+}
+
 # Judges one segment as a possible `git worktree remove`. Returns 0 when it is
 # an explicit removal that was validated (a deny exits here), 1 when the
 # segment is not a worktree removal.
@@ -3560,6 +3661,10 @@ judge_worktree_segment() {
     # authorizations. The cleanup path checks the untouched raw segment and
     # therefore refuses every spelling except the exact six-word form.
     [ "$NORMALIZE_UNSAFE" -eq 0 ] || policy_deny unsafe_worktree_remove
+    initialize_context
+    validate_git_worktree_remove "$raw_segment" || policy_deny unsafe_worktree_remove
+    return 0
+  elif parse_cleanup_home_repo_command "$segment" "$raw_segment"; then
     initialize_context
     validate_git_worktree_remove "$raw_segment" || policy_deny unsafe_worktree_remove
     return 0

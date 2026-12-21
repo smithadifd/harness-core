@@ -1,5 +1,5 @@
 {
   "version": 1,
-  "note": "A user with only an OpenAI plan: every other pool is disabled.",
-  "disabled_pools": ["claude", "xai-grok", "google-antigravity-gemini", "google-antigravity-shared"]
+  "note": "Sparse overlay for defaults.json: only the second primary pool is enabled.",
+  "disabled_pools": ["p1", "s1", "s2"]
 }

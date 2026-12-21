@@ -56,6 +56,32 @@ def test_second_run_rereads_only_changed_files(home, tmp_path, recorder):
     assert third.files_read == []
 
 
+def test_scan_counts_include_rediscovered_retired_file(home, tmp_path, recorder):
+    project = claude_project(home / ".claude" / "projects", home / "code" / "demo")
+    retired = write_jsonl(project / "retired.jsonl", [claude_user("retained")])
+    write_jsonl(project / "unchanged.jsonl", [claude_user("unchanged")])
+    guard = Guard(home, "home")
+    conn = recall_index.open_index(tmp_path / "idx" / "recall-home.db", "home")
+    try:
+        recall_index.refresh(conn, guard, _sources(home))
+        conn.execute("UPDATE files SET source = 'retired' WHERE path = ?", (str(retired),))
+        _bump(retired, json.dumps(claude_user("not reindexed")) + "\n")
+        added = write_jsonl(project / "added.jsonl", [claude_user("new")])
+        recorder.opened.clear()
+
+        stats = recall_index.refresh(conn, guard, _sources(home))
+
+        assert stats.unknown_sources == 1
+        assert stats.files_seen == 3
+        assert len(stats.files_read) + stats.files_unchanged == stats.files_seen, (
+            "scan counts must include rediscovered retired-source files")
+        assert stats.files_read == [str(added)]
+        assert stats.files_unchanged == 2
+        assert recorder.opened == [str(added)]
+    finally:
+        conn.close()
+
+
 def test_gone_file_rows_are_deleted(home, tmp_path):
     project = claude_project(home / ".claude" / "projects", home / "code" / "demo")
     gone = write_jsonl(project / "s1.jsonl", [claude_user("gamma")])

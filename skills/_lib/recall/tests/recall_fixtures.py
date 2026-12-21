@@ -12,6 +12,29 @@ from pathlib import Path
 from recall import index as recall_index
 from recall.guard import encode
 
+# The transcript-source table as it was when the package carried it, byte for byte.
+# Tests supply it through a temporary configuration folder, as an install does.
+SOURCES_TABLE = '''{
+  "version": 1,
+  "sources": [
+    {
+      "tag": "claude",
+      "reader": "claude-jsonl",
+      "home_parts": [".claude", "projects"],
+      "layout": {"discover": "subagents-only", "folder_name": "as-is"},
+      "label": "Claude"
+    },
+    {
+      "tag": "omp",
+      "reader": "omp-jsonl",
+      "home_parts": [".omp", "agent", "sessions"],
+      "layout": {"discover": "any-jsonl", "folder_name": "absolute-encoded"},
+      "label": "OMP"
+    }
+  ]
+}
+'''
+
 
 def write_jsonl(path: Path, records: list[dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)

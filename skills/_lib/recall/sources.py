@@ -1,7 +1,14 @@
 """The single transcript-source declaration, validated lazily and cached on success.
 
-No environment or working-directory override: the table travels with this package.
-A process uses one immutable snapshot; table edits take effect in a new process.
+The table is supplied data, not a packaged file: ``transcript-sources.json`` in
+the shared configuration folder, ``${XDG_CONFIG_HOME:-$HOME/.config}/harness-core/``,
+found through ``overrides.toolkit_override_path``. Nothing is read from beside this
+package, and an absent table refuses by name (``transcript_source_table_absent``);
+``install-profiles/transcript-sources.example.json`` is a table to copy there.
+There is no working-directory override. A refusal carries the path it tried on
+``.path``; ``str()`` of the error stays the bare code.
+A process uses one immutable snapshot taken on the first successful load, and a
+failed load is never cached; table edits take effect in a new process.
 """
 from __future__ import annotations
 
@@ -13,15 +20,16 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-_TABLE = Path(__file__).with_name("transcript-sources.json")
+_TABLE_NAME = "transcript-sources.json"
 _TAG = re.compile(r"[a-z][a-z0-9-]{0,31}")
 
 
 class TranscriptSourceError(ValueError):
     """A named, fail-closed source-table refusal."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, path: Path | None = None):
         self.code = code
+        self.path = path
         super().__init__(code)
 
 
@@ -44,13 +52,29 @@ def _object(pairs):
     return result
 
 
+def _table_path() -> Path:
+    """The supplied table's path, resolved from the current environment on each call."""
+    import overrides
+
+    return overrides.toolkit_override_path(_TABLE_NAME)
+
+
 @cache
 def load_sources() -> tuple[TranscriptSource, ...]:
-    """Open only the regular, non-symlink sibling table; never invent defaults."""
+    """Open only the supplied regular, non-symlink table; never invent defaults."""
+    path = _table_path()
+    try:
+        return _parse_table(path)
+    except TranscriptSourceError as exc:
+        exc.path = path
+        raise
+
+
+def _parse_table(path: Path) -> tuple[TranscriptSource, ...]:
     from recall.extract import READERS
 
     try:
-        fd = os.open(_TABLE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise TranscriptSourceError("transcript_source_unreadable")

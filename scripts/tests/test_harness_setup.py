@@ -22,6 +22,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -1268,6 +1269,7 @@ def test_a_sigkill_at_every_apply_point_keeps_the_promise(tmp_path, pre):
         home = fresh(tmp_path, f"k{k}", pre)
         killed = apply_all(home, bin_dir, hooks={"kill_after": k})
         assert killed.rc == -signal.SIGKILL, (k, killed.rc, killed.err)
+        wait_lock_free(home)
         expected_post = post.replace(str(template).encode(), str(home).encode())
         outcomes.add(check_hard_stop_state(tmp_path, home, bin_dir, pre, expected_post, k))
     expected = {"none", "complete", "unfinished-present" if pre else "unfinished-none"}
@@ -1586,6 +1588,124 @@ def hold(home: Path) -> int:
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     return fd
+
+
+def wait_lock_free(home: Path, secs: float = 15.0) -> None:
+    lock = at(home, mod.LOCK_REL)
+    started = time.monotonic()
+    deadline = started + secs
+    while True:
+        try:
+            fd = os.open(lock, os.O_RDONLY)
+        except FileNotFoundError:
+            return
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                return
+        finally:
+            os.close(fd)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.05, remaining))
+
+    report = "holder report unavailable on this platform"
+    if sys.platform.startswith("linux") and Path("/proc").is_dir():
+        target = lock.resolve()
+        holders = []
+        try:
+            with os.scandir("/proc") as processes:
+                for process in processes:
+                    if not process.name.isdigit():
+                        continue
+                    try:
+                        with os.scandir(Path(process.path) / "fd") as descriptors:
+                            for descriptor in descriptors:
+                                try:
+                                    matches = Path(descriptor.path).resolve(strict=True) == target
+                                except (OSError, RuntimeError):
+                                    continue
+                                if matches:
+                                    break
+                            else:
+                                continue
+                        command = (Path(process.path) / "cmdline").read_bytes()
+                    except OSError:
+                        continue
+                    text = command.replace(b"\0", b" ").decode("utf-8", errors="replace").strip()
+                    holders.append(f"pid {process.name}: {text}")
+            report = "; ".join(holders) or "no readable holders found in /proc"
+        except OSError:
+            report = "holder report unavailable: /proc is unreadable"
+    raise AssertionError(
+        f"lock {lock} still held after {time.monotonic() - started:.3f} seconds "
+        f"(deadline {secs:g} seconds); {report}")
+
+
+@pytest.fixture
+def lock_holder(tmp_path):
+    home = make_home(tmp_path)
+    lock = at(home, mod.LOCK_REL)
+    marker = tmp_path / "release"
+    ready = tmp_path / "locked"
+    proc = subprocess.Popen([sys.executable, "-c", """
+import fcntl, sys, time
+from pathlib import Path
+with open(sys.argv[1], "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    Path(sys.argv[3]).touch()
+    while not Path(sys.argv[2]).exists():
+        time.sleep(0.05)
+""", str(lock), str(marker), str(ready)])
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            assert proc.poll() is None, "lock holder exited before taking the lock"
+            assert time.monotonic() < deadline, "lock holder never took the lock"
+            time.sleep(0.05)
+        yield home, proc, marker
+    finally:
+        try:
+            os.kill(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=5)
+
+
+def test_wait_lock_free_waits_for_release(lock_holder):
+    home, _proc, marker = lock_holder
+    release = threading.Timer(0.3, marker.touch)
+    release.start()
+    try:
+        started = time.monotonic()
+        wait_lock_free(home, secs=2.0)
+        assert marker.exists(), "wait_lock_free returned before the release marker"
+        assert time.monotonic() - started < 2.0, "wait_lock_free exceeded its deadline"
+        fd = hold(home)
+        os.close(fd)
+    finally:
+        release.cancel()
+        release.join()
+
+
+def test_wait_lock_free_names_holder_at_deadline(lock_holder):
+    home, proc, _marker = lock_holder
+    lock = at(home, mod.LOCK_REL)
+    with pytest.raises(AssertionError) as caught:
+        wait_lock_free(home, secs=0.5)
+    text = str(caught.value)
+    assert str(lock) in text
+    assert "0.5 seconds" in text
+    if sys.platform.startswith("linux") and Path("/proc").is_dir():
+        assert f"pid {proc.pid}:" in text
+        assert str(lock) in text.split(f"pid {proc.pid}:", 1)[1]
+    else:
+        assert "holder report unavailable on this platform" in text
 
 
 @pytest.mark.parametrize("verb", ["apply", "remove", "update"])
