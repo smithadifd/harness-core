@@ -82,6 +82,10 @@ the text itself.
 | `plugins/rails/tests/test_destructive_guard_suites.py` | runs every destructive-command guard suite |
 | `plugins/rails/tests/test_git_guard_suites.py` | runs every git guard suite under pytest |
 | `plugins/rails/tests/test_rails_manifest.py` | checks the plugin's manifest, the git guard's three options and the two hook entries |
+| `plugins/rails/tests/command_position_inventory.py` | evidence-only command-position inventory: immutable inputs, exact-byte expectations, expanded fixture observations, head-plus-patch copies and live hash checks |
+| `plugins/rails/tests/test_command_position_inventory.py` | checks inventory grammar, conflicting expectations, immutable/live bindings, every copy attempt, receipt publication and first-denial precedence |
+| `plugins/rails/tests/fixtures/destructive-command-guard/INVENTORY.md` | the B0 authored matrix and evidence grammar, execution boundary and concurrency contract |
+| `plugins/rails/tests/fixtures/destructive-command-guard/command-position.jsonl` | exact five probes and supplied regression bytes, required decisions and separate historical candidate observations |
 | `plugins/rails/tests/destructive-command-guard.test.sh` | the guard's main suite: containment, wrappers, protocol faults, reason codes, redaction |
 | `plugins/rails/tests/git-guard-carriers.test.sh` | tests of the git guard's presumptions: a push beside a construct it does not read, rule G outside plain text, the data-consumer heredoc exemption and configuration on the command line, with the source suite's rows moved here |
 | `plugins/rails/tests/git-guard-commit.test.sh` | tests of the git guard's commit style check, with the source suite's commit rows moved here |
