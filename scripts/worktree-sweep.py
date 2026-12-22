@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """Register seat-created worktrees and print policy-approved removal plans.
 
+``create`` persists intent before a synchronous local Git add, then observes
+and binds the generation. ``verify-registration`` verifies exact ownership;
+both print one cleanup_registration JSON object or exit 2. ``validate-state``
+checks the private store without recovery or output. Creation JSONL v1:
+one immutable request per UUID, intent -> observed -> bound or explicit
+legacy-observed -> bound, with failed observations retained. Only the
+creating owner may explicitly adopt an unobserved intent as legacy-observed
+or close it as abandoned on proven absence. Correcting a failed add closes
+the absent attempt before a fresh intent. Neither action removes data.
+
 ``register`` records a linked checkout. ``--adopt-legacy`` also requires
 cleanliness, recoverability and approval of the prospective registry row.
 ``transfer`` copies predecessor claims regardless of location, preserving
@@ -76,6 +86,7 @@ LIFECYCLE_BASENAME = "seat-lifecycle.tsv"
 LIFECYCLE_FIELDS = 13
 JOURNAL = "cleanup-registry-txn.json"
 OUTCOMES = "cleanup-transitions.jsonl"
+CREATIONS = "cleanup-creations.jsonl"
 REMOVALS = "cleanup-removals.jsonl"
 RESERVATION = "cleanup-removal-pending.json"
 EVENTS = ("builder-handback", "pr-merge", "abandon", "seat-retire", "lane-close")
@@ -166,7 +177,7 @@ def reject_pending(registry):
     raise Refused("recovery_required: pending registry transaction")
 
 
-def read_registry(registry: str) -> list[tuple[str, str, str, str, str, str]]:
+def plan_snapshot(registry):
     try:
         descriptor = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
@@ -174,50 +185,515 @@ def read_registry(registry: str) -> list[tuple[str, str, str, str, str, str]]:
     try:
         lock_registry(descriptor, fcntl.LOCK_SH, registry)
         check_reader(registry, descriptor)
-        return parse_transfer_registry(read_descriptor(descriptor, registry), registry)
+        rows = parse_transfer_registry(read_descriptor(descriptor, registry), registry)
+        forwarded = {}
+        chains, claims = creation_state(stream_text(registry, CREATIONS), stream_text(registry, OUTCOMES), forwarded)
+        log = Log(registry)
+        check_reader(registry, descriptor)
+        return rows, chains, claims, forwarded, log
     except (OSError, UnicodeError) as exc:
         raise Refused(f"cannot read registry: {exc}") from exc
     finally:
         os.close(descriptor)
 
 
+def stamp():
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def check_attempt(value):
+    require(isinstance(value, str) and str(uuid.UUID(value)) == value, "invalid creation UUID")
+
+
+def file_identity(path, *, regular=False):
+    info = os.lstat(path)
+    require((stat.S_ISREG if regular else stat.S_ISDIR)(info.st_mode)
+            and os.path.realpath(path) == str(path), "identity_unverified")
+    birth = getattr(info, "st_birthtime_ns", None)
+    if birth is None and hasattr(info, "st_birthtime"):
+        birth = int(info.st_birthtime * 1_000_000_000)
+    return dict(path=str(path), device=info.st_dev, inode=info.st_ino, birth=birth)
+
+
+def check_file(value):
+    shape(value, "path device inode birth")
+    canonical(value["path"])
+    require(type(value["device"]) is int and type(value["inode"]) is int
+            and value["inode"] > 0 and (value["birth"] is None or type(value["birth"]) is int))
+
+
+def destination(path):
+    ancestor = Path(path).parent
+    while not exists(ancestor):
+        ancestor = ancestor.parent
+    return dict(ancestor=file_identity(ancestor), relative=list(Path(path).relative_to(ancestor).parts))
+
+
+def live_identity(row):
+    path = row[1]
+    g = generation_of(row, {"root": path}, None, None)
+    result = {}
+    for key in ("common", "checkout", "admin"):
+        name, dev, ino = g[key]
+        value = file_identity(name)
+        require((value["device"], value["inode"]) == (dev, ino), "identity_changed")
+        result[key] = value
+    gitfile = Path(path) / ".git"
+    admin = Path(g["admin"][0])
+    backlink = (admin / "gitdir").read_text(encoding="utf-8").removesuffix("\n")
+    require(os.path.normpath(admin / backlink) == str(gitfile), "identity_changed")
+    return dict(result, gitfile=file_identity(gitfile, regular=True), admin_backlink=str(gitfile))
+
+
+def parse_creations(text):
+    """Closed v1 records. Only event, at, reason and the first observation may change."""
+    require(not text or text.endswith("\n"), "torn creation record")
+    chains = {}
+    for line in text.split("\n")[:-1]:
+        item = strict_json(line)
+        shape(item, "version attempt event claim request repository destination identity reason at")
+        attempt, row, event = item["attempt"], item["claim"], item["event"]
+        check_attempt(attempt)
+        validate_tuple(row)
+        require(row[2] == "worktree" and isinstance(item["at"], str) and STAMP.fullmatch(item["at"]))
+        label(row[3])
+        request, dest = item["request"], item["destination"]
+        shape(request, "branch base new_branch")
+        require(type(request["new_branch"]) is bool and isinstance(request["branch"], str)
+                and field(request["branch"], "branch") and isinstance(request["base"], str)
+                and OID.fullmatch(request["base"]))
+        check_file(item["repository"])
+        shape(dest, "ancestor relative")
+        check_file(dest["ancestor"])
+        parts = dest["relative"]
+        require(isinstance(parts, list) and parts and all(isinstance(p, str) and p not in ("", ".", "..")
+                and "/" not in p for p in parts)
+                and os.path.join(dest["ancestor"]["path"], *parts) == row[1])
+        identity = item["identity"]
+        if identity is not None:
+            shape(identity, "common checkout admin gitfile admin_backlink")
+            for key in ("common", "checkout", "admin", "gitfile"):
+                check_file(identity[key])
+            require(identity["common"] == item["repository"] and identity["checkout"]["path"] == row[1]
+                    and Path(identity["admin"]["path"]).parent == Path(item["repository"]["path"]) / "worktrees"
+                    and identity["admin_backlink"] == identity["gitfile"]["path"] == row[1] + "/.git")
+        chain = chains.setdefault(attempt, [])
+        if not chain:
+            require((event == "intent" and identity is None and item["at"] == row[5])
+                    or (event == "legacy-observed" and identity is not None and not request["new_branch"]))
+        else:
+            previous = chain[-1]
+            require(previous["event"] not in ("bound", "abandoned") and all(item[k] == previous[k] for k in
+                    ("claim", "request", "repository", "destination")), "invalid creation transition")
+            if event == "abandoned":
+                require(previous["identity"] is None and identity is None)
+            elif event in ("observed", "legacy-observed"):
+                require(previous["identity"] is None and identity is not None)
+            else:
+                require((event == "failed" or event == "bound" and identity is not None)
+                        and identity == previous["identity"])
+        if event == "failed":
+            require(item["reason"] in ("git_add_failed", "creation_unbound", "identity_unverified",
+                                       "identity_changed", "persistence_failed"))
+        else:
+            require(item["reason"] is None)
+        chain.append(item)
+    return chains
+
+
+def transferred_out(row, forwarded, log):
+    """The exact local claim is fenced, even without creation or context history."""
+    return tuple(row) in forwarded or bool(log.link(row, "source"))
+
+
+def creation_state(text, transitions, forwarded=None):
+    attempts = parse_creations(text)
+    associations = {}
+    discharged = set()
+    for outcome in validate_outcomes(transitions):
+        if outcome["state"] == "forwarded" and forwarded is not None:
+            forwarded[tuple(outcome["source"])] = outcome["target_registry"]
+        link = outcome.get("creation")
+        if link:
+            chain = attempts.get(link["attempt"])
+            require(chain and chain[0]["claim"][:3] == link["source_claim"][:3], "creation_unbound")
+            if outcome["state"] == "forwarded":
+                require(link["source_claim"] == associations.get(link["attempt"], chain[0]["claim"]),
+                        "creation_unbound")
+                continue
+            # A retained transfer predates any later explicit adoption.
+            if outcome["state"] == "retained":
+                require(chain[0]["event"] == "intent" and
+                        (chain[-1]["event"] != "bound" or any(e["event"] == "legacy-observed" for e in chain)),
+                        "invalid creation transition")
+            else:
+                require(chain[-1]["event"] == "bound", "invalid creation transition")
+            associations[link["attempt"]] = link["target_claim"]
+        if outcome["state"] == "gone":
+            for claim in (outcome["source"], outcome["target"]):
+                if claim:
+                    discharged.add(tuple(claim))
+    chains, claims = {}, {}
+    for attempt, chain in attempts.items():
+        if chain[-1]["event"] == "abandoned":
+            continue
+        row = associations.get(attempt, chain[0]["claim"])
+        if tuple(row) in discharged and chain[-1]["event"] == "bound":
+            continue
+        require(row[1] not in chains, "duplicate creation path")
+        chains[row[1]], claims[row[1]] = chain, row
+    return chains, claims
+
+
+def carry_creations(src, dst, outcomes, rows, successor):
+    additions = []
+    for item in outcomes:
+        item.pop("creation", None)
+        source = item["source"]
+        path = source[1]
+        chain = src.chains.get(path)
+        if not chain or item["state"] not in (*CARRIED, "retained"):
+            continue
+        if item["state"] == "retained":
+            if chain[-1]["event"] == "bound":
+                continue
+            target = (*source[:3], successor, *source[4:])
+        else:
+            target = rows[path]
+        item["creation"] = dict(attempt=chain[0]["attempt"], source_claim=source, target_claim=target)
+        if path not in dst.chains:
+            additions.extend(json.dumps(event) + "\n" for event in chain)
+    return "".join(additions)
+
+
+def verify_identity(event, *, initial=False, adopting=False):
+    row, request = event["claim"], event["request"]
+    ancestor = event["destination"]["ancestor"]
+    require(file_identity(ancestor["path"]) == ancestor, "identity_changed")
+    require(live_identity(row) == event["identity"], "identity_changed")
+    if initial:
+        require(branch_head(row[1]) == (request["branch"], request["base"]), "identity_changed")
+        if adopting or event["event"] != "legacy-observed":
+            require(not report_git(row[1], "status", "--porcelain=v1", "-z", "--untracked-files=all"),
+                    "identity_changed")
+
+
+def managed_reason(row, chains, claims):
+    chain = chains.get(row[1])
+    if not chain:
+        return None
+    if chain[-1]["event"] != "bound" or claims[row[1]] != list(row):
+        return "creation_unbound"
+    try:
+        verify_identity(chain[-1])
+    except (OSError, ValueError, ProbeFailed):
+        return "identity_changed"
+    return None
+
+
+def private_directory(path):
+    require(path.resolve() == path, "noncanonical registry directory")
+    if not exists(path):
+        if not exists(path.parent):
+            private_directory(path.parent)
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        sync_directory(path.parent)
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o700, "untrusted registry directory")
+
+
+def initialize_registry(path):
+    private_directory(path.parent)
+    if exists(path):
+        return
+    reject_pending(path)
+    require(not any(exists(path.with_name(k)) for k in (CREATIONS, REMOVALS, OUTCOMES)),
+            "missing registry")
+    # Publish only a complete header. Never replace an existing lock inode.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write((HEADER + "\n").encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+    try:
+        os.link(stream.name, path)
+    except FileExistsError:
+        pass
+    finally:
+        os.unlink(stream.name)
+    sync_directory(path.parent)
+
+
+@contextmanager
+def registration_store(registry, mutate, *, recover=False):
+    path = Path(canonical(registry))
+    require(path.name == REGISTRY_BASENAME and path.resolve() == path, "noncanonical registry")
+    if mutate:
+        initialize_registry(path)
+    with ExitStack() as stack:
+        store = Registry(str(path), "registration", stack, readonly=not mutate)
+        lock_registry(store.files[REGISTRY_BASENAME], fcntl.LOCK_EX if mutate else fcntl.LOCK_SH, registry)
+        store.load(readonly=not recover)
+        reject_reservation(path)
+        store.log = Log(path)
+        roots = stream_text(path, INHERITED_ROOTS_BASENAME)
+        require(parse_inherited_roots(roots) is not None)
+        metadata = {k: inode(path.with_name(k).lstat()) for k in
+                    (CREATIONS, OUTCOMES, REMOVALS, INHERITED_ROOTS_BASENAME) if exists(path.with_name(k))}
+        store.check_snapshot()
+        yield store
+        store.check_snapshot()
+        require(all(inode(path.with_name(k).lstat()) == value for k, value in metadata.items())
+                and stream_text(path, INHERITED_ROOTS_BASENAME) == roots, "identity_changed")
+        require(stream_text(path, CREATIONS) == store.births and stream_text(path, OUTCOMES) == store.transitions
+                and stream_text(path) == store.log.text, "identity_changed")
+        reject_pending(path)
+
+
+def branch_head(path):
+    branch = report_git(path, "symbolic-ref", "-q", "HEAD", allowed=(0, 1)).rstrip("\n")
+    return (branch.removeprefix("refs/heads/") or "HEAD",
+            report_git(path, "rev-parse", "--verify", "HEAD").rstrip("\n"))
+
+
+def creation_root(row, request, repository, identity=None):
+    return dict(version=1, attempt=str(uuid.uuid4()), claim=list(row), request=request,
+                repository=repository, destination=destination(row[1]), identity=identity,
+                event="legacy-observed" if identity else "intent", reason=None,
+                at=stamp() if identity else row[5])
+
+
+def persist_intent(store, event):
+    fd = store.creation_file()
+    store.check_snapshot()
+    require(read_descriptor(fd, CREATIONS) == store.births, "identity_changed")
+    payload = json.dumps(event) + "\n"
+    creation_state(store.births + payload, store.transitions)
+    append_block(fd, payload.encode(), CREATIONS)
+    os.fsync(fd)
+    sync_directory(store.path.parent)
+    store.births += payload
+
+
+def bind_creation(store, event, *, legacy=False, existing=False):
+    """Journal v3: append a bound event and its exact guard row as one unit."""
+    row = event["claim"]
+    adopting = legacy and row[1] in store.chains
+    if adopting:
+        row = store.claims[row[1]]
+    verify_identity(event, initial=True, adopting=adopting)
+    fd = store.creation_file()
+    births = store.births + (json.dumps(event) + "\n" if legacy else "")
+    births += json.dumps(dict(event, event="bound", at=stamp(), reason=None)) + "\n"
+    chains, claims = creation_state(births, store.transitions)
+    require(row[1] in chains and claims[row[1]] == row, "creation_unbound")
+    text = store.text
+    if not existing:
+        text += ("" if text.endswith("\n") else "\n") + "\t".join(row) + "\n"
+    images = {}
+    for key, before, after in ((CREATIONS, store.births, births), (REGISTRY_BASENAME, store.text, text)):
+        descriptor = store.files[key]
+        require(read_descriptor(descriptor, key) == before, "identity_changed")
+        images[key] = dict(inode=inode(os.fstat(descriptor)), before=before, after=after,
+                           old_hash=digest(before), new_hash=digest(after))
+    journal = dict(version=3, state="prepared", transaction=event["attempt"], registry=str(store.path),
+                   directory=store.directory, files=images)
+    store.check_snapshot()
+    reject_pending(store.path)
+    publish_journal(store.journal, journal)
+    for key, image in images.items():
+        store.verify()
+        require(read_descriptor(store.files[key], key) == image["before"], "identity_changed")
+        if image["before"] != image["after"]:
+            write_image(store.files[key], image["before"].encode(), image["after"].encode(), key)
+    verify_identity(event, initial=True, adopting=adopting)
+    store.verify()
+    require(read_descriptor(fd, CREATIONS) == births
+            and read_descriptor(store.files[REGISTRY_BASENAME], REGISTRY_BASENAME) == text, "identity_changed")
+    journal["state"] = "committed"
+    publish_journal(store.journal, journal)
+    store.finish()
+    store.text, store.births = text, births
+
+
+def pending_owner(store, owner):
+    path = owner[1]
+    event = store.chains[path][-1]
+    require(event["identity"] is None and not any(r[1] == path for r in store.rows), "creation_unbound")
+    claim = store.claims[path]
+    require(claim[:5] == list(owner), "owner_mismatch")
+    require(not transferred_out(claim, store.forwarded, store.log), "owner_mismatch")
+    return event
+
+
+def abandon_absent(store, event):
+    repo, path = event["claim"][:2]
+    common, registrations = inventory(repo)
+    require(path not in registrations and not exists(path), "creation_unbound")
+    require(file_identity(common[0]) == event["repository"] and destination(path) == event["destination"]
+            and [event["repository"]["device"], event["repository"]["inode"]] == common[1:],
+            "identity_changed")
+    persist_intent(store, dict(event, event="abandoned", at=stamp(), reason=None))
+
+
+def register_observation(args, repo, path, observation=None, created=None, pending=None):
+    owner = (repo, path, "worktree", seat_label(args.seat, "seat"), field(args.row, "row"))
+    with registration_store(args.registry, True) as store:
+        prior = next((r for r in store.rows if r[1] == path), None)
+        if prior:
+            require(args.adopt_legacy, "duplicate path")
+            if prior[:5] != owner:
+                print(f"refused {path}: already registered with different ownership", flush=True)
+                return 0
+            require(not transferred_out(prior, store.forwarded, store.log), "owner_mismatch")
+        if pending:
+            require(path in store.chains and pending_owner(store, owner) == pending, "creation_unbound")
+            event = dict(pending, event="legacy-observed", at=stamp(), identity=observation, reason=None)
+            bind_creation(store, event, legacy=True)
+        elif path in store.chains:
+            require(prior and not managed_reason(prior, store.chains, store.claims), "creation_unbound")
+        else:
+            identity = live_identity(owner)
+            require(observation is None or identity == observation, "identity_changed")
+            branch, base = branch_head(path)
+            row = prior or (*owner, created or stamp())
+            event = creation_root(row, dict(branch=branch, base=base, new_branch=False),
+                                  identity["common"], identity)
+            bind_creation(store, event, legacy=True, existing=bool(prior))
+    if args.adopt_legacy:
+        print(f"adopted {path}" + (": already registered" if prior else ""), flush=True)
+    return 0
+
+
+def run_add(row, request):
+    # A synchronous waiter keeps the same flock alive even if our caller
+    # kills this process mid-add. Neither Git nor hooks inherit descriptors.
+    repo, path = row[:2]
+    branch = request["branch"]
+    args = (["-b", branch, "--", path, request["base"]] if request["new_branch"]
+            else ["--", path, branch])
+    pid = os.fork()
+    if pid == 0:
+        try:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+            result = subprocess.run(["git", "-C", repo, "worktree", "add", *args],
+                                    capture_output=True, env=env, close_fds=True)
+            os._exit(int(result.returncode != 0))
+        finally:
+            os._exit(2)
+    return os.waitpid(pid, 0)[1] == 0
+
+
+def create_or_resume(store, args, owner, chain):
+    repo, path = owner[:2]
+    if chain:
+        event = chain[-1]
+        require(event["claim"][:5] == list(owner), "owner_mismatch")
+        require(store.claims[path] == event["claim"], "owner_mismatch")
+        require(not transferred_out(event["claim"], store.forwarded, store.log), "owner_mismatch")
+        # A completed add pins its own initial HEAD. Its base ref may have
+        # moved while the binding transaction was interrupted.
+        if event["identity"]:
+            require(event["request"]["branch"] == args.branch and
+                    event["request"]["new_branch"] == (args.new_branch is not None), "owner_mismatch")
+            bind_creation(store, event)
+            return event, False
+    common, registrations = inventory(repo)
+    require(not exists(path) and path not in registrations, "creation_unbound")
+    repository = file_identity(common[0])
+    require([repository["device"], repository["inode"]] == common[1:], "identity_changed")
+    branch = field(args.branch, "branch")
+    require(not branch.startswith("-") and branch != "HEAD", "invalid branch")
+    report_git(repo, "check-ref-format", "refs/heads/" + branch)
+    base = args.new_branch if args.new_branch is not None else "refs/heads/" + branch
+    oid = report_git(repo, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").strip()
+    request = dict(branch=branch, base=oid, new_branch=args.new_branch is not None)
+    if chain and event["reason"] == "git_add_failed" and event["request"] != request:
+        abandon_absent(store, event)
+        chain = None
+    if not chain:
+        event = creation_root((*owner, stamp()), request, repository)
+        persist_intent(store, event)
+    else:
+        require(event["request"] == request and event["repository"] == repository, "identity_changed")
+        os.fsync(store.creation_file(recovering=True))
+        sync_directory(store.path.parent)
+    current, registrations = inventory(repo)
+    require(current == common and path not in registrations, "creation_unbound")
+    store.check_snapshot()
+    require(destination(path) == event["destination"] and not exists(path)
+            and file_identity(common[0]) == repository, "identity_changed")
+    row = event["claim"]
+    reason = "git_add_failed"
+    try:
+        require(run_add(row, request), reason)
+        reason = "identity_unverified"
+        identity = live_identity(row)
+        observed = dict(event, event="observed", at=stamp(), identity=identity, reason=None)
+        reason = "identity_changed"
+        verify_identity(observed, initial=True)
+    except (OSError, ValueError, ProbeFailed, subprocess.SubprocessError):
+        try:
+            persist_intent(store, dict(event, event="failed", at=stamp(), reason=reason))
+        except (OSError, ValueError) as exc:
+            raise Refused(f"persistence_failed: {exc}") from exc
+        raise
+    fd = store.creation_file()
+    require(read_descriptor(fd, CREATIONS) == store.births, "identity_changed")
+    text = store.births + json.dumps(observed) + "\n"
+    write_image(fd, store.births.encode(), text.encode(), CREATIONS)
+    store.births = text
+    bind_creation(store, observed)
+    return observed, True
+
+
+def registration_command(args):
+    creating = args.command == "create"
+    if args.command != "validate-state":
+        repo, path = canonical(args.repo), canonical(args.path)
+        require(os.path.realpath(repo) == repo and os.path.realpath(path) == path
+                and not under(args.registry, path), "noncanonical destination")
+        owner = (repo, path, "worktree", seat_label(args.seat, "seat"), field(args.row, "row"))
+    with registration_store(args.registry, creating, recover=creating) as store:
+        indexed = {r[1]: list(r) for r in store.rows}
+        for name, chain in store.chains.items():
+            expected = store.claims[name] if chain[-1]["event"] == "bound" else None
+            require(indexed.get(name) == expected, "creation_unbound")
+        if args.command == "validate-state":
+            return 0
+        row = next((r for r in store.rows if r[1] == path), None)
+        chain = store.chains.get(path)
+        created = False
+        if row:
+            require(row[:5] == owner, "owner_mismatch")
+            require(chain and not managed_reason(row, store.chains, store.claims), "creation_unbound")
+            require(not transferred_out(row, store.forwarded, store.log), "owner_mismatch")
+            if creating:
+                require(branch_head(path)[0] == args.branch, "identity_changed")
+            event = next((item for item in chain if item["event"] == "legacy-observed"), chain[0])
+        else:
+            require(creating and (not chain or chain[-1]["event"] != "bound"), "creation_unbound")
+            event, created = create_or_resume(store, args, owner, chain)
+            row = event["claim"]
+        provenance = "observed-legacy" if event["event"] == "legacy-observed" else "created"
+        result = dict(version=1, attempt=event["attempt"], claim=row, created_this_call=created,
+                      provenance=provenance)
+    print("cleanup_registration:", json.dumps(result))
+    return 0
+
+
 def register(args: argparse.Namespace) -> int:
-    registry = registry_path(args.registry)
-    root = os.path.dirname(registry)
-    os.makedirs(root, mode=0o700, exist_ok=True)
-    if os.path.islink(root) or os.path.islink(registry):
-        raise Refused("registry and its directory must not be symlinks")
-    os.chmod(root, 0o700)
     repo = absolute_real(args.repo, "repo")
     path = absolute_real(args.path, "path")
-    seat = field(args.seat, "seat")
-    row = field(args.row, "row")
     if args.kind != "worktree":
         raise Refused("kind must be worktree")
     if not is_linked_worktree(repo, path):
         raise Refused("worktree path is not a linked worktree of repo")
-    created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if not os.path.exists(registry):
-        reject_pending(registry)
-    descriptor = os.open(
-        registry, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
-    )
-    try:
-        lock_registry(descriptor, fcntl.LOCK_EX, registry)
-        check_reader(registry, descriptor)
-        os.fchmod(descriptor, 0o600)
-        existing = read_descriptor(descriptor, registry)
-        prior = parse_transfer_registry(existing or HEADER, registry)
-        if any(item[1] == path for item in prior):
-            raise Refused("duplicate path")
-        prefix = "" if existing.endswith("\n") or not existing else "\n"
-        if not existing:
-            prefix = HEADER + "\n"
-        record = "\t".join((repo, path, "worktree", seat, row, created)) + "\n"
-        append_block(descriptor, (prefix + record).encode(), registry)
-    finally:
-        os.close(descriptor)
-    return 0
+    return register_observation(args, repo, path)
 
 
 def gh_rows(repo, branch, state, fields, repository=None):
@@ -681,10 +1157,8 @@ def legacy_adoption_reason(repo: str, path: str, registry=None) -> str | None:
 
 
 def adopt_legacy(args: argparse.Namespace) -> int:
-    registry = registry_path(args.registry)
-    reject_reservation(registry)
-    if os.path.lexists(Path(registry).with_name(JOURNAL)):
-        read_registry(registry)
+    registry = canonical(args.registry)
+    reject_pending(registry)
     repo = absolute_real(args.repo, "repo")
     path = absolute_real(args.path, "path")
     seat = field(args.seat, "seat")
@@ -692,38 +1166,37 @@ def adopt_legacy(args: argparse.Namespace) -> int:
     if args.kind != "worktree":
         raise Refused("kind must be worktree")
 
+    pending = None
+    if exists(registry) and not exists(path):
+        with registration_store(registry, True) as store:
+            if path in store.chains and store.chains[path][-1]["identity"] is None:
+                pending = pending_owner(store, (repo, path, "worktree", seat, row))
+                abandon_absent(store, pending)
+        if pending:
+            print(f"abandoned {path}", flush=True)
+            return 0
+
     reason = legacy_adoption_reason(repo, path, registry)
     if reason is not None:
         print(f"refused {path}: {reason}", flush=True)
         return 0
 
     root = os.path.dirname(registry)
-    os.makedirs(root, mode=0o700, exist_ok=True)
-    if os.path.islink(root) or os.path.islink(registry):
-        raise Refused("registry and its directory must not be symlinks")
-    os.chmod(root, 0o700)
+    private_directory(Path(root))
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     record = "\t".join((repo, path, "worktree", seat, row, created)) + "\n"
 
-    try:
-        descriptor = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        existing = ""
-    else:
-        try:
-            lock_registry(descriptor, fcntl.LOCK_SH, registry)
-            check_reader(registry, descriptor)
-            existing = read_descriptor(descriptor, registry)
-        finally:
-            os.close(descriptor)
-    prior = parse_transfer_registry(existing or HEADER, registry)
-    matches = [item for item in prior if item[1] == path]
-    if matches:
-        if matches[0][:5] == (repo, path, "worktree", seat, row):
-            print(f"adopted {path}: already registered", flush=True)
-        else:
-            print(f"refused {path}: already registered with different ownership", flush=True)
-        return 0
+    observation = live_identity((repo, path))
+    existing = ""
+    if exists(registry):
+        with registration_store(registry, False) as store:
+            existing = store.text
+            prior = next((r for r in store.rows if r[1] == path), None)
+            if path in store.chains and store.chains[path][-1]["event"] != "bound":
+                pending = pending_owner(store, (repo, path, "worktree", seat, row))
+                record = "\t".join(store.claims[path]) + "\n"
+        if prior:
+            return register_observation(args, repo, path, observation)
 
     prospective = existing or HEADER + "\n"
     prefix = "" if prospective.endswith("\n") else "\n"
@@ -736,10 +1209,7 @@ def adopt_legacy(args: argparse.Namespace) -> int:
             0o600,
         )
         try:
-            os.write(
-                candidate_descriptor,
-                (prospective + prefix + record).encode("utf-8"),
-            )
+            append_block(candidate_descriptor, (prospective + prefix + record).encode(), candidate_registry)
         finally:
             os.close(candidate_descriptor)
 
@@ -751,35 +1221,7 @@ def adopt_legacy(args: argparse.Namespace) -> int:
             print(f"refused {path}: {reason}", flush=True)
             return 0
 
-        if not os.path.exists(registry):
-            reject_pending(registry)
-        descriptor = os.open(
-            registry, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
-        )
-        try:
-            lock_registry(descriptor, fcntl.LOCK_EX, registry)
-            check_reader(registry, descriptor)
-            os.fchmod(descriptor, 0o600)
-            current = read_descriptor(descriptor, registry)
-            current_prior = parse_transfer_registry(current or HEADER, registry)
-            current_matches = [item for item in current_prior if item[1] == path]
-            if current_matches:
-                if current_matches[0][:5] == (repo, path, "worktree", seat, row):
-                    print(f"adopted {path}: already registered", flush=True)
-                else:
-                    print(
-                        f"refused {path}: already registered with different ownership",
-                        flush=True,
-                    )
-                return 0
-            current_prefix = "" if current.endswith("\n") or not current else "\n"
-            if not current:
-                current_prefix = HEADER + "\n"
-            append_block(descriptor, (current_prefix + record).encode(), registry)
-        finally:
-            os.close(descriptor)
-    print(f"adopted {path}", flush=True)
-    return 0
+        return register_observation(args, repo, path, observation, created, pending)
 
 
 def seat_label(value: str, role: str) -> str:
@@ -1188,7 +1630,10 @@ def inventory(repo):
         path = record.partition("\0")[0].removeprefix("worktree ")
         if not record.startswith("worktree ") or not os.path.isabs(path):
             raise ProbeFailed("invalid inventory")
-        registrations[os.path.realpath(path)] = []
+        canonical_path = os.path.realpath(path)
+        if canonical_path in registrations:
+            raise ProbeFailed("duplicate inventory entry")
+        registrations[canonical_path] = []
     admins = Path(common) / "worktrees"
     try:
         directory_id(admins)
@@ -1271,7 +1716,7 @@ def observe(row, volumes, cache):
 
 CARRIED = ("carried", "held", "reseated")
 CONFLICTS = ("repository_mismatch", "kind_mismatch", "owner_mismatch",
-             "predecessor_row_mismatch", "retirement_unproven", "identity_changed")
+             "predecessor_row_mismatch", "retirement_unproven", "identity_changed", "generation_mismatch")
 PENDING = ("volume_unverified", "absence_unverified", "inventory_unknown", "git_metadata_remaining")
 
 
@@ -1310,7 +1755,20 @@ def validate_outcomes(text):
     seen = set()
     for line in text.split("\n")[:-1]:
         item = strict_json(line)
-        shape(item, "version transaction source target state reason evidence")
+        linked = isinstance(item, dict) and "creation" in item
+        outgoing = isinstance(item, dict) and item.get("state") == "forwarded"
+        shape(item, "version transaction source target state reason evidence" + (" creation" if linked else "")
+              + (" target_registry" if outgoing else ""))
+        if linked:
+            link = item["creation"]
+            shape(link, "attempt source_claim target_claim")
+            validate_tuple(link["source_claim"])
+            check_attempt(link["attempt"])
+            validate_tuple(link["target_claim"])
+            if outgoing:
+                require(item["target"] == link["target_claim"])
+            require(link["source_claim"] == item["source"] and (outgoing or item["state"] in (*CARRIED, "retained"))
+                    and link["target_claim"][:3] == item["source"][:3])
         tx, row, target = item["transaction"], item["source"], item["target"]
         require(isinstance(tx, str) and re.fullmatch("[0-9a-f]{32}", tx))
         validate_tuple(row)
@@ -1319,8 +1777,12 @@ def validate_outcomes(text):
         if target is not None:
             validate_tuple(target)
             require(row[1] == target[1])
+        if outgoing:
+            canonical(item["target_registry"])
+            require(target and target[:3] == row[:3])
         state, reason = item["state"], item["reason"]
         require((state == "gone" and reason == "verified_absent")
+                or (outgoing and reason == "owner_mismatch")
                 or (state == "conflict" and reason in CONFLICTS)
                 or (state in (*CARRIED, "retained") and reason in (*PENDING, "identity_changed")))
         e = item["evidence"]
@@ -1377,13 +1839,13 @@ def write_image(fd, before, after, name):
 class Registry:
     """One registry transaction. All descriptors live until both seats finish."""
 
-    def __init__(self, path, role, stack):
+    def __init__(self, path, role, stack, *, readonly=False):
         self.path = Path(path)
         self.role = role
         self.journal = self.path.with_name(JOURNAL)
         self.stack = stack
         self.directory = inode(self.path.parent.lstat())
-        fd = open_trusted_registry(path, role, os.O_RDWR)
+        fd = open_trusted_registry(path, role, os.O_RDONLY if readonly else os.O_RDWR)
         stack.callback(os.close, fd)
         self.files = {REGISTRY_BASENAME: fd}
         self.names = {REGISTRY_BASENAME: f"{role} registry {path}"}
@@ -1399,8 +1861,21 @@ class Registry:
                     and info.st_nlink == 1 and info.st_uid == os.getuid()
                     and stat.S_IMODE(info.st_mode) == 0o600, "registry identity_changed")
 
-    def sidecars(self, recovering=False, receipt=False):
-        for key in (INHERITED_ROOTS_BASENAME, OUTCOMES, *((REMOVALS,) if receipt else ())):
+    def creation_file(self, recovering=False):
+        if CREATIONS not in self.files:
+            path = self.path.with_name(CREATIONS)
+            if recovering:
+                path.lstat()
+            fd = open_metadata(str(path), CREATIONS)
+            self.stack.callback(os.close, fd)
+            self.files[CREATIONS] = fd
+            self.names[CREATIONS] = CREATIONS
+        self.verify()
+        return self.files[CREATIONS]
+
+    def sidecars(self, recovering=False, receipt=False, *, fence=False):
+        keys = (OUTCOMES,) if fence else (INHERITED_ROOTS_BASENAME, OUTCOMES)
+        for key in keys + ((REMOVALS,) if receipt else ()):
             if key in self.files:
                 continue
             path = self.path.with_name(key)
@@ -1413,16 +1888,21 @@ class Registry:
             self.files[key] = fd
         self.verify()
 
-    def load(self):
+    def load(self, readonly=False):
         self.verify()
         try:
             self.journal.lstat()
         except FileNotFoundError:
             pass
         else:
+            require(not readonly, "recovery_required")
             self.recover()
         self.text = read_descriptor(self.files[REGISTRY_BASENAME], self.names[REGISTRY_BASENAME])
         self.rows = parse_transfer_registry(self.text, self.names[REGISTRY_BASENAME], claim=True)
+        self.births = stream_text(self.path, CREATIONS)
+        self.transitions = stream_text(self.path, OUTCOMES)
+        self.forwarded = {}
+        self.chains, self.claims = creation_state(self.births, self.transitions, self.forwarded)
 
     def preflight(self):
         self.sidecars()
@@ -1437,23 +1917,31 @@ class Registry:
         self.verify()
         require(read_descriptor(self.files[REGISTRY_BASENAME], self.path) == self.text,
                 "registry identity_changed")
+        require(stream_text(self.path, CREATIONS) == self.births, "creation identity_changed")
 
     def recover(self):
         try:
             data = private_json(self.journal)
-            # v1 remains the exact phase-two grammar. Only a receipt
-            # transaction (v2) includes a fourth, append-only image.
-            receipt = isinstance(data, dict) and data.get("version") == 2
+            require(isinstance(data, dict) and type(data.get("version")) is int
+                    and data["version"] in (1, 2, 3, 4, 5))
+            fence = data["version"] == 5
+            receipt = data["version"] == 2
+            binding = data["version"] == 3
+            carrying = data["version"] == 4
             if receipt:
-                require(type(data["version"]) is int and exists(self.path.with_name(RESERVATION)))
-            shape(dict(data, version=1) if receipt else data,
+                require(exists(self.path.with_name(RESERVATION)))
+            shape(dict(data, version=1),
                   "version registry directory state transaction files checksum")
             require(data.pop("checksum") == digest(json.dumps(data)))
             require(data["registry"] == str(self.path) and valid_inode(data["directory"])
                     and data["directory"] == self.directory and data["state"] in ("prepared", "committed"))
-            self.sidecars(recovering=True, receipt=receipt)
+            if not binding:
+                self.sidecars(recovering=True, receipt=receipt, fence=fence)
+            if binding or carrying:
+                self.creation_file(recovering=True)
             images = data["files"]
-            require(isinstance(images, dict) and images.keys() == self.files.keys())
+            expected = {REGISTRY_BASENAME, OUTCOMES} if fence else self.files.keys()
+            require(isinstance(images, dict) and images.keys() == expected)
             restore = []
             for key in images:
                 fd, image = self.files[key], images[key]
@@ -1463,10 +1951,15 @@ class Registry:
                 require(isinstance(old, str) and isinstance(new, str)
                         and digest(old) == image["old_hash"] and digest(new) == image["new_hash"])
                 if key == REGISTRY_BASENAME:
+                    require(not fence or old == new)
                     for text in (old, new):
                         parse_transfer_registry(text, self.names[key], claim=True)
                 elif key == INHERITED_ROOTS_BASENAME:
                     require(all(parse_inherited_roots(text) is not None for text in (old, new)))
+                elif key == CREATIONS:
+                    require(new.startswith(old) and new != old)
+                    for text in (old, new):
+                        parse_creations(text)
                 elif key == REMOVALS:
                     require(receipt and new.startswith(old) and new.endswith("\n"))
                     entry = strict_json(new[len(old):])
@@ -1485,6 +1978,7 @@ class Registry:
                     # Only a new transition needs fresh observations.
                     for item in validate_outcomes(new[len(old):]):
                         require(item["transaction"] == data["transaction"])
+                        require(not fence or item["state"] == "forwarded")
                 current = os.pread(fd, os.fstat(fd).st_size, 0)
                 before, after = old.encode(), new.encode()
                 if after.startswith(before):
@@ -1494,6 +1988,26 @@ class Registry:
                 desired = after if data["state"] == "committed" else before
                 if current != desired:
                     restore.append((fd, current, desired, self.names[key]))
+            if binding:
+                creation = images[CREATIONS]
+                added = creation["after"][len(creation["before"]):].splitlines()
+                require(len(added) in (1, 2))
+                bound = strict_json(added[-1])
+                require(bound["event"] == "bound" and bound["attempt"] == data["transaction"])
+                if len(added) == 2:
+                    root = strict_json(added[0])
+                    require(root["event"] == "legacy-observed" and root["attempt"] == bound["attempt"])
+                registry = images[REGISTRY_BASENAME]
+                before = registry["before"]
+                prior = parse_transfer_registry(before, self.path, claim=True)
+                _, claims = creation_state(creation["after"], stream_text(self.path, OUTCOMES))
+                row = claims.get(bound["claim"][1])
+                require(row, "creation_unbound")
+                if tuple(row) not in prior:
+                    before += ("" if before.endswith("\n") else "\n") + "\t".join(row) + "\n"
+                require(registry["after"] == before)
+            if carrying:
+                creation_state(images[CREATIONS]["after"], images[OUTCOMES]["after"])
             self.verify()
             for args in restore:
                 fd, current, desired, name = args
@@ -1507,6 +2021,10 @@ class Registry:
             if receipt:
                 # The log returns to atomic publication outside the journal.
                 self.files.pop(REMOVALS)
+            if binding or carrying:
+                self.files.pop(CREATIONS)
+            for key in (INHERITED_ROOTS_BASENAME, OUTCOMES):
+                self.files.pop(key, None)
         except (OSError, ValueError, ProbeFailed) as exc:
             raise Refused(f"recovery_required: {exc}") from exc
 
@@ -1514,11 +2032,9 @@ class Registry:
         self.journal.unlink()
         sync_directory(self.path.parent)
 
-    def commit(self, outcomes, successor, check, *, transaction=None, source=None, receipt=None):
-        """Record provenance first, then claims, then outcomes; recover on retry."""
+    def claim_images(self, outcomes, successor, carried):
         gone = {i["source"][1] for i in outcomes if i["state"] == "gone"
                 and (successor is None or i["target"] is not None)}
-        carried = {i["source"][1]: i for i in outcomes if i["state"] in CARRIED}
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         rows = {row[1]: row for row in self.rows if row[1] not in gone}
         discharged = {(row[1], row[4]) for row in self.rows if row[1] in gone}
@@ -1537,19 +2053,46 @@ class Registry:
         roots = self.roots
         if entries or self.entries:
             roots = INHERITED_ROOTS_HEADER + "\n" + "".join("\t".join(e) + "\n" for e in entries.values())
+        return rows, registry, roots
+
+    def commit(self, outcomes, successor, check, *, transaction=None, source=None, receipt=None, fence=False):
+        """Record provenance first, then claims, then outcomes; recover on retry."""
+        if fence:
+            # The predecessor's inherited roots are not transfer authority.
+            # Journal only the unchanged lock file and the outgoing marks.
+            require(transaction and all(i["state"] == "forwarded" for i in outcomes))
+            self.sidecars(fence=True)
+            self.history = self.transitions
+            registry = self.text
+        else:
+            carried = {i["source"][1]: i for i in outcomes if i["state"] in CARRIED}
+            rows, registry, roots = self.claim_images(outcomes, successor, carried)
         tx = transaction or uuid.uuid4().hex
+        additions = ""
+        if source:
+            additions = carry_creations(source, self, outcomes, rows, successor)
         history = self.history + "".join(json.dumps(dict(i, version=1, transaction=tx)) + "\n"
                                          for i in outcomes)
         images = {}
-        for key, before, after in ((INHERITED_ROOTS_BASENAME, self.roots, roots),
-                                   (REGISTRY_BASENAME, self.text, registry),
-                                   (OUTCOMES, self.history, history)):
+        streams = [(REGISTRY_BASENAME, self.text, registry),
+                   (OUTCOMES, self.history, history)]
+        if not fence:
+            streams.insert(0, (INHERITED_ROOTS_BASENAME, self.roots, roots))
+        for key, before, after in streams:
             fd = self.files[key]
             require(read_descriptor(fd, self.names[key]) == before, "identity_changed")
             images[key] = dict(inode=inode(os.fstat(fd)), before=before, after=after,
                                old_hash=digest(before), new_hash=digest(after))
-        journal = dict(version=1, state="prepared", transaction=tx, registry=str(self.path),
+        journal = dict(version=5 if fence else 1, state="prepared", transaction=tx, registry=str(self.path),
                        directory=self.directory, files=images)
+        if additions:
+            fd = self.creation_file()
+            require(read_descriptor(fd, CREATIONS) == self.births, "identity_changed")
+            after = self.births + additions
+            creation_state(after, history)
+            images[CREATIONS] = dict(inode=inode(os.fstat(fd)), before=self.births, after=after,
+                                     old_hash=digest(self.births), new_hash=digest(after))
+            journal["version"] = 4
         if receipt:
             check_record(receipt, self.path)
             self.sidecars(receipt=True)
@@ -1594,6 +2137,21 @@ class Registry:
             for key, image in images.items():
                 require(read_descriptor(self.files[key], self.names[key]) == image["after"],
                         "identity_changed")
+            if source:
+                # Fence the predecessor under the same transaction ID before
+                # committing the target. A stop between the two commits leaves
+                # only a retry to this destination possible, never two owners.
+                outgoing = []
+                for item in outcomes:
+                    if item["state"] not in CARRIED and "creation" not in item:
+                        continue
+                    target = item["creation"]["target_claim"] if "creation" in item else rows[item["source"][1]]
+                    outgoing.append(dict(item, state="forwarded", reason="owner_mismatch",
+                                         target=target, target_registry=str(self.path)))
+                if outgoing:
+                    source.check_snapshot()
+                    source.commit(outgoing, None, lambda batch: True, transaction=tx, fence=True)
+                    source.history = source.transitions
             journal["state"] = "committed"
             publish_journal(self.journal, journal)
         except (OSError, ValueError, ProbeFailed, subprocess.SubprocessError, ExpatError):
@@ -1601,6 +2159,8 @@ class Registry:
             raise
         self.finish()
         self.text = registry
+        self.births += additions
+        self.transitions = history
         return True
 
 
@@ -1630,6 +2190,18 @@ def transition(src, dst, owned, volumes, successor=None, reclaim=False):
         target = present.get(row[1])
         state, reason = classify(row, target, successor, reclaim) if dst else ("retained", None)
         pending, evidence = observe(row, volumes, initial)
+        chain = src.chains.get(row[1])
+        other = dst.chains.get(row[1]) if dst else None
+        destination_claim = target or (dst.claims.get(row[1]) if dst else None)
+        if dst and (src.forwarded.get(row, str(dst.path)) != str(dst.path)
+                    or destination_claim and tuple(destination_claim) in dst.forwarded):
+            state, reason = "conflict", "owner_mismatch"
+        if not reason and (other and (other != chain or target and dst.claims[row[1]] != list(target))
+                           or chain and (src.claims[row[1]] != list(row)
+                                         or target and chain[-1]["event"] != "bound")):
+            state, reason = ("conflict", "generation_mismatch") if dst else ("retained", "identity_changed")
+        if not reason and chain and chain[-1]["event"] != "bound":
+            state, reason = "retained", "identity_changed"
         if not reason and source_log.records(row, "context"):
             link = source_log.link(row, "source")
             generation = source_log.binding(row)[0]
@@ -1769,6 +2341,9 @@ def transfer_rows(args: argparse.Namespace) -> int:
     volumes = volume_manifest(args.volume_proof)
     with locked_registries(source, target) as (src, dst):
         owned = [item for item in src.rows if item[2] == "worktree" and item[3] == predecessor]
+        owned.extend(tuple(src.claims[p]) for p, chain in src.chains.items()
+                     if chain[-1]["event"] != "bound" and src.claims[p][3] == predecessor
+                     and not any(r[1] == p for r in src.rows))
         outcomes = transition(src, dst, owned, volumes, successor, args.reclaim_predecessor)
     for item in outcomes:
         print("cleanup_transfer_result:", json.dumps(item))
@@ -1921,7 +2496,9 @@ def plan(args: argparse.Namespace) -> int:
     log_path = args.cleanup_log or os.path.join(
         os.path.dirname(registry), "cleanup.log"
     )
-    rows = read_registry(registry)
+    rows, chains, claims, forwarded, log = plan_snapshot(registry)
+    rows.extend(tuple(claims[p]) for p, chain in chains.items()
+                if chain[-1]["event"] != "bound" and not any(r[1] == p for r in rows))
     paths = set(args.path) if args.path is not None else None
     selected = [
         item
@@ -1931,23 +2508,35 @@ def plan(args: argparse.Namespace) -> int:
         and (paths is None or item[1] in paths)
     ]
     guard = cleanup_guard()
-    log = Log(registry)
+    for row in selected:
+        require(not transferred_out(row, forwarded, log), "owner_mismatch")
     for row in selected:
         repo, path, _, seat, _, _ = row
+        reason = managed_reason(row, chains, claims)
+        if reason == "identity_changed" and path_missing(path):
+            reason = None
+        if reason:
+            print(f"kept {path}: {reason}", flush=True)
+            cleanup_log(log_path, f"plan kept {path}: {reason}")
+            continue
         if path_missing(path):
             # Already removed: report it, never as a kept tree. A path that
             # exists but is not a worktree still goes through the policy.
             print(f"gone {path}", flush=True)
             cleanup_log(log_path, f"plan gone {path}")
             continue
-        if log.link(row, "source"):
-            reason = "owner_mismatch"
-        else:
-            binding = log.binding(row) if log.records(row, "context") else None
-            reason = policy_reason(repo, path, binding)
+        binding = log.binding(row) if log.records(row, "context") else None
+        reason = policy_reason(repo, path, binding)
         line = shlex.join(("git", "-C", repo, "worktree", "remove", path))
         if reason is None:
             reason = guard_reason(guard, registry, seat, repo, path, line)
+            if reason is None:
+                current, live, owners, outgoing, current_log = plan_snapshot(registry)
+                require(not transferred_out(row, outgoing, current_log), "owner_mismatch")
+                if row not in current or chains.get(path) != live.get(path):
+                    reason = "identity_changed"
+                elif path in live:
+                    reason = managed_reason(row, live, owners)
         if reason is None:
             print(line, flush=True)
         else:
@@ -2401,8 +2990,8 @@ def publish_private(path, payload):
     sync_directory(path.parent)
 
 
-def stream_text(registry):
-    path = Path(registry).with_name(REMOVALS)
+def stream_text(registry, key=REMOVALS):
+    path = Path(registry).with_name(key)
     if not exists(path):
         return ""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -2410,7 +2999,9 @@ def stream_text(registry):
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                 and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600)
-        return read_descriptor(fd, str(path))
+        text = read_descriptor(fd, str(path))
+        require(os.path.samestat(info, path.lstat()), "identity_changed")
+        return text
     finally:
         os.close(fd)
 
@@ -2576,7 +3167,7 @@ def routed(registry, row, *, path=None):
 def current_claim(store, args):
     require(owner_identity(store.path, args.seat), "owner_mismatch")
     row = next((r for r in store.rows if r[1:4] == (args.path, "worktree", args.seat)), None)
-    require(row and not store.log.link(row, "source"), "owner_mismatch")
+    require(row and not transferred_out(row, store.forwarded, store.log), "owner_mismatch")
     require(not any(i["data"]["state"] == "removed" for i in store.log.records(row, "outcome")),
             "identity_changed")
     return row
@@ -2605,8 +3196,10 @@ def generation_of(row, volume, repository, branch):
                 volume=volume, creation_id=None, repository=repository, branch=branch)
 
 
-def same_generation(row, g):
+def same_generation(row, g, chain):
     observed = generation_of(row, g["volume"], g["repository"], g["branch"])
+    if g["creation_id"] is not None and chain:
+        observed["creation_id"] = chain[0]["attempt"]
     return observed == g
 
 
@@ -2622,6 +3215,13 @@ def record_context(args):
         row = current_claim(store, args)
         require(volume_ok(row[1], volume, {root: volume["id"]}), "volume_unverified")
         g = generation_of(row, volume, data.pop("repository"), data.pop("branch"))
+        require(not managed_reason(row, store.chains, store.claims), "identity_changed")
+        contexts = store.log.records(row, "context")
+        if not contexts or store.log.binding(row)[0]["creation_id"]:
+            chain = store.chains.get(row[1])
+            require(not contexts or chain, "identity_changed")
+            if chain:
+                g["creation_id"] = chain[0]["attempt"]
         check_generation(g, row)
         check_context(data, g)
         require(git(row[1], "check-ref-format", "refs/heads/" + g["branch"]).returncode == 0,
@@ -2659,7 +3259,7 @@ def status(state, rows, reason=None):
 
 
 def remaining(store, event_id, seat):
-    return [r for r in store.rows if r[3] == seat and not store.log.link(r, "source")
+    return [r for r in store.rows if r[3] == seat and not transferred_out(r, store.forwarded, store.log)
             and any(i["data"]["event_id"] == event_id for i in store.log.records(r, "event"))]
 
 
@@ -2670,6 +3270,7 @@ def lifecycle(args):
     check_generation(descriptor["generation"], descriptor["claim"])
     with routed(canonical(descriptor["registry"]), descriptor["claim"]) as (store, row):
         log = store.log
+        require(not transferred_out(row, store.forwarded, log), "owner_mismatch")
         g, context, _ = log.binding(row)
         require(g == descriptor["generation"], "identity_changed")
         owner = owner_identity(store.path, row[3])
@@ -2696,7 +3297,7 @@ def lifecycle(args):
         abandonment = private_json(args.abandonment) if args.abandonment else None
         affected = {row} if row in store.rows else set()
         retry_claims = {r for r in store.rows if owner and r[3] == row[3]
-                        and log.records(r, "event") and not log.link(r, "source")}
+                        and log.records(r, "event") and not transferred_out(r, store.forwarded, log)}
         selected = affected | retry_claims
         if not selected:
             status("removed", [])
@@ -2736,10 +3337,12 @@ def has_protected_child(path):
 
 def local_safety_reason(store, row, g, context, proof):
     repo, path = row[:2]
+    if managed_reason(row, store.chains, store.claims):
+        return "identity_changed"
     if not volume_ok(path, g["volume"], proof):
         return "volume_unverified"
     if (under(os.getcwd(), path) or under(repo, path) or under(str(store.path), path)
-            or not same_generation(row, g)):
+            or not same_generation(row, g, store.chains.get(path))):
         return "identity_changed"
     admin = Path(g["admin"][0])
     if exists(admin / "locked"):
@@ -2902,7 +3505,7 @@ def recover_attempt(store, proof, attempt=None, result=None):
     require(pending, "recovery_required")
     row, g = tuple(pending["claim"]), pending["generation"]
     require(owner_identity(store.path, row[3]) and log.binding(row)[0] == g
-            and not log.link(row, "source"), "owner_mismatch")
+            and not transferred_out(row, store.forwarded, log), "owner_mismatch")
     # A stop before publishing the pending line cannot have exposed a
     # command. Only cancellation can complete that prefix.
     if digest(log.text) == data["stream_hash"]:
@@ -2976,6 +3579,15 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     inventory = commands.add_parser("report", help="read-only lane inventory")
     inventory.add_argument("--root", type=Path, action="append",
                            help="scan this lane instead of both work/*-lane sets (repeatable)")
+    for verb in ("create", "verify-registration", "validate-state"):
+        command = commands.add_parser(verb, allow_abbrev=False)
+        command.add_argument("--registry", required=True)
+        if verb != "validate-state":
+            for option in ("repo", "path", "seat", "row"):
+                command.add_argument("--" + option, required=True)
+        if verb == "create":
+            command.add_argument("--branch", required=True)
+            command.add_argument("--new-branch")
     add = commands.add_parser("register")
     add.add_argument("--registry", required=True)
     add.add_argument("--repo", required=True)
@@ -3036,6 +3648,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parse(argv)
+        if args.command in ("create", "verify-registration", "validate-state"):
+            return registration_command(args)
         if args.command in METADATA:
             try:
                 return METADATA[args.command](args)

@@ -673,6 +673,501 @@ def test_adopt_legacy_refuses_if_the_worktree_becomes_dirty_during_guard(cleanup
     assert not case["registry"].exists()
 
 
+def creation(c, verb="create", branch="build", seat="seat", path=None):
+    args = [verb, "--registry", str(c["registry"])]
+    if verb != "validate-state":
+        args += ["--repo", str(c["repo"]), "--path", str(path or c["repo"].parent / branch),
+                 "--seat", seat, "--row", "ROW"]
+    if verb == "create":
+        args += ["--branch", branch, "--new-branch", "main"]
+    return args
+
+
+def births(c):
+    return c["registry"].with_name("cleanup-creations.jsonl")
+
+
+def events(c):
+    return [json.loads(line) for line in births(c).read_text().splitlines()]
+
+
+def registration(result, created=False, provenance="created"):
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("cleanup_registration: ")
+    data = json.loads(result.stdout.split(": ", 1)[1])
+    assert data == dict(version=1, attempt=data["attempt"], claim=data["claim"],
+                        created_this_call=created, provenance=provenance)
+    return data
+
+
+def pause_add(c):
+    marker, release = c["tmp"] / "entered", c["tmp"] / "release"
+    wrapper = c["tmp"] / "bin/git"
+    wrapper.write_text(f"""#!{sys.executable}
+import os, sys, time, pathlib
+if 'worktree' in sys.argv and 'add' in sys.argv:
+    pathlib.Path({str(marker)!r}).touch()
+    for _ in range(1500):
+        if pathlib.Path({str(release)!r}).exists(): break
+        time.sleep(.01)
+    else: sys.exit(1)
+os.execv({shutil.which('git')!r}, sys.argv)
+""")
+    wrapper.chmod(0o700)
+    child = subprocess.Popen([sys.executable, str(SWEEP), *creation(c)], env=c["env"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for _ in range(500):
+        if marker.exists():
+            return child, release
+        assert child.poll() is None, child.communicate()
+        time.sleep(.01)
+    pytest.fail("add never entered")
+
+
+def pending_add(c, monkeypatch, *, checkout=True):
+    s = load_sweep()
+    with monkeypatch.context() as m:
+        if checkout:
+            m.setattr(s, "live_identity", lambda row: (_ for _ in ()).throw(OSError("stop")))
+        else:
+            m.setattr(s, "run_add", lambda *args: False)
+        assert s.main(creation(c)) == 2
+    assert not registry_rows(c)
+    return c["repo"].parent / "build"
+
+
+@pytest.mark.parametrize("case", ["match", "owner", "branch", "head", "guard"])
+def test_adopt_interrupted_add(cleanup_case, monkeypatch, case):
+    c = cleanup_case
+    tree = pending_add(c, monkeypatch)
+    before = births(c).read_bytes()
+    if case == "branch":
+        run_git(tree, "branch", "-m", "different")
+    if case == "head":
+        run_git(tree, "commit", "--allow-empty", "-m", "changed")
+        run_git(tree, "push", "-u", "origin", "build")
+    if case == "guard":
+        c["env"]["GUARD_DENY"] = "1"
+    args = creation(c, "verify-registration", seat="foreign" if case == "owner" else "seat")
+    result = invoke(c, "register", "--adopt-legacy", "--kind", "worktree", *args[1:])
+    if case == "match":
+        assert result.stdout.startswith("adopted "), "matching intent not adopted"
+        data = registration(invoke(c, *args), provenance="observed-legacy")
+        assert registry_rows(c) == [data["claim"]] and births(c).read_bytes().startswith(before)
+    else:
+        assert not registry_rows(c) and before == births(c).read_bytes(), f"adopted despite {case}"
+        assert tree.exists()
+
+
+@pytest.mark.parametrize("case", ["absent", "registered", "foreign", "ancestor"])
+def test_abandon_interrupted_add(cleanup_case, monkeypatch, case):
+    c = cleanup_case
+    tree = pending_add(c, monkeypatch, checkout=case == "registered")
+    if case == "registered":
+        tree.rename(tree.with_name("saved"))
+    if case == "ancestor":
+        entries = events(c)
+        for entry in entries:
+            entry["destination"]["ancestor"]["inode"] += 1
+        births(c).write_text("".join(json.dumps(e) + "\n" for e in entries))
+    before = births(c).read_bytes()
+    args = creation(c, "verify-registration", seat="foreign" if case == "foreign" else "seat")
+    result = invoke(c, "register", "--adopt-legacy", "--kind", "worktree", *args[1:])
+    assert not registry_rows(c) and not tree.exists()
+    if case != "absent":
+        assert births(c).read_bytes() == before, f"abandoned despite {case}"
+        return
+    assert result.stdout.startswith("abandoned "), "absent intent not abandoned"
+    target = seat_registry_file(tree.parent, "next")
+    assert run_transfer(tree.parent, pred="seat", succ="next").returncode == 0
+    assert not births(dict(c, registry=target)).exists(), "abandoned attempt carried"
+    registration(invoke(c, *creation(c)), True)
+
+
+@pytest.mark.parametrize("case", ["corrected", "foreign", "changed"])
+def test_correct_failed_add(cleanup_case, case):
+    c = cleanup_case
+    run_git(c["repo"], "branch", "build")
+    assert invoke(c, *creation(c)).returncode == 2
+    assert events(c)[-1]["reason"] == "git_add_failed"
+    if case == "changed":
+        common = c["repo"] / ".git"
+        common.rename(c["repo"] / "saved")
+        shutil.copytree(c["repo"] / "saved", common)
+    before = births(c).read_bytes()
+    result = invoke(c, *creation(c, seat="other" if case == "foreign" else "seat")[:-2])
+    if case == "corrected":
+        assert result.returncode == 0, "corrected add blocked"
+        data = registration(result, True)
+        assert registry_rows(c) == [data["claim"]] and births(c).read_bytes().startswith(before)
+        assert not events(c)[-1]["request"]["new_branch"]
+    else:
+        assert result.returncode == 2 and births(c).read_bytes() == before, f"retried despite {case}"
+        assert not (c["tmp"] / "build").exists()
+
+
+@pytest.mark.parametrize("case", ["dirty", "head", "branch"])
+def test_post_checkout_change(cleanup_case, case):
+    c = cleanup_case
+    hook = c["repo"] / ".git/hooks/post-checkout"
+    hook.write_text("#!/bin/sh\n" + {"dirty": "touch unexpected", "head": "git commit --allow-empty -m changed",
+                                     "branch": "git branch -m changed"}[case] + "\n")
+    hook.chmod(0o700)
+    result = invoke(c, *creation(c))
+    assert result.returncode == 2 and "identity_changed" in result.stderr, f"accepted {case} hook"
+    assert (c["tmp"] / "build").exists() and not registry_rows(c)
+
+
+def test_git_add_closes_inheritable_lock(cleanup_case, monkeypatch):
+    c, s = cleanup_case, load_sweep()
+    lock = s.lock_registry
+
+    def inheritable(fd, *args):
+        lock(fd, *args)
+        os.set_inheritable(fd, True)
+
+    monkeypatch.setattr(s, "lock_registry", inheritable)
+    wrapper = c["tmp"] / "bin/git"
+    wrapper.write_text(f"""#!{sys.executable}
+import os, sys
+if 'add' in sys.argv:
+    for fd in range(3, 1024):
+        try:
+            info = os.fstat(fd)
+        except OSError:
+            continue
+        if os.path.samestat(info, os.stat({str(c['registry'])!r})):
+            sys.exit(71)
+os.execv({shutil.which('git')!r}, sys.argv)
+""")
+    wrapper.chmod(0o700)
+    monkeypatch.setenv("PATH", c["env"]["PATH"])
+    assert s.main(creation(c)) == 0, "Git inherited registry lock"
+
+
+def test_creation_destination_rechecked(cleanup_case, monkeypatch):
+    c, s = cleanup_case, load_sweep()
+    persist = s.persist_intent
+
+    def race(store, event):
+        persist(store, event)
+        Path(event["claim"][1]).mkdir()
+
+    monkeypatch.setattr(s, "persist_intent", race)
+    assert s.main(creation(c)) == 2, "occupied destination reached add"
+    assert not run_git(c["repo"], "branch", "--list", "build")
+
+
+def test_validate_unrelated_missing_claim(cleanup_case):
+    c = cleanup_case
+    registration(invoke(c, *creation(c)), True)
+    c["registry"].write_text(HEADER + "\n")
+    assert invoke(c, *creation(c, "validate-state")).returncode == 2, "orphan binding validated"
+
+
+def test_reuse_checks_live_branch(cleanup_case):
+    c = cleanup_case
+    registration(invoke(c, *creation(c)), True)
+    run_git(c["tmp"] / "build", "branch", "-m", "changed")
+    assert invoke(c, *creation(c)).returncode == 2, "wrong branch reused"
+
+
+def test_creation_backlink_alias(cleanup_case):
+    c = cleanup_case
+    registration(invoke(c, *creation(c)), True)
+    alias = c["tmp"] / "alias"
+    alias.symlink_to(c["tmp"] / "build")
+    (c["repo"] / ".git/worktrees/build/gitdir").write_text(str(alias / ".git") + "\n")
+    result = invoke(c, *creation(c, "verify-registration"))
+    assert result.returncode == 2, "noncanonical backlink verified"
+
+
+def test_backlink_race(cleanup_case, monkeypatch):
+    c, sweep = cleanup_case, load_sweep()
+    registration(invoke(c, *creation(c)), True)
+    observe = sweep.generation_of
+
+    def swap(*args):
+        generation = observe(*args)
+        pointer = Path(generation["admin"][0]) / "gitdir"
+        pointer.write_text(str(c["worktree"] / ".git") + "\n")
+        return generation
+
+    monkeypatch.setattr(sweep, "generation_of", swap)
+    assert sweep.main(creation(c, "verify-registration")) == 2, "backlink swap after inventory accepted"
+
+
+def test_local_safety_rechecks_binding(cleanup_case):
+    c, s = cleanup_case, load_sweep()
+    registration(invoke(c, *creation(c)), True)
+    with s.registration_store(str(c["registry"]), False) as store:
+        row, = store.rows
+        gitfile = Path(row[1]) / ".git"
+        gitfile.rename(gitfile.with_name("saved"))
+        gitfile.write_bytes(gitfile.with_name("saved").read_bytes())
+        g = {"volume": {"root": row[1], "id": "fixture"}}
+        assert s.local_safety_reason(store, row, g, {}, {}) == "identity_changed", "binding not rechecked"
+
+
+def test_create_intent_is_durable_before_git(cleanup_case):
+    c = cleanup_case
+    child, release = pause_add(c)
+    try:
+        assert births(c).exists(), "missing pre-add intent"
+        intent, = events(c)
+        assert intent["event"] == "intent" and intent["identity"] is None
+        assert not registry_rows(c) and not (c["tmp"] / "build").exists()
+        assert not (c["repo"] / ".git/worktrees/build").exists()
+        assert not run_git(c["repo"], "branch", "--list", "build")
+    finally:
+        release.touch()
+        out, err = child.communicate(timeout=10)
+    result = subprocess.CompletedProcess([], child.returncode, out, err)
+    assert registration(result, True)["claim"] == intent["claim"]
+
+
+@pytest.mark.parametrize("fault", ["intent-write", "intent-sync", "observation", "binding", "tsv", "sync"])
+def test_create_bind_failure_never_succeeds(cleanup_case, monkeypatch, capsys, fault):
+    c, s = cleanup_case, load_sweep()
+    tree = c["tmp"] / "build"
+    write, sync = os.write, os.fsync
+
+    def fail_write(fd, data):
+        if fault == "intent-write" and b'"event": "intent"' in data:
+            return write(fd, data[:8])
+        if (fault == "binding" and b'"event": "bound"' in data or
+                fault == "tsv" and b"\tworktree\t" in data):
+            raise OSError("write failed")
+        return write(fd, data)
+
+    def fail_sync(fd):
+        target = births(c) if fault == "intent-sync" else c["registry"]
+        if (fault in ("intent-sync", "sync") and target.exists()
+                and os.path.samestat(target.stat(), os.fstat(fd)) and target.stat().st_size
+                and (fault == "intent-sync" or tree.exists())):
+            raise OSError("sync failed")
+        sync(fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "write", fail_write)
+        m.setattr(os, "fsync", fail_sync)
+        if fault == "observation":
+            m.setattr(s, "generation_of", lambda *a: (_ for _ in ()).throw(OSError("unknown")))
+        assert s.main(creation(c)) == 2, "registration failure returned success"
+        assert not capsys.readouterr().out
+    if fault.startswith("intent"):
+        assert not tree.exists() and not run_git(c["repo"], "branch", "--list", "build"), "add before durable intent"
+    else:
+        assert tree.is_dir() and events(c)[0]["event"] == "intent"
+        retry = invoke(c, *creation(c))
+        if fault == "observation":
+            assert retry.returncode == 2 and "creation_unbound" in retry.stderr
+        else:
+            assert registration(retry)["attempt"] == events(c)[0]["attempt"]
+            assert len(registry_rows(c)) == 1
+
+
+@pytest.mark.parametrize("boundary", ["before", "added", "observed", "tsv", "bound", "committed"])
+def test_creation_recovers_each_boundary(cleanup_case, boundary):
+    c = cleanup_case
+    pid = os.fork()
+    if pid == 0:
+        s = load_sweep()
+        original, writer, publisher = s.run_add, s.write_image, s.publish_journal
+
+        def add(*args):
+            if boundary == "before":
+                os._exit(71)
+            result = original(*args)
+            if boundary == "added":
+                os._exit(71)
+            return result
+
+        def image(fd, before, after, name):
+            writer(fd, before, after, name)
+            if (boundary == "tsv" and b"\tworktree\t" in after or
+                    boundary == "bound" and b'"event": "bound"' in after or
+                    boundary == "observed" and b'"event": "observed"' in after
+                    and b'"event": "bound"' not in after):
+                os._exit(71)
+
+        def publish(path, data):
+            publisher(path, data)
+            if boundary == "committed" and data["state"] == "committed":
+                os._exit(71)
+
+        s.run_add, s.write_image, s.publish_journal = add, image, publish
+        os._exit(s.main(creation(c)))
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 71
+    attempt = events(c)[0]["attempt"]
+    if boundary == "observed":
+        run_git(c["repo"], "commit", "--allow-empty", "-m", "advance base")
+    retry = invoke(c, *creation(c))
+    if boundary == "added":
+        assert retry.returncode == 2 and "creation_unbound" in retry.stderr, "unobserved checkout acquired"
+        assert not registry_rows(c)
+    else:
+        assert registration(retry, boundary == "before")["attempt"] == attempt
+        assert registry_rows(c) == [events(c)[0]["claim"]]
+        assert len(events(c)) == 3
+
+
+@pytest.mark.parametrize("part", ["checkout", "admin", "common", "parent", "stale"])
+def test_generation_swap_and_normal_commit(cleanup_case, part):
+    c = cleanup_case
+    tree = c["repo"].parent / "nested/build"
+    tree.parent.mkdir()
+    create = creation(c, path=tree)
+    verify = creation(c, "verify-registration", path=tree)
+    first = registration(invoke(c, *create), True)
+    run_git(tree, "commit", "--allow-empty", "-m", "progress")
+    assert registration(invoke(c, *verify))["attempt"] == first["attempt"]
+    target = dict(checkout=tree, admin=Path(run_git(tree, "rev-parse", "--absolute-git-dir")),
+                  common=c["repo"] / ".git", parent=tree.parent, stale=tree)[part]
+    old = target.with_name("saved")
+    target.rename(old)
+    if part == "parent":
+        target.mkdir()
+        (old / tree.name).rename(tree)
+    elif part != "stale":
+        shutil.copytree(old, target)
+    for args in (verify, create):
+        assert invoke(c, *args).returncode == 2, "same-path replacement accepted"
+    assert old.exists() and tree.exists() == (part != "stale")
+
+
+def test_creation_rechecks_inventory_after_intent(cleanup_case, monkeypatch):
+    c, s = cleanup_case, load_sweep()
+    other = dict(c, registry=c["repo"].parent / "other/cleanup-items.tsv")
+    persist = s.persist_intent
+    tree = c["repo"].parent / "build"
+
+    def contender(store, event):
+        persist(store, event)
+        if event["event"] == "intent":
+            registration(invoke(other, *creation(other, branch="winner", path=tree)), True)
+            tree.rename(tree.with_name("saved"))
+
+    monkeypatch.setattr(s, "persist_intent", contender)
+    monkeypatch.setattr(s, "run_add", lambda *args: pytest.fail("add despite competing admin"))
+    assert s.main(creation(c)) == 2
+    assert not registry_rows(c) and len(registry_rows(other)) == 1
+    assert events(c)[0]["event"] == "intent"
+
+
+@pytest.mark.parametrize("case", ["race", "busy", "replacement", "inventory"])
+def test_creation_trust_and_concurrency(cleanup_case, monkeypatch, case):
+    c, s = cleanup_case, load_sweep()
+    if case == "inventory":
+        original = s.report_git
+
+        def missing(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "list"):
+                return ""
+            return original(repo, *args, **kwargs)
+
+        monkeypatch.setattr(s, "report_git", missing)
+        assert s.main(creation(c)) == 2
+        assert not (c["tmp"] / "build").exists() and not births(c).exists()
+        return
+    child, release = pause_add(c)
+    try:
+        if case == "race":
+            second = subprocess.Popen([sys.executable, str(SWEEP), *creation(c)], env=c["env"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        elif case == "busy":
+            child.kill()
+            child.wait()
+            s.LOCK_TIMEOUT_SECONDS = .05
+            assert s.main(creation(c)) == 2
+            assert not (c["tmp"] / "build").exists()
+        else:
+            registry = c["registry"]
+            registry.rename(registry.with_suffix(".saved"))
+            registry.write_text(HEADER + "\n")
+            registry.chmod(0o600)
+    finally:
+        release.touch()
+        out, err = child.communicate(timeout=10)
+    if case == "replacement":
+        assert child.returncode == 2 and not out, "replaced registry accepted"
+        assert not registry_rows(c)
+    elif case == "busy":
+        assert invoke(c, *creation(c)).returncode == 2
+    else:
+        assert child.returncode == 0, err
+        out, err = second.communicate(timeout=10)
+        assert second.returncode == 0 and '"created_this_call": false' in out, err
+        assert len(registry_rows(c)) == 1
+        other = dict(c, registry=c["repo"].parent / "other/cleanup-items.tsv")
+        assert invoke(c, *creation(other)).returncode == 2 and not registry_rows(other)
+
+
+@pytest.mark.parametrize("bad", ["tsv", "duplicate-path", "json", "duplicate-key", "version",
+                                 "extra", "transition", "mode", "symlink", "directory"])
+def test_registration_corrupt_state(cleanup_case, bad):
+    c = cleanup_case
+    registration(invoke(c, *creation(c)), True)
+    registry, log = c["registry"], births(c)
+    if bad == "directory":
+        registry.parent.chmod(0o755)
+    elif bad == "mode":
+        log.chmod(0o644)
+    elif bad == "symlink":
+        log.rename(log.with_suffix(".real"))
+        log.symlink_to(log.with_suffix(".real"))
+    elif bad in ("tsv", "duplicate-path"):
+        with registry.open("a") as stream:
+            stream.write("bad\n" if bad == "tsv" else registry.read_text().splitlines(True)[1])
+    else:
+        text = log.read_text()
+        log.write_text({"json": text[:-1], "duplicate-key": text.replace("{", '{"version":1,', 1),
+                        "version": text.replace('"version": 1', '"version": 2'),
+                        "extra": text.replace("{", '{"extra":1,', 1),
+                        "transition": text + text}[bad])
+    for verb in ("validate-state", "create"):
+        assert invoke(c, *creation(c, verb, branch="second")).returncode == 2, bad
+    assert not (c["tmp"] / "second").exists()
+
+
+@pytest.mark.parametrize("wrong", ["seat", "row", "repo", "kind", "missing", "pending"])
+def test_verify_requires_exact_claim(cleanup_case, wrong):
+    c = cleanup_case
+    run_git(c["repo"], "branch", "build")
+    registration(invoke(c, *creation(c)[:-2]), True)
+    args = creation(c, "verify-registration")
+    registry, log = c["registry"], births(c)
+    if wrong in ("seat", "row", "repo"):
+        args[args.index("--" + wrong) + 1] = str(c["worktree"]) if wrong == "repo" else "wrong"
+    elif wrong == "pending":
+        log.write_text(log.read_text().splitlines(True)[0])
+    elif wrong == "kind":
+        registry.write_text(registry.read_text().replace("\tworktree\t", "\tcopy\t"))
+    else:
+        registry.write_text(HEADER + "\n")
+    snapshot = registry.read_bytes(), log.read_bytes()
+    assert invoke(c, *args).returncode == 2, f"accepted wrong {wrong}"
+    assert snapshot == (registry.read_bytes(), log.read_bytes())
+
+
+@pytest.mark.parametrize("legacy", [register, adopt])
+def test_registration_legacy_and_plan_compatibility(cleanup_case, legacy):
+    c = cleanup_case
+    pushed(c)
+    assert legacy(c).returncode == 0
+    assert events(c)[0]["event"] == "legacy-observed"
+    before = births(c).read_bytes()
+    args = creation(c, "verify-registration", path=c["worktree"])
+    registration(invoke(c, *args), provenance="observed-legacy")
+    assert births(c).read_bytes() == before
+    assert register(c).returncode == 2
+    assert invoke(c, *creation(c, "validate-state")).returncode == 0
+    assert "worktree remove" in plan(c).stdout
+    births(c).write_text(births(c).read_text().splitlines(True)[0])
+    result = plan(c)
+    assert "kept " in result.stdout and "worktree remove" not in result.stdout, "pending plan actionable"
+
+
 def test_register_creates_the_guard_trusted_private_registry(cleanup_case):
     case = cleanup_case
     result = register(case)
@@ -1192,9 +1687,9 @@ def test_a_path_that_exists_but_is_not_a_worktree_is_still_kept(cleanup_case):
 
     result = plan(case)
 
-    assert result.stdout == f"kept {case['worktree']}: detached HEAD\n"
+    assert result.stdout == f"kept {case['worktree']}: identity_changed\n"
     assert kept_lines(case["registry"].parent / "cleanup.log") == [
-        f"{case['worktree']}: detached HEAD"
+        f"{case['worktree']}: identity_changed"
     ]
 
 
@@ -1410,6 +1905,136 @@ def transferred_rows(registry: Path) -> list[list[str]]:
     lines = registry.read_text(encoding="utf-8").splitlines()
     assert lines[0] == HEADER
     return [line.split("\t") for line in lines[1:]]
+
+
+@pytest.mark.parametrize("boundary", ["normal", "prepared", "source", "committed"])
+def test_transfer_revokes_creation_owner(cleanup_case, boundary):
+    c = cleanup_case
+    root = c["repo"].parent
+    first = registration(invoke(c, *creation(c)), True)
+    other = dict(c, registry=seat_registry_file(root, "next"))
+    move = ["transfer", "--scratch", str(root), "--from", "seat", "--to", "next"]
+    if boundary != "normal":
+        interrupt(dict(reconcile=move), "committed" if boundary == "source" else boundary,
+                  c["registry"] if boundary == "source" else other["registry"])
+    if boundary == "committed":
+        registration(invoke(other, *creation(other, seat="next")))
+    else:
+        assert invoke(c, *move).returncode == 0
+    for verb in ("verify-registration", "create"):
+        result = invoke(c, *creation(c, verb))
+        assert result.returncode == 2 and "owner_mismatch" in result.stderr, "predecessor still verifies"
+    data = registration(invoke(other, *creation(other, "verify-registration", seat="next")))
+    assert data["attempt"] == first["attempt"]
+    outgoing = json.loads(c["registry"].with_name(OUTCOMES).read_text().splitlines()[-1])
+    incoming = json.loads(other["registry"].with_name(OUTCOMES).read_text().splitlines()[-1])
+    assert outgoing["transaction"] == incoming["transaction"], "transfer transaction split"
+    assert outgoing["creation"]["attempt"] == first["attempt"], "missing outgoing association"
+    seat_registry_file(root, "third")
+    assert run_transfer(root, pred="seat", succ="third").returncode == 1, "second successor acquired"
+
+
+def test_transferred_pending_cannot_resume_as_creator(cleanup_case, monkeypatch):
+    c = cleanup_case
+    root = pending_add(c, monkeypatch, checkout=False).parent
+    other = dict(c, registry=seat_registry_file(root, "next"))
+    assert run_transfer(root, pred="seat", succ="next").returncode == 0
+    result = invoke(other, *creation(other))
+    assert result.returncode == 2 and "owner_mismatch" in result.stderr, "pending association ignored"
+    assert not (root / "build").exists()
+
+
+@pytest.mark.parametrize("case", ["resume", "source", "foreign", "adopt", "abandon", "replay", "branch"])
+def test_pending_handoff(cleanup_case, monkeypatch, case):
+    c = cleanup_case
+    tree = pending_add(c, monkeypatch, checkout=case in ("adopt", "replay", "branch"))
+    root = tree.parent
+    other = dict(c, registry=seat_registry_file(root, "next"))
+    assert run_transfer(root, pred="seat", succ="next").returncode == 0
+    before = births(c).read_bytes()
+    verify = creation(other, "verify-registration", seat="next")
+    adopt_args = ["register", "--adopt-legacy", "--kind", "worktree"]
+    if case in ("resume", "source", "foreign", "branch"):
+        if case == "branch":
+            run_git(tree, "branch", "-m", "different")
+            args = adopt_args + verify[1:]
+        elif case == "resume":
+            args = creation(c)
+        else:
+            args = adopt_args + creation(c if case == "source" else other, "verify-registration")[1:]
+        result = invoke(c, *args)
+        reason = "identity_changed" if case == "branch" else "owner_mismatch"
+        assert result.returncode == 2 and reason in result.stderr, f"wrong pending decision: {case}"
+        assert births(c).read_bytes() == births(other).read_bytes() == before
+        assert tree.exists() == (case == "branch")
+        return
+    if case == "replay":
+        for key in ("PATH", "CLEANUP_GUARD", "GUARD_LOG"):
+            monkeypatch.setenv(key, c["env"][key])
+        interrupt(dict(reconcile=adopt_args + verify[1:]), "committed", other["registry"])
+        registration(invoke(other, *creation(other, seat="next")), provenance="observed-legacy")
+    else:
+        result = invoke(other, *adopt_args, *verify[1:])
+        assert result.stdout.startswith("abandoned " if case == "abandon" else "adopted "), \
+            f"successor could not resolve: {case}"
+    assert births(c).read_bytes() == before and births(other).read_bytes().startswith(before)
+    last = dict(c, registry=seat_registry_file(root, "last"))
+    assert run_transfer(root, pred="next", succ="last", report_paths=True).returncode == 0
+    if case == "abandon":
+        assert not births(last).exists() and not registry_rows(last), "abandoned intent forwarded"
+    else:
+        data = registration(invoke(last, *creation(last, "verify-registration", seat="last")),
+                            provenance="observed-legacy")
+        assert data["attempt"] == events(c)[0]["attempt"] and registry_rows(other)[0][3] == "next"
+        assert events(last)[-1]["event"] == "bound", "resolved intent still pending"
+
+
+@pytest.mark.parametrize("kind", ["carried", "held", "reseated", "conflict"])
+def test_transfer_preserves_creation_generation(cleanup_case, kind):
+    c = cleanup_case
+    root = c["repo"].parent
+    first = registration(invoke(c, *creation(c)), True)
+    row = first["claim"]
+    pending = registration(invoke(c, *creation(c, branch="pending")), True)["claim"]
+    log = births(c)
+    log.write_text("".join(log.read_text().splitlines(True)[:4]))
+    unknown = [row[0], str(root / "legacy"), "worktree", "seat", "OLD", row[-1]]
+    c["registry"].write_text(HEADER + "\n" + "\t".join(row) + "\n" + "\t".join(unknown) + "\n")
+    before = log.read_bytes()
+    target = seat_registry_file(root, "next", [] if kind in ("carried", "conflict") else [
+        row if kind == "reseated" else [*row[:3], "next", "ROW", row[-1]]])
+    other = dict(c, registry=target)
+    if kind == "conflict":
+        assert invoke(c, "register", "--registry", str(target), "--repo", row[0], "--path", row[1],
+                      "--seat", "next", "--row", "ROW", "--kind", "worktree").returncode == 0
+    for _ in range(2):
+        result = run_transfer(root, pred="seat", succ="next", reclaim=True, report_paths=True)
+        assert result.returncode == int(kind == "conflict"), result.stderr
+        assert ("generation_mismatch" in result.stdout) == (kind == "conflict")
+        assert "cleanup_transfer_path: " + pending[1] not in result.stdout
+    assert log.read_bytes() == before
+    if kind != "conflict":
+        last = seat_registry_file(root, "last")
+        assert run_transfer(root, pred="next", succ="last").returncode == 0
+        other = dict(c, registry=last)
+        assert events(other) == events(c), "birth or pending evidence lost"
+        data = registration(invoke(c, *creation(other, "verify-registration", seat="last")))
+        assert data["attempt"] == first["attempt"]
+    assert {r[1] for r in registry_rows(other)} == {row[1], unknown[1]}
+
+
+def test_creation_rejects_malformed_transfer_source(cleanup_case):
+    c = cleanup_case
+    root = c["repo"].parent
+    registration(invoke(c, *creation(c)), True)
+    target = seat_registry_file(root, "next")
+    assert run_transfer(root, pred="seat", succ="next").returncode == 0
+    history = target.with_name(OUTCOMES)
+    item = json.loads(history.read_text())
+    item["source"] = item["creation"]["source_claim"] = None
+    history.write_text(json.dumps(item) + "\n")
+    result = invoke(c, "validate-state", "--registry", str(target))
+    assert result.returncode == 2 and "invalid metadata" in result.stderr, "malformed source not refused"
 
 
 def test_transfer_reseats_only_worktree_rows_and_is_idempotent(transfer_case):
@@ -2156,7 +2781,7 @@ def test_infrastructure_failure_is_not_path_isolation(transfer_case, fault, caps
         assert (c["pred"].read_bytes(), target.read_bytes()) == before
 
 
-def interrupt(c, boundary):
+def interrupt(c, boundary, registry=None):
     child = """
 import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("sweep", sys.argv[1])
@@ -2167,7 +2792,7 @@ at = sys.argv[2]
 publish, write = s.publish_journal, s.write_image
 def journal(*args):
     publish(*args)
-    if args[-1]["state"] == at:
+    if args[-1]["state"] == at and (not sys.argv[3] or args[-1]["registry"] == sys.argv[3]):
         os._exit(42)
 def image(fd, before, after, name):
     if at == "partial" and "registry" in name:
@@ -2179,9 +2804,9 @@ def image(fd, before, after, name):
     if at in name:
         os._exit(42)
 s.publish_journal, s.write_image = journal, image
-sys.exit(s.main(sys.argv[3:]))
+sys.exit(s.main(sys.argv[4:]))
 """
-    result = subprocess.run([sys.executable, "-c", child, str(SWEEP), boundary, *c["reconcile"]])
+    result = subprocess.run([sys.executable, "-c", child, str(SWEEP), boundary, registry or "", *c["reconcile"]])
     assert result.returncode == 42
 
 
@@ -3361,6 +3986,58 @@ def test_nested_candidates_protect_parent(owner):
     run_git(o.path, "init", "-q", "unknown")
     o.event(key="again")
     assert "nested_protected" in o.prepare(1, "again")
+
+
+@pytest.mark.parametrize("verb", ["plan", "record-context", "prepare-remove"])
+@pytest.mark.parametrize("kind", ["bound", "legacy", "recovered", "context"])
+def test_source_refuses_after_transfer(owner, kind, verb):
+    o = owner
+    if kind == "legacy":
+        births(o.c).rename(o.root / "unused")
+    if kind == "context":
+        o.bind()
+        o.event()
+    dest = seat_registry_file(o.root, SUCC)
+    move = ["transfer", "--scratch", str(o.root), "--from", "seat", "--to", SUCC]
+    if kind == "recovered":
+        interrupt(dict(reconcile=move), "committed", dest)
+        other = dict(o.c, registry=dest)
+        registration(invoke(other, *creation(other, branch="feature", seat=SUCC, path=o.path)),
+                     provenance="observed-legacy")
+    else:
+        o.run(0, *move)
+    if verb == "plan":
+        result = invoke(o.c, "plan", *o.reg)
+        assert result.returncode == 2 and "owner_mismatch" in result.stderr, "source still plans"
+        assert "worktree remove" not in result.stdout
+        assert not o.c["guard_log"].exists(), "forwarded claim reached guard"
+    elif verb == "record-context":
+        assert "owner_mismatch" in o.bind(2), "source can record context"
+    else:
+        assert "owner_mismatch" in o.prepare(2), "prepare did not check ownership"
+        assert not o.pending.exists()
+
+
+def test_source_cannot_readopt_after_transfer(owner):
+    o = owner
+    seat_registry_file(o.root, SUCC)
+    o.run(0, "transfer", "--scratch", o.root, "--from", "seat", "--to", SUCC)
+    result = adopt(o.c)
+    assert result.returncode == 2 and "owner_mismatch" in result.stderr, "source re-adopted"
+
+
+def test_plan_rechecks_transfer_after_guard(owner):
+    o = owner
+    seat_registry_file(o.root, SUCC)
+    guard = o.s.guard_reason
+
+    def transfer(*args):
+        reason = guard(*args)
+        assert run_transfer(o.root, pred="seat", succ=SUCC).returncode == 0
+        return reason
+
+    o.patch.setattr(o.s, "guard_reason", transfer)
+    assert "owner_mismatch" in o.run(2, "plan", *o.reg)
 
 
 @pytest.mark.parametrize("kind", ["carried", "held", "reseated"])
