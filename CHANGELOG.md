@@ -3,6 +3,29 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.15
+
+Three changes since v0.3.14. Tagging this release installs nothing.
+
+- **Context windows for Claude 5.6 (#100).** `skills/_lib/model-windows.tsv` gains
+  exact-id rows giving `claude-opus-5-6` and `claude-sonnet-5-6` a
+  1000000-token window, the figure Anthropic's model pages list for both ids.
+  Until a consumer takes this file, a seat on either id reads the 200000
+  fallback. A new test in `scripts/tests/test_core_model_registry.py` checks
+  each id against the shipped table. The file is in `.core-manifest`, so a
+  consumer that vendors it re-copies it at this tag.
+- **Friction records under the old field name (#96).**
+  `skills/_lib/onboarding_friction.py` now reads friction records written under
+  the old field name, with new tests in `skills/_lib/tests/test_onboarding_friction.py`.
+  The module and its test are both in `.core-manifest`, so a consumer that
+  vendors them re-copies both at this tag.
+- **Setup lock test (#97).** A repository-only test now waits for the setup
+  lock after an apply-point SIGKILL. Nothing in the manifest changes.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0 and `rails`
+at 0.2.2. The `ledger-hooks` pin and the vendored ledger stay at `v0.7.0`. The
+README's named current tag moves to `v0.3.15`.
+
 ## v0.3.14
 
 Eleven changes since v0.3.13. Tagging this release installs nothing; installing
