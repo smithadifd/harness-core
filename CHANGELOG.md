@@ -3,6 +3,59 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.3.16
+
+One change since v0.3.15: the ledger pin move (#102). Tagging this release
+installs nothing; installing the plugins from this tag installs what the
+marketplace pins.
+
+The pin and the vendored ledger:
+
+- The marketplace's `ledger-hooks` pin, and `ledger-vendor.pin` with the
+  vendored `skills/_lib/ledger` copy, move from ledger `v0.7.0` to `v0.8.1`
+  (commit `7c22f88005dae89e57504e5ac2ed87c4fe9e656e`). The plugin list version
+  of `ledger-hooks` becomes 0.8.1.
+- No new SQL migration, verified from the ledger diff `v0.7.0..v0.8.1` (no
+  file under `ledger/migrations` changes).
+- The search index format is 4 in both v0.7.0 and v0.8.1, verified from the
+  same diff (`INDEX_FORMAT` stays 4).
+- The plugin manifest's only change in that diff is its version, 0.7.0 to
+  0.8.1, so its hooks and options are unchanged and there is no new hook.
+
+New in the ledger since v0.7.0:
+
+- The `reclaim-handoff` verb, which recovers a session hand-off whose seat is
+  lost, and the reserved `loop.reclaimed` event kind it writes.
+- `claim` checks the item's revision and its holder.
+- `query` and `ready` give each item's `spec_version` and take `--has-spec`
+  and `--missing-spec`.
+- A verb about one item reads that item alone, not every item.
+- `doctor` points a stale session hand-off at `reclaim-handoff` rather than
+  printing a release command.
+- The credential scan excuses one known test placeholder.
+
+Why v0.8.1 and not v0.8.0: v0.8.0's credential scan module listed the five
+Slack token prefixes as whole strings in its own prefix table, and this
+repository's public secret-shape check reads two of them as a token. v0.8.1
+writes them in pieces, with no change to what the scan finds. The vendored
+copy is a byte copy, so the fix was taken at the source.
+
+A consumer that vendors the ledger folder re-copies every file under
+`skills/_lib/ledger` at this tag, including four new files, which
+`.core-manifest` now lists: `verbs/reclaim_handoff.py` and the tests
+`tests/test_lease_read_one_item.py`, `tests/test_loop_reclaim_handoff.py` and
+`tests/test_spec_version_filter.py`.
+
+Upgrade readers before the writer. A copy of the ledger at 0.7.0 or earlier
+refuses a database or export that holds a `loop.reclaimed` event (`verify`
+stops with `unknown-kind:loop.reclaimed`). Nothing writes one until a recovery
+runs. Every copy of the ledger that reads a given database (a vendored copy and
+the `ledger-hooks` plugin included) must be at 0.8.0 or later before any seat
+runs `reclaim-handoff` against it, and until every copy is, nobody runs it.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0 and `rails`
+at 0.2.2. The README's named current tag moves to `v0.3.16`.
+
 ## v0.3.15
 
 Three changes since v0.3.14. Tagging this release installs nothing.
