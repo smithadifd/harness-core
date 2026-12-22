@@ -3957,6 +3957,72 @@ def test_report_counts_a_lane_scratch_record_as_seat_metadata(fleet):
     assert f"path={tree}\towner=seat-b\tlifecycle=transferred" in result.stdout
 
 
+
+def registry_metadata_folder(tmp: Path) -> Path:
+    """A folder whose only entry is a header-only registry."""
+    folder = tmp / "registry-metadata"
+    folder.mkdir()
+    folder.chmod(0o700)
+    registry = folder / "cleanup-items.tsv"
+    registry.write_text(HEADER + "\n", encoding="utf-8")
+    registry.chmod(0o600)
+    return folder
+
+
+def test_report_owns_a_removals_file_beside_the_registry(cleanup_case):
+    """A registry folder with a removals file reports no unowned artifact
+    and exits 0. The file is metadata, not a registry the report parses."""
+    case = cleanup_case
+    folder = registry_metadata_folder(case["tmp"])
+    sweep = load_sweep()
+    removals = folder / sweep.REMOVALS
+    removals.write_text('{"id":"removal"}\n', encoding="utf-8")
+    removals.chmod(0o600)
+    result = invoke(case, "report", "--root", str(folder))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sweep.REMOVALS not in result.stdout
+    assert "incomplete:" not in result.stdout
+    assert result.stdout.split("[artifacts]\n", 1)[1].startswith("summary ")
+
+
+def test_report_owns_a_reservation_file_beside_the_registry(cleanup_case):
+    """A registry folder with a reservation file reports no unowned artifact
+    and exits 0. A pending removal is metadata, not an incomplete read."""
+    case = cleanup_case
+    folder = registry_metadata_folder(case["tmp"])
+    sweep = load_sweep()
+    reservation = folder / sweep.RESERVATION
+    reservation.write_text('{"version":1}\n', encoding="utf-8")
+    reservation.chmod(0o600)
+    result = invoke(case, "report", "--root", str(folder))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sweep.RESERVATION not in result.stdout
+    assert "incomplete:" not in result.stdout
+    assert "recovery_required" not in result.stdout
+    assert result.stdout.split("[artifacts]\n", 1)[1].startswith("summary ")
+
+
+def test_report_still_reports_an_unknown_cleanup_file_as_unowned(cleanup_case):
+    """A stray cleanup-* file beside the removal records is still an unowned
+    artifact, and the report exits 1."""
+    case = cleanup_case
+    folder = registry_metadata_folder(case["tmp"])
+    sweep = load_sweep()
+    removals = folder / sweep.REMOVALS
+    removals.write_text('{"id":"removal"}\n', encoding="utf-8")
+    removals.chmod(0o600)
+    reservation = folder / sweep.RESERVATION
+    reservation.write_text('{"version":1}\n', encoding="utf-8")
+    reservation.chmod(0o600)
+    stray = folder / "cleanup-stray.txt"
+    stray.write_text("not metadata\n", encoding="utf-8")
+    result = invoke(case, "report", "--root", str(folder))
+    assert result.returncode == 1, result.stdout + result.stderr
+    artifacts = result.stdout.split("[artifacts]\n", 1)[1]
+    assert f"path={stray}\towner=-\tlifecycle=artifact" in artifacts
+    assert "incomplete:" not in result.stdout
+
+
 # --- transfer --accepted: the recorded handoff ---------------------------
 
 
