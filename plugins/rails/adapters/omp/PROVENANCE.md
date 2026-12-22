@@ -9,17 +9,19 @@ Git mode 100644. Installed modes are listed in the [install manifest](#install-m
 |---|---|---|---|
 | Existing policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `15fd50ed628b3e078ea5e9a58b8fe04f678b2ea6` | `78555c7c88025fe2a59df4bd079259dbabcd979aff9b5fcc24334aa87f5d5bfd` |
 | Historical adapter source | `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | `b77276352e7a07aed2951ab29eefcb85d36cd57d` | `e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb` |
-| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `ffc3eaa60e6a77542676d74920b5fe6d634be25216994782115263bd0d8678cc` |
-| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `ab6e0ac4fbe2e7b6d375ff83fd61d7fad52d7159` | `5a2be2edf0b39608ed6993432a8ab4a79bf6985df3ee6be6315d1056e74e6c25` |
+| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `ecd50bd996f8da27532deaab293cb32d55eb92ad6a1c62e05a43eed7d717467c` |
+| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `277416728cd42709e62008aeba93703125c34a7e` | `adf6d3a45684ec942366729e5522bcd238b50b1220e67a7ee90154599ceb00bb` |
 
 The adapter pins the engine named in the pinned policy engine row; the
 existing policy engine row records the engine at the baseline. The engine
-moved twice since the baseline: a registered cleanup removal's `-C` operand
-may now reach the registered repository through a link or an unquoted
-leading `~/`; and its persistent guard log records the denied command's outer
-word (logging only: no verdict, reason, exit status or message changed). The
-optional adapter's own audit record gained the same word in the same change,
-so the resulting optional adapter row moved with it.
+moved three times since the baseline: a registered cleanup removal's `-C`
+operand may now reach the registered repository through a link or an unquoted
+leading `~/`; its persistent guard log records the denied command's outer
+word; and a denial with no `SEAT_SCRATCH` folder now leaves a line in a default
+log. The last two are logging only: no verdict, reason, exit status or message
+changed. The optional adapter's own audit record gained the same word, and the
+same default log, in the same changes, so the resulting optional adapter row
+moved with them.
 
 The historical adapter is a public source locator, not a second engine or a
 claim of byte identity. Its row above records the historical copy at the
@@ -38,7 +40,7 @@ Line references below identify the historical adapter at the baseline.
 | 1–46 | Deny-only coverage, explicit startup boundary and race limits; no raw capture or activation claim |
 | 48–78 | One module-relative regular engine file, live SHA-256 admission on every guarded call; eight-second child budget |
 | 79–120, 134–164 | No allow reason or fork-warning exception; fixed safe hints and generic unknown-code hint; current rm-root and cleanup log classes |
-| 175–286 | Armed-only bounded Perl audit, denials only, no home fallback; the record adds the outer command word or `<unrecorded>`, derived the same way as the shell adapter; append only through a single-link regular descriptor owned by the effective uid; existing modes preserved |
+| 175–286 | Bounded Perl audit, denials only, to `SEAT_SCRATCH` or else to the default log, whose writer is the shell adapter's program; the `SEAT_SCRATCH` record adds the outer command word or `<unrecorded>`, derived the same way as the shell adapter; append only through a single-link regular descriptor owned by the effective uid; existing modes preserved |
 | 299–349 | Explicit process-group cleanup outcomes and cycle-safe physical cwd metadata validation |
 | 369–400 | Exact lowercase Bash classification, required-field snapshots and strict optional input-cwd grammar |
 | 407–470 | Async bounded streams and group cleanup; privileged absolute Bash reads mode-0644 policy; anchored literal two-key verdict grammar |
@@ -74,5 +76,5 @@ callback coverage from startup admission, and package behavior from confinement.
 
 | Installed path relative to `<root>/<provider-commit>/` | Mode | SHA-256 |
 |---|---|---|
-| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `5a2be2edf0b39608ed6993432a8ab4a79bf6985df3ee6be6315d1056e74e6c25` |
-| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `ffc3eaa60e6a77542676d74920b5fe6d634be25216994782115263bd0d8678cc` |
+| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `adf6d3a45684ec942366729e5522bcd238b50b1220e67a7ee90154599ceb00bb` |
+| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `ecd50bd996f8da27532deaab293cb32d55eb92ad6a1c62e05a43eed7d717467c` |

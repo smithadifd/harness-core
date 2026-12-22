@@ -167,10 +167,18 @@ cannot settle or append twice.
 
 ## Logging and residuals
 
-- **Logging:** attended denials only, with an existing absolute `SEAT_SCRATCH`
-  directory; `CLAUDE_SEAT_UNATTENDED=1` disables appends. No home fallback or raw
-  capture. `guard.log` records exactly timestamp, deny event, code, class, cwd
-  and word, in that order. The word is the basename of the command's first
+- **Logging:** attended denials only, never raw capture;
+  `CLAUDE_SEAT_UNATTENDED=1` disables appends. With `SEAT_SCRATCH` an existing
+  absolute directory, `guard.log` there records exactly timestamp, deny event,
+  code, class, cwd and word, in that order. Otherwise the default log,
+  `harness-rails/guard-denials.jsonl` below an absolute `XDG_STATE_HOME`, else
+  below `.local/state` in an absolute `HOME`, records exactly timestamp, code,
+  word and session; `RAILS_GUARD_LOG` set to exactly `off` disables it. The
+  session is always empty here: an OMP tool call names none. The default log's
+  writer is the shell adapter's own program, with its checks (a private folder
+  and file owned by the effective uid, one link, no symlink at either), its
+  1 MiB limit with one older file, and its lock; it reads the environment at
+  each append. The word is the basename of the command's first
   complete unquoted literal word (`[A-Za-z0-9_./+-]` ended by a space, tab,
   LF, `;`, `&` or `|`, read from at most the first 4096 characters), 1–128
   characters starting with `[A-Za-z0-9_]`, or `<unrecorded>` for anything else:
@@ -178,12 +186,12 @@ cannot settle or append twice.
   other character, or a block before the command is read. It is the outer
   word, never a later argument: `env A=x rm` records `env`. The word comes from
   the one command snapshot the policy judges; the writer refuses any other
-  value. Older records in the same file may lack the field. Cwd is identifying
+  value. Older records in `guard.log` may lack the field. Cwd is identifying
   local write authority. Absolute Perl runs with an
   empty environment, no-follow/nonblocking regular-file open and new-file
   mode 0600. After opening, the descriptor must have exactly one link and be
-  owned by the effective uid; otherwise no append occurs. Existing modes
-  persist. Internal 0.45/0.5-second bounds and a 500-ms caller/group bound limit
+  owned by the effective uid; otherwise no append occurs. Existing modes of
+  `guard.log` persist. Internal 0.45/0.5-second bounds and a 500-ms caller/group bound limit
   the writer. Writer faults never change a denial; parent symlinks and
   filesystem races remain.
 - **Cleanup:** only the existing public policy decides. Removed merged/pushed
@@ -200,7 +208,7 @@ cannot settle or append twice.
   wrappers, other deleters and independent eval tools remain outside coverage.
   This is not historical source-policy parity.
 - **Races/bounds:** cwd and payload can change after checks. The engine digest
-  check at adapter line 198 precedes Bash reopening its pathname at line 246;
+  check at adapter line 310 precedes Bash reopening its pathname at line 360;
   a replacement between hash and run can execute unchecked bytes. No fd-bound
   engine execution or control over OMP's eventual spawn is provided. New
   sessions/groups can escape group kills; the policy has a separate cleanup

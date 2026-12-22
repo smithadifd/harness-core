@@ -33,7 +33,9 @@ async function load(options = {}) {
   const calls = [];
   const children = [];
   const consoleOutput = [];
-  const env = { ...process.env, ...options.env };
+  // The default log is off, and its folder is this suite's own if a row turns
+  // it on; test_destructive_guard_default_log.py covers it.
+  const env = { ...process.env, XDG_STATE_HOME: path.join(storage, 'state'), RAILS_GUARD_LOG: 'off', ...options.env };
   // No parent arming variables: only the wrapper's minimal environment plus explicit fixtures.
   const fsView = { ...fs, ...options.fs };
   const fakeProcess = { env, cwd: options.cwd ?? (() => session), kill: options.kill ?? (() => true) };
