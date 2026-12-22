@@ -159,13 +159,17 @@ def check_reader(registry, fd):
     reject_pending(registry)
 
 
-def reject_pending(registry):
-    reject_reservation(registry)
+def reject_journal(registry):
     try:
         os.lstat(Path(registry).with_name(JOURNAL))
     except FileNotFoundError:
         return
     raise Refused("recovery_required: pending registry transaction")
+
+
+def reject_pending(registry):
+    reject_reservation(registry)
+    reject_journal(registry)
 
 
 def read_registry(registry: str) -> list[tuple[str, str, str, str, str, str]]:
@@ -2094,8 +2098,11 @@ def report_records(records, errors):
                         check_reader(registry, stream.fileno())
                     except Refused as exc:
                         # The reservation is metadata this report owns.
+                        # reject_pending raises it before the journal, so a
+                        # swallowed reservation must not hide that check.
                         if str(exc) != "recovery_required: pending removal":
                             raise
+                        reject_journal(registry)
                     text = read_private_text(str(file))
             else:
                 text = read_private_text(str(file))

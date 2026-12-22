@@ -4023,6 +4023,33 @@ def test_report_still_reports_an_unknown_cleanup_file_as_unowned(cleanup_case):
     assert "incomplete:" not in result.stdout
 
 
+def test_report_stays_incomplete_when_a_reservation_and_journal_both_sit_beside_the_registry(cleanup_case):
+    """A registry folder holding both the removal reservation and a registry
+    transaction journal is still reported incomplete and exits 2. Swallowing
+    the reservation must not hide the pending transaction."""
+    case = cleanup_case
+    folder = registry_metadata_folder(case["tmp"])
+    sweep = load_sweep()
+    reservation = folder / sweep.RESERVATION
+    reservation.write_text('{"version":1}\n', encoding="utf-8")
+    reservation.chmod(0o600)
+    journal = folder / sweep.JOURNAL
+    journal.write_text('{"state":"prepared"}\n', encoding="utf-8")
+    journal.chmod(0o600)
+    result = invoke(case, "report", "--root", str(folder))
+    assert result.returncode == 2, result.stdout + result.stderr
+    registry = folder / "cleanup-items.tsv"
+    assert (
+        f"incomplete: {registry}: recovery_required: pending registry transaction"
+        in result.stdout
+    ), result.stdout
+    assert "recovery_required: pending removal" not in result.stdout
+    artifacts = result.stdout.split("[artifacts]\n", 1)[1]
+    assert f"path={reservation}" not in artifacts
+    assert f"path={journal}" not in artifacts
+    assert "incomplete:" in result.stdout
+
+
 # --- transfer --accepted: the recorded handoff ---------------------------
 
 
