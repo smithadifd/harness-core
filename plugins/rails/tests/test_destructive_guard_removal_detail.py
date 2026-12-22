@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -66,11 +67,11 @@ class World:
     def __init__(self, base):
         self.base = base.resolve()
         self.primary, self.tree, self.other = (self.base / name for name in ("primary", "tree", "other"))
-        self.home, self.cwd = self.base / "home", self.base / "elsewhere"
+        self.home_dir, self.cwd = self.base / "home", self.base / "elsewhere"
         self.registry = self.base / "seat" / "cleanup-items.tsv"
         self.seat = "seat-test"
         self.copies = 0
-        for folder in (self.primary / "sub", self.home, self.cwd):
+        for folder in (self.primary / "sub", self.home_dir, self.cwd):
             folder.mkdir(parents=True)
         self.registry.parent.mkdir(mode=0o700)
         self.registry.parent.chmod(0o700)
@@ -88,7 +89,7 @@ class World:
         self.command = self.remove(self.tree)
 
     def git(self, folder, *args):
-        env = environment(self.home, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        env = environment(self.home_dir, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
         done = subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
                               env=env, capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, done.stderr
@@ -98,7 +99,7 @@ class World:
         return f"git -C {self.primary} worktree remove {tree}"
 
     def env(self, **extra):
-        return environment(self.home, **{"CLEANUP_ITEMS_REGISTRY": self.registry, "CLEANUP_SEAT": self.seat, **extra})
+        return environment(self.home_dir, **{"CLEANUP_ITEMS_REGISTRY": self.registry, "CLEANUP_SEAT": self.seat, **extra})
 
     def policy(self, engine=None, **extra):
         """The engine's stdout for this world's command."""
@@ -403,10 +404,23 @@ def shell_message(world, engine=None, **extra):
     return message_of(result)
 
 
-def omp_message(module):
+def installed(world, module):
+    """MODULE beside an executable engine. The historical adapter runs the engine
+    file itself, and this repository tracks files without the execute bit."""
+    folder = world.base / "hooks"
+    folder.mkdir(exist_ok=True)
+    for relative, mode in ((module, 0o600), (ENGINE, 0o700)):
+        copy = folder / os.path.basename(relative)
+        shutil.copyfile(ROOT / relative, copy)
+        copy.chmod(mode)
+    return folder / os.path.basename(module)
+
+
+def omp_message(module, copied=False):
     def message(world, **extra):
         env = {name: str(value) for name, value in world.env(**extra).items()}
-        result = omp_run([(env, omp_event(world.command), {"module": str(ROOT / module)})], world.cwd)[0]
+        path = installed(world, module) if copied else ROOT / module
+        result = omp_run([(env, omp_event(world.command), {"module": str(path)})], world.cwd)[0]
         assert result and result["block"] is True, result
         return result["reason"]
     return message
@@ -416,7 +430,7 @@ def omp_message(module):
 ADAPTERS = {
     "shell": (shell_message, lambda state, home: log_in(state), KEYS),
     "optional": (omp_message(OPTIONAL), lambda state, home: log_in(state), KEYS),
-    "historical": (omp_message(HISTORICAL), lambda state, home: home / ".local/state/guard/guard.jsonl", SEAT_KEYS),
+    "historical": (omp_message(HISTORICAL, copied=True), lambda state, home: home / ".local/state/guard/guard.jsonl", SEAT_KEYS),
 }
 
 
@@ -432,7 +446,7 @@ def test_a_real_refusal_ends_with_its_sentence_and_logs_the_name(adapter, world)
         message = denied_message(world, **extra)
         assert "(reason=unsafe_worktree_remove): " in message
         assert message.split(" This deny is final: ")[0].endswith(ending), message
-    for log, keys in ((scratch / "guard.log", SEAT_KEYS), (default_log(state, world.home), default_keys)):
+    for log, keys in ((scratch / "guard.log", SEAT_KEYS), (default_log(state, world.home_dir), default_keys)):
         lines = lines_of(log)
         assert len(lines) == 1, f"{log.name}: {len(lines)} lines"
         row = json.loads(lines[0])
