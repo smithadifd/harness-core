@@ -154,13 +154,14 @@ This repository is what ties them into one install.
 
 ## The parts, bottom to top
 
-Seven public parts, each in its own repository, listed from the bottom rung up.
+Eight public parts, each in its own repository, listed from the bottom rung up.
 A part needs only what is beneath it, and the table says what that is. The
 install line in each row is the one that part's own README gives, which is the
-source if this page has fallen behind. `vX.Y.Z` stands for the latest release
-tag of that part's repository: read it on the repository's Tags page, or with
-the `git ls-remote` command that part's README gives, and do not copy a version
-from this page, because a version written here would age.
+source if this page has fallen behind. Where that README gives no working
+install line, the row says so and names no command. `vX.Y.Z` stands for the
+latest release tag of that part's repository: read it on the repository's Tags
+page, or with the `git ls-remote` command that part's README gives, and do not
+copy a version from this page, because a version written here would age.
 
 | Part | Rung | Needs beneath it | Install line | Its README's install heading |
 |---|---|---|---|---|
@@ -171,8 +172,9 @@ from this page, because a version written here would age.
 | [review-gate](https://github.com/smithadifd/review-gate) | Default | Python 3.11 or newer, the `ledger-hooks` plugin's root on `PYTHONPATH` (the accepted versions are listed in its README), `LEDGER_DB`, `gh` and PyYAML | `pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'`, then in the shell that runs it `export PYTHONPATH=<ledger-hooks plugin root>` and `export LEDGER_DB=<file>`, each placeholder an absolute path; the plugin root is the installed plugin's folder under `$HOME/.claude/plugins/cache` (these are the lines its README gives) | [Install](https://github.com/smithadifd/review-gate#install) |
 | [workspace](https://github.com/smithadifd/workspace) | Default | Python 3.11 or newer and PyYAML | `pipx install git+https://github.com/smithadifd/workspace@vX.Y.Z` | [Install](https://github.com/smithadifd/workspace#install) |
 | [mods](https://github.com/smithadifd/mods) | Default | The `ledger` command, 0.1.5 or newer | `claude plugin marketplace add https://github.com/smithadifd/mods.git#ledger--vX.Y.Z`, then `claude plugin install ledger@mods`. Its tags are per mod, and this one is the ledger mod's | [Install](https://github.com/smithadifd/mods#install) |
+| [lanes](https://github.com/smithadifd/delegation) | Default | Reads `second-family-engine.json` and `lane-protected-paths.json` from the `harness-core` folder under `${XDG_CONFIG_HOME:-$HOME/.config}`. The offline tests do not need harness-core installed | No working install line. Its README says `install.sh` does not work yet: it copies the files, then its ownership check of the installed folder fails with `install: installed ownership verification failed`, because that check needs a git checkout and an installed folder has none | [Offline install and uninstall](https://github.com/smithadifd/delegation#offline-install-and-uninstall) |
 
-Lanes, loop, seats and jobs are not public parts yet and have no install line.
+Loop, seats and jobs are not public parts yet and have no install line.
 Optional [OMP adapter artifacts](plugins/rails/adapters/README.md) are public,
 but the Claude plugin does not install them. The deny-only adapter's opt-in
 line, copied from [its README](plugins/rails/adapters/omp/README.md):
