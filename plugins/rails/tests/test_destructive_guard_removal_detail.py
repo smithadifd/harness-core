@@ -67,11 +67,11 @@ class World:
     def __init__(self, base):
         self.base = base.resolve()
         self.primary, self.tree, self.other = (self.base / name for name in ("primary", "tree", "other"))
-        self.home_dir, self.cwd = self.base / "home", self.base / "elsewhere"
+        self.fake_home, self.cwd = self.base / "home", self.base / "elsewhere"
         self.registry = self.base / "seat" / "cleanup-items.tsv"
         self.seat = "seat-test"
         self.copies = 0
-        for folder in (self.primary / "sub", self.home_dir, self.cwd):
+        for folder in (self.primary / "sub", self.fake_home, self.cwd):
             folder.mkdir(parents=True)
         self.registry.parent.mkdir(mode=0o700)
         self.registry.parent.chmod(0o700)
@@ -89,7 +89,7 @@ class World:
         self.command = self.remove(self.tree)
 
     def git(self, folder, *args):
-        env = environment(self.home_dir, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        env = environment(self.fake_home, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
         done = subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
                               env=env, capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, done.stderr
@@ -99,7 +99,7 @@ class World:
         return f"git -C {self.primary} worktree remove {tree}"
 
     def env(self, **extra):
-        return environment(self.home_dir, **{"CLEANUP_ITEMS_REGISTRY": self.registry, "CLEANUP_SEAT": self.seat, **extra})
+        return environment(self.fake_home, **{"CLEANUP_ITEMS_REGISTRY": self.registry, "CLEANUP_SEAT": self.seat, **extra})
 
     def policy(self, engine=None, **extra):
         """The engine's stdout for this world's command."""
@@ -446,7 +446,7 @@ def test_a_real_refusal_ends_with_its_sentence_and_logs_the_name(adapter, world)
         message = denied_message(world, **extra)
         assert "(reason=unsafe_worktree_remove): " in message
         assert message.split(" This deny is final: ")[0].endswith(ending), message
-    for log, keys in ((scratch / "guard.log", SEAT_KEYS), (default_log(state, world.home_dir), default_keys)):
+    for log, keys in ((scratch / "guard.log", SEAT_KEYS), (default_log(state, world.fake_home), default_keys)):
         lines = lines_of(log)
         assert len(lines) == 1, f"{log.name}: {len(lines)} lines"
         row = json.loads(lines[0])
