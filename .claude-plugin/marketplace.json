@@ -32,8 +32,8 @@
         "source": "git-subdir",
         "url": "https://github.com/smithadifd/ledger.git",
         "path": "plugins/ledger-hooks",
-        "ref": "v0.8.0",
-        "sha": "ee56b734de2198b694487c6bb2ce1e9883658586"
+        "ref": "v0.8.1",
+        "sha": "7c22f88005dae89e57504e5ac2ed87c4fe9e656e"
       }
     }
   ]

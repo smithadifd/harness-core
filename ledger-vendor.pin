@@ -28,9 +28,9 @@
 # .pyc file). At least one manifest line, sorted ascending by byte value,
 # no duplicates. The manifest is `git ls-tree -r <sha> ledger/` of the commit.
 repo smithadifd/ledger
-tag v0.8.0
-sha ee56b734de2198b694487c6bb2ce1e9883658586
-4c24eb9b6ed1fe5b0c073251a7342c3c4f8ccff0 __init__.py
+tag v0.8.1
+sha 7c22f88005dae89e57504e5ac2ed87c4fe9e656e
+bfd67fe34538e617073e407bdda2dd4a7b6d8512 __init__.py
 3d2c7ebc6f4050ab400c9623bc020c70ca969bb3 __main__.py
 07b2e97ca67db690f26b77095129c449f2cd18df _sqlite_handle.py
 299a8501d1eda2477f6ffeb073054e7e70fde33f agent_contract.md
@@ -38,7 +38,7 @@ sha ee56b734de2198b694487c6bb2ce1e9883658586
 586d85946e8f858e93748f4b2d41dafc3feded45 backup.py
 902bdb9bf55524d9890db5410ddaa68230a1cbe9 card.py
 240dfecf5b99abdf5d09fe4d8859393a12a432d4 cli.py
-d28cdd0f86b00a78989099a5fdc3e9e92cb91e68 credscan.py
+f0775d24636aabcdd4b306cc9463a90acbb57e14 credscan.py
 74b8bb1f364f2be85a1daf1035067401dff38d86 dbfile.py
 b9ff160a40e67636e2772308301d0273f0635959 decisions.py
 53dbbc49e886a945eb52d56849c7a6d6041d2066 drill.py
@@ -92,7 +92,7 @@ da3bbf90aa0881e134af1ab3cfaf938231898e12 tests/test_cli.py
 646202126710925c0fd49dedd7a254c6aeb6427e tests/test_concurrency.py
 d1aa5f223fbafc2d09b5f12b439e7c628bb01daf tests/test_context.py
 9524dd5b58877a5dcefa30f5aa6bc1826c344b05 tests/test_contract_verb.py
-0ab4107c0ff3082413ddfe238f3eacf8ceb910ee tests/test_credscan.py
+ed3d1dafd675debfb776b294dd4c4e4bffa360db tests/test_credscan.py
 16fa327a6807eb907ce4740e86bbd4c1967781d9 tests/test_dbfile_guard.py
 b30c597f8ff183794964aff16141f3dae4c70f7b tests/test_decisions.py
 04f5f32d95c06811c473ea18eae276079b6a93e6 tests/test_doc_verb.py
