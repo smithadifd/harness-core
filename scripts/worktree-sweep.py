@@ -37,7 +37,9 @@ interrupted result means the owner has stopped the attempt; age never
 cancels it. Exit 1 retains obligations, 2 means accounting is incomplete.
 
 ``report`` inventories both volumes' lane directories without contacting a
-remote or changing any files. Exit 1 means unowned trees or artifacts, 2
+remote or changing any files. A removals record and a removal reservation
+beside a registry are metadata, not artifacts, and the reservation does not
+make the inventory incomplete. Exit 1 means unowned trees or artifacts, 2
 means incomplete. Byte totals exclude unknown sizes and symbolic links.
 """
 from __future__ import annotations
@@ -157,13 +159,17 @@ def check_reader(registry, fd):
     reject_pending(registry)
 
 
-def reject_pending(registry):
-    reject_reservation(registry)
+def reject_journal(registry):
     try:
         os.lstat(Path(registry).with_name(JOURNAL))
     except FileNotFoundError:
         return
     raise Refused("recovery_required: pending registry transaction")
+
+
+def reject_pending(registry):
+    reject_reservation(registry)
+    reject_journal(registry)
 
 
 def read_registry(registry: str) -> list[tuple[str, str, str, str, str, str]]:
@@ -2038,7 +2044,7 @@ def report_inputs(roots, errors):
     """Keep maximal artifact subtrees, not every file in a handback."""
     metadata = {REGISTRY_BASENAME, INHERITED_ROOTS_BASENAME, "cleanup.log",
                 LANE_ROOTS_BASENAME, LIFECYCLE_BASENAME, JOURNAL, OUTCOMES,
-                LANE_SCRATCHES_BASENAME}
+                REMOVALS, RESERVATION, LANE_SCRATCHES_BASENAME}
     records, trees, children = set(), set(), {}
     pending = list(roots)
     while pending:
@@ -2077,7 +2083,8 @@ def report_records(records, errors):
     repos = set()
     complete = True
     for file in sorted(records):
-        if file.name in (LIFECYCLE_BASENAME, JOURNAL, OUTCOMES, LANE_SCRATCHES_BASENAME):
+        if file.name in (LIFECYCLE_BASENAME, JOURNAL, OUTCOMES, REMOVALS,
+                         RESERVATION, LANE_SCRATCHES_BASENAME):
             continue
         before = len(errors)
         registry_rows = []
@@ -2087,7 +2094,15 @@ def report_records(records, errors):
                 fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, "rb") as stream:
                     lock_registry(stream.fileno(), fcntl.LOCK_SH, str(registry))
-                    check_reader(registry, stream.fileno())
+                    try:
+                        check_reader(registry, stream.fileno())
+                    except Refused as exc:
+                        # The reservation is metadata this report owns.
+                        # reject_pending raises it before the journal, so a
+                        # swallowed reservation must not hide that check.
+                        if str(exc) != "recovery_required: pending removal":
+                            raise
+                        reject_journal(registry)
                     text = read_private_text(str(file))
             else:
                 text = read_private_text(str(file))
