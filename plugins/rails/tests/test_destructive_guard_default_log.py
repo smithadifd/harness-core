@@ -172,7 +172,7 @@ def test_the_state_folder_comes_from_xdg_state_home_then_home(writer, home, tmp_
 
 
 def test_a_home_the_environment_does_not_have_is_not_used(tmp_path):
-    """bash fills in HOME itself. The copy's writer call only leaves a mark."""
+    """Nothing looks the home folder up. The copy's writer call only leaves a mark."""
     text = (ROOT / ENGINE).read_text(encoding="utf-8")
     call = '/usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" --'
     assert text.count(call) == 1

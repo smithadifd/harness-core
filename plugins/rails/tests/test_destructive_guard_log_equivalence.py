@@ -328,13 +328,13 @@ def test_derivations_have_no_locale_or_unicode_dependence():
 # The pre-word baseline, rebuilt by reversing FORWARD_DIFF
 
 FORWARD_DIFF = r'''diff --git a/plugins/rails/adapters/omp/destructive-command-guard.mjs b/plugins/rails/adapters/omp/destructive-command-guard.mjs
-index d146ec3..9ce8a49 100644
+index d146ec3..4ab67de 100644
 --- a/plugins/rails/adapters/omp/destructive-command-guard.mjs
 +++ b/plugins/rails/adapters/omp/destructive-command-guard.mjs
 @@ -11,3 +11,3 @@ import { fileURLToPath } from 'node:url';
  const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
 -const ENGINE_SHA256 = '248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391';
-+const ENGINE_SHA256 = 'adf6d3a45684ec942366729e5522bcd238b50b1220e67a7ee90154599ceb00bb';
++const ENGINE_SHA256 = '44185dc6a51687330d75f3f3411ce1fdbe67fcf05ae17ceb2d2f0281772312d4';
  const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 @@ -39,4 +39,37 @@ function logClass(code) {
  
@@ -681,7 +681,7 @@ index b772763..cb82cc9 100644
 +        logDeny(result.code);
          return { block: true, reason: result.reason };
 diff --git a/plugins/rails/hooks/destructive-command-guard.sh b/plugins/rails/hooks/destructive-command-guard.sh
-index b27bc2a..2774167 100644
+index b27bc2a..ad2e80c 100644
 --- a/plugins/rails/hooks/destructive-command-guard.sh
 +++ b/plugins/rails/hooks/destructive-command-guard.sh
 @@ -258,5 +258,7 @@ TIMEOUT_SECONDS=8
@@ -843,16 +843,16 @@ index b27bc2a..2774167 100644
 +
 +# Sets GUARD_LOG_BASE and GUARD_LOG_SUB, whose join is the user's state folder:
 +# XDG_STATE_HOME when it is absolute, else .local/state in HOME when that is
-+# absolute; else returns 1 and nothing is written. bash sets HOME itself when
-+# the environment has none, so only an exported HOME counts.
++# absolute; else returns 1 and nothing is written. An unset HOME is never
++# looked up in the user database.
 +GUARD_LOG_BASE=""
 +GUARD_LOG_SUB=""
 +guard_default_log_base() {
 +  case "${XDG_STATE_HOME:-}" in
 +    /*) GUARD_LOG_BASE=/; GUARD_LOG_SUB="$XDG_STATE_HOME"; return 0 ;;
 +  esac
-+  case "$(declare -p HOME 2>/dev/null)" in
-+    'declare -x HOME="/'*) GUARD_LOG_BASE="$HOME"; GUARD_LOG_SUB=.local/state; return 0 ;;
++  case "${HOME:-}" in
++    /*) GUARD_LOG_BASE="$HOME"; GUARD_LOG_SUB=.local/state; return 0 ;;
 +  esac
 +  return 1
 +}

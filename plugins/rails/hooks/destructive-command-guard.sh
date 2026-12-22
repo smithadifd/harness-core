@@ -480,16 +480,16 @@ exit 1;
 
 # Sets GUARD_LOG_BASE and GUARD_LOG_SUB, whose join is the user's state folder:
 # XDG_STATE_HOME when it is absolute, else .local/state in HOME when that is
-# absolute; else returns 1 and nothing is written. bash sets HOME itself when
-# the environment has none, so only an exported HOME counts.
+# absolute; else returns 1 and nothing is written. An unset HOME is never
+# looked up in the user database.
 GUARD_LOG_BASE=""
 GUARD_LOG_SUB=""
 guard_default_log_base() {
   case "${XDG_STATE_HOME:-}" in
     /*) GUARD_LOG_BASE=/; GUARD_LOG_SUB="$XDG_STATE_HOME"; return 0 ;;
   esac
-  case "$(declare -p HOME 2>/dev/null)" in
-    'declare -x HOME="/'*) GUARD_LOG_BASE="$HOME"; GUARD_LOG_SUB=.local/state; return 0 ;;
+  case "${HOME:-}" in
+    /*) GUARD_LOG_BASE="$HOME"; GUARD_LOG_SUB=.local/state; return 0 ;;
   esac
   return 1
 }
