@@ -9,8 +9,8 @@ Git mode 100644. Installed modes are listed in the [install manifest](#install-m
 |---|---|---|---|
 | Existing policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `15fd50ed628b3e078ea5e9a58b8fe04f678b2ea6` | `78555c7c88025fe2a59df4bd079259dbabcd979aff9b5fcc24334aa87f5d5bfd` |
 | Historical adapter source | `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | `b77276352e7a07aed2951ab29eefcb85d36cd57d` | `e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb` |
-| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `7588965ab602361eec742446ca2194c386653448cbe0d6c4e5a501e01e911e6a` |
-| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `973e9d37bbc22d6dae0c3ec48777eb6bb9457a12` | `be7990d6e5f57aa4c6225c35951c0f0ff06f59a42703adecb2145812ca405c26` |
+| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `2452e1c33859ab2cb6b0879562f60eafdaab2a0b87512585312f4ce88643d194` |
+| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `e0d7527cf44eb13538c80c59fab4f587b1229818` | `f86890212ddb1d7e2c16df70be08bba1f81a6644a44820a4b10b0d2d0f971483` |
 
 The adapter pins the engine named in the pinned policy engine row; the
 existing policy engine row records the engine at the baseline. The engine
@@ -81,5 +81,5 @@ callback coverage from startup admission, and package behavior from confinement.
 
 | Installed path relative to `<root>/<provider-commit>/` | Mode | SHA-256 |
 |---|---|---|
-| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `be7990d6e5f57aa4c6225c35951c0f0ff06f59a42703adecb2145812ca405c26` |
-| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `7588965ab602361eec742446ca2194c386653448cbe0d6c4e5a501e01e911e6a` |
+| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `f86890212ddb1d7e2c16df70be08bba1f81a6644a44820a4b10b0d2d0f971483` |
+| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `2452e1c33859ab2cb6b0879562f60eafdaab2a0b87512585312f4ce88643d194` |

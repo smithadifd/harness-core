@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
-const ENGINE_SHA256 = 'be7990d6e5f57aa4c6225c35951c0f0ff06f59a42703adecb2145812ca405c26';
+const ENGINE_SHA256 = 'f86890212ddb1d7e2c16df70be08bba1f81a6644a44820a4b10b0d2d0f971483';
 const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 const HINTS = {
   unsafe_rm: 'an rm target is not a literal path accepted by the existing rails policy',
@@ -35,13 +35,13 @@ const CHECKS = {
   registry_untrusted: 'the cleanup registry file could not be trusted or read',
   no_registry_row: 'no cleanup row is registered for this worktree',
   other_seat: 'the cleanup row for this worktree belongs to another seat',
-  cwd_inside: 'the command runs inside the tree it would remove',
+  cwd_inside: 'the tree to remove is the repository itself, or the command runs inside it',
   locked: 'the worktree is locked',
   gitdir_mismatch: "the worktree's git pointers do not match this repository",
   tracked_change: 'tracked files differ from HEAD or are hidden from status',
   nested_repository: 'the tree holds another repository',
   untracked_file: 'the tree holds an untracked file',
-  head_not_on_a_branch: 'the checked-out commit is not kept by a branch or remote',
+  head_not_on_a_branch: 'the checked-out commit is not kept by a branch or remote, or the tree holds bisect or per-worktree refs',
   ignored_path: 'an ignored file that is not a Python cache is present',
   unnamed: 'no single check is named',
 };

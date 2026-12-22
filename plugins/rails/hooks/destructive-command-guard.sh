@@ -710,13 +710,13 @@ check_sentence() { # NAME [PATH]
     registry_untrusted) CHECK_SENTENCE='the cleanup registry file could not be trusted or read' ;;
     no_registry_row) CHECK_SENTENCE='no cleanup row is registered for this worktree' ;;
     other_seat) CHECK_SENTENCE='the cleanup row for this worktree belongs to another seat' ;;
-    cwd_inside) CHECK_SENTENCE='the command runs inside the tree it would remove' ;;
+    cwd_inside) CHECK_SENTENCE='the tree to remove is the repository itself, or the command runs inside it' ;;
     locked) CHECK_SENTENCE='the worktree is locked' ;;
     gitdir_mismatch) CHECK_SENTENCE="the worktree's git pointers do not match this repository" ;;
     tracked_change) CHECK_SENTENCE='tracked files differ from HEAD or are hidden from status' ;;
     nested_repository) CHECK_SENTENCE='the tree holds another repository' ;;
     untracked_file) CHECK_SENTENCE='the tree holds an untracked file' ;;
-    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not kept by a branch or remote' ;;
+    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not kept by a branch or remote, or the tree holds bisect or per-worktree refs' ;;
     ignored_path) CHECK_SENTENCE='an ignored file that is not a Python cache is present: \"'"${2:-}"'\"' ;;
     unnamed) CHECK_SENTENCE='no single check is named' ;;
     *) return 1 ;;

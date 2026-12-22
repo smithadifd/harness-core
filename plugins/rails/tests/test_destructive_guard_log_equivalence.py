@@ -331,13 +331,13 @@ def test_derivations_have_no_locale_or_unicode_dependence():
 # The pre-word baseline, rebuilt by reversing FORWARD_DIFF
 
 FORWARD_DIFF = r'''diff --git a/plugins/rails/adapters/omp/destructive-command-guard.mjs b/plugins/rails/adapters/omp/destructive-command-guard.mjs
-index d146ec3..31d0f27 100644 100644
+index d146ec3..965b9af 100644 100644
 --- a/plugins/rails/adapters/omp/destructive-command-guard.mjs
 +++ b/plugins/rails/adapters/omp/destructive-command-guard.mjs
 @@ -11,3 +11,3 @@ import { fileURLToPath } from 'node:url';
  const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
 -const ENGINE_SHA256 = '248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391';
-+const ENGINE_SHA256 = 'be7990d6e5f57aa4c6225c35951c0f0ff06f59a42703adecb2145812ca405c26';
++const ENGINE_SHA256 = 'f86890212ddb1d7e2c16df70be08bba1f81a6644a44820a4b10b0d2d0f971483';
  const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 @@ -29,4 +29,28 @@ const HINTS = {
  };
@@ -351,13 +351,13 @@ index d146ec3..31d0f27 100644 100644
 +  registry_untrusted: 'the cleanup registry file could not be trusted or read',
 +  no_registry_row: 'no cleanup row is registered for this worktree',
 +  other_seat: 'the cleanup row for this worktree belongs to another seat',
-+  cwd_inside: 'the command runs inside the tree it would remove',
++  cwd_inside: 'the tree to remove is the repository itself, or the command runs inside it',
 +  locked: 'the worktree is locked',
 +  gitdir_mismatch: "the worktree's git pointers do not match this repository",
 +  tracked_change: 'tracked files differ from HEAD or are hidden from status',
 +  nested_repository: 'the tree holds another repository',
 +  untracked_file: 'the tree holds an untracked file',
-+  head_not_on_a_branch: 'the checked-out commit is not kept by a branch or remote',
++  head_not_on_a_branch: 'the checked-out commit is not kept by a branch or remote, or the tree holds bisect or per-worktree refs',
 +  ignored_path: 'an ignored file that is not a Python cache is present',
 +  unnamed: 'no single check is named',
 +};
@@ -599,7 +599,7 @@ index d146ec3..31d0f27 100644 100644
 +    } catch { return await blocked('adapter_input_invalid', logCwd, command); }
    });
 diff --git a/plugins/rails/hooks/destructive-command-guard.omp-hook.mjs b/plugins/rails/hooks/destructive-command-guard.omp-hook.mjs
-index b772763..8efa278 100644 100644
+index b772763..7935139 100644 100644
 --- a/plugins/rails/hooks/destructive-command-guard.omp-hook.mjs
 +++ b/plugins/rails/hooks/destructive-command-guard.omp-hook.mjs
 @@ -102,2 +102,3 @@ const HINT_GROUPS = [
@@ -616,13 +616,13 @@ index b772763..8efa278 100644 100644
 +  registry_untrusted: "the cleanup registry file could not be trusted or read",
 +  no_registry_row: "no cleanup row is registered for this worktree",
 +  other_seat: "the cleanup row for this worktree belongs to another seat",
-+  cwd_inside: "the command runs inside the tree it would remove",
++  cwd_inside: "the tree to remove is the repository itself, or the command runs inside it",
 +  locked: "the worktree is locked",
 +  gitdir_mismatch: "the worktree's git pointers do not match this repository",
 +  tracked_change: "tracked files differ from HEAD or are hidden from status",
 +  nested_repository: "the tree holds another repository",
 +  untracked_file: "the tree holds an untracked file",
-+  head_not_on_a_branch: "the checked-out commit is not kept by a branch or remote",
++  head_not_on_a_branch: "the checked-out commit is not kept by a branch or remote, or the tree holds bisect or per-worktree refs",
 +  ignored_path: "an ignored file that is not a Python cache is present",
 +  unnamed: "no single check is named",
 +});
@@ -817,7 +817,7 @@ index b772763..8efa278 100644 100644
 +        logDeny(result.code, result.detail);
          return { block: true, reason: result.reason };
 diff --git a/plugins/rails/hooks/destructive-command-guard.sh b/plugins/rails/hooks/destructive-command-guard.sh
-index b27bc2a..973e9d3 100644 100644
+index b27bc2a..e0d7527 100644 100644
 --- a/plugins/rails/hooks/destructive-command-guard.sh
 +++ b/plugins/rails/hooks/destructive-command-guard.sh
 @@ -258,5 +258,7 @@ TIMEOUT_SECONDS=8
@@ -1150,13 +1150,13 @@ index b27bc2a..973e9d3 100644 100644
 +    registry_untrusted) CHECK_SENTENCE='the cleanup registry file could not be trusted or read' ;;
 +    no_registry_row) CHECK_SENTENCE='no cleanup row is registered for this worktree' ;;
 +    other_seat) CHECK_SENTENCE='the cleanup row for this worktree belongs to another seat' ;;
-+    cwd_inside) CHECK_SENTENCE='the command runs inside the tree it would remove' ;;
++    cwd_inside) CHECK_SENTENCE='the tree to remove is the repository itself, or the command runs inside it' ;;
 +    locked) CHECK_SENTENCE='the worktree is locked' ;;
 +    gitdir_mismatch) CHECK_SENTENCE="the worktree's git pointers do not match this repository" ;;
 +    tracked_change) CHECK_SENTENCE='tracked files differ from HEAD or are hidden from status' ;;
 +    nested_repository) CHECK_SENTENCE='the tree holds another repository' ;;
 +    untracked_file) CHECK_SENTENCE='the tree holds an untracked file' ;;
-+    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not kept by a branch or remote' ;;
++    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not kept by a branch or remote, or the tree holds bisect or per-worktree refs' ;;
 +    ignored_path) CHECK_SENTENCE='an ignored file that is not a Python cache is present: \"'"${2:-}"'\"' ;;
 +    unnamed) CHECK_SENTENCE='no single check is named' ;;
 +    *) return 1 ;;
