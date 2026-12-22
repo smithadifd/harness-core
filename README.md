@@ -969,13 +969,13 @@ v0.1.3 now reads as `ask`.
   untrusted or malformed, they deny every removal by name.
 - **It keeps a small log of its denials.** Each denial adds one line to
   `harness-rails/guard-denials.jsonl` in your state folder: `$XDG_STATE_HOME`
-  when that is an absolute path, else `~/.local/state`. The file stays on your
-  machine; nothing sends it anywhere. A line holds exactly four fields: the
-  UTC time (`timestamp`), the reason code (`code`), the denied command's first
-  word without its folder, such as `rm` or `git`, or `<unrecorded>` (`word`),
-  and the Claude Code session id (`session`, empty when there is none). It
-  never holds an argument, a path, the working folder or any other text of the
-  command.
+  when that is an absolute path, else `.local/state` in your home folder. The
+  file stays on your machine; nothing sends it anywhere. A line holds
+  exactly four fields: the UTC time (`timestamp`), the reason code (`code`),
+  the denied command's first word without its folder, such as `rm` or `git`,
+  or `<unrecorded>` (`word`), and the Claude Code session id (`session`, empty
+  when there is none). It never holds an argument, a path, the working folder
+  or any other text of the command.
   - *Which sessions are logged.* Every session the guard runs in, except one
     with `CLAUDE_SEAT_UNATTENDED=1`, and one whose hooks run confined and
     cannot write that folder. With the delegation loop's `SEAT_SCRATCH` set to

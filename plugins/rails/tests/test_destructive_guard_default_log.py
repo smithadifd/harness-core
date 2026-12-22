@@ -164,6 +164,8 @@ def test_the_state_folder_comes_from_xdg_state_home_then_home(writer, home, tmp_
     for count, value in enumerate(("relative/state", ""), 1):
         deny(writer, environment(home, XDG_STATE_HOME=value), tmp_path, command)
         assert len(lines_of(log_in(home / ".local/state"))) == count, f"XDG_STATE_HOME={value!r} did not fall back to HOME"
+    # A folder of that name is there, so only the absolute-path rule refuses it.
+    (tmp_path / "relative").mkdir()
     before = sorted(tmp_path.rglob("*"))
     for value in ("relative", ""):
         deny(writer, environment(value), tmp_path, command)
