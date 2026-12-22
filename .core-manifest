@@ -96,11 +96,13 @@ skills/_lib/ledger/tests/test_index_refresh.py
 skills/_lib/ledger/tests/test_index_writer_guard.py
 skills/_lib/ledger/tests/test_item_spec.py
 skills/_lib/ledger/tests/test_item_text_escape.py
+skills/_lib/ledger/tests/test_lease_read_one_item.py
 skills/_lib/ledger/tests/test_ledger.py
 skills/_lib/ledger/tests/test_link_duplicate_of.py
 skills/_lib/ledger/tests/test_links_verb.py
 skills/_lib/ledger/tests/test_loop_hand_off.py
 skills/_lib/ledger/tests/test_loop_pr_link.py
+skills/_lib/ledger/tests/test_loop_reclaim_handoff.py
 skills/_lib/ledger/tests/test_loop_writer_identity.py
 skills/_lib/ledger/tests/test_newer_schema_refused.py
 skills/_lib/ledger/tests/test_open_proof.py
@@ -134,6 +136,7 @@ skills/_lib/ledger/tests/test_source_locator.py
 skills/_lib/ledger/tests/test_spec_expect_revision.py
 skills/_lib/ledger/tests/test_spec_read_harness.py
 skills/_lib/ledger/tests/test_spec_title_projection.py
+skills/_lib/ledger/tests/test_spec_version_filter.py
 skills/_lib/ledger/tests/test_utterance_origin.py
 skills/_lib/ledger/tests/test_verb_discovery.py
 skills/_lib/ledger/tests/test_verb_plugins.py
@@ -173,6 +176,7 @@ skills/_lib/ledger/verbs/pick.py
 skills/_lib/ledger/verbs/query.py
 skills/_lib/ledger/verbs/questions.py
 skills/_lib/ledger/verbs/ready.py
+skills/_lib/ledger/verbs/reclaim_handoff.py
 skills/_lib/ledger/verbs/restore.py
 skills/_lib/ledger/verbs/resume.py
 skills/_lib/ledger/verbs/search.py

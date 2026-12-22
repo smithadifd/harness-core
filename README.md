@@ -321,7 +321,7 @@ plugin's release tag names now, and fails when it is not the pinned commit
 
 **Status at this tag.** Setup stores three options on the ledger plugin and
 makes the first ledger write through the ledger plugin's `ledger` command. The
-ledger plugin pinned here (`v0.7.0`) declares those three options
+ledger plugin pinned here (`v0.8.1`) declares those three options
 (`ledger_db`, `ledger_operator` and `ledger_harness`) and ships the `ledger`
 command, so `/harness:setup` gets past its ledger options step. The skills
 plugin pinned here is `sdlc` at `v1.7.0` (commit
@@ -417,7 +417,7 @@ column is each plugin's own version, not this repository's tag: `harness` shows
 0.2.0 and `rails` shows 0.2.2, the versions in their manifests at this
 repository's tag,
 and `sdlc` shows 0.17.0, which is the skills release `v1.7.0` at the pinned
-commit; `ledger-hooks` shows 0.7.0, which is the ledger release `v0.7.0` at
+commit; `ledger-hooks` shows 0.8.1, which is the ledger release `v0.8.1` at
 the pinned commit. Start a new session, or run `/reload-plugins` in an
 open one, to load them. On its first run in a folder, Claude Code asks whether
 you trust it, and the highlighted answer is "No, exit": move to "Yes" before
