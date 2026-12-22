@@ -107,6 +107,28 @@ export const DENY_HINTS = Object.freeze(Object.fromEntries(
 ));
 const DEFAULT_HINT = "see the reason code";
 
+// The checks the engine can name for a refused worktree removal: a closed list
+// with the same sentences as the Claude adapter's check_sentence.
+export const CHECK_SENTENCES = Object.freeze({
+  not_whole_command: "run the six-word removal as the whole command",
+  path_not_literal: "spell both paths as the registry records them, with no symlink",
+  registry_untrusted: "the cleanup registry file could not be trusted or read",
+  no_registry_row: "no cleanup row is registered for this worktree",
+  other_seat: "the cleanup row for this worktree belongs to another seat",
+  cwd_inside: "the command runs inside the tree it would remove",
+  locked: "the worktree is locked",
+  gitdir_mismatch: "the worktree's git pointers do not match this repository",
+  tracked_change: "tracked files differ from HEAD or are hidden from status",
+  nested_repository: "the tree holds another repository",
+  untracked_file: "the tree holds an untracked file",
+  head_not_on_a_branch: "the checked-out commit is not kept by a branch or remote",
+  ignored_path: "an ignored file that is not a Python cache is present",
+  unnamed: "no single check is named",
+});
+// The engine's printable path: no quote, no backslash, at most 160 bytes and
+// the three dots of a cut.
+const PRINTABLE_PATH = /^[ !#-\[\]-~]{1,163}$/;
+
 const CWD_LIKE_KEYS = new Set(["cwd", "workingDirectory", "working_directory", "dir"]);
 // The longest event.input.cwd the adapter reads, in bytes: PATH_MAX on macOS,
 // the smaller of the two platforms the hook runs on. The grammar admits only
@@ -131,16 +153,37 @@ function hasExactKeys(value, expected) {
   return actual.length === wanted.length && actual.every((key, index) => key === wanted[index]);
 }
 
-/** The denial text for a reason code: a fixed template plus the code's hint. */
-export function denyReason(code) {
-  const named = typeof code === "string" && REASON.test(code) ? code : "engine_output_invalid";
-  const hint = Object.prototype.hasOwnProperty.call(DENY_HINTS, named) ? DENY_HINTS[named] : DEFAULT_HINT;
-  return `Destructive command guard denied the command (reason=${named}): ${hint}.`;
+/**
+ * The failed check named by a deny for unsafe_worktree_remove: `{ name }`, or
+ * `{ name, path }` for ignored_path only. Null when the verdict does not have
+ * exactly that shape.
+ */
+function readRefusal(parsed) {
+  if (!isObject(parsed) || parsed.decision !== "deny" || parsed.reason !== "unsafe_worktree_remove") return null;
+  const name = parsed.detail;
+  if (typeof name !== "string" || !Object.prototype.hasOwnProperty.call(CHECK_SENTENCES, name)) return null;
+  if (name !== "ignored_path") return hasExactKeys(parsed, ["decision", "reason", "detail"]) ? { name } : null;
+  if (!hasExactKeys(parsed, ["decision", "reason", "detail", "path"])) return null;
+  return typeof parsed.path === "string" && PRINTABLE_PATH.test(parsed.path) ? { name, path: parsed.path } : null;
 }
 
-function deny(code) {
+/**
+ * The denial text for a reason code: a fixed template plus the code's hint,
+ * and the failed check when the engine named one.
+ */
+export function denyReason(code, refused = null) {
   const named = typeof code === "string" && REASON.test(code) ? code : "engine_output_invalid";
-  return { decision: "deny", reason: denyReason(named), code: named };
+  const hint = Object.prototype.hasOwnProperty.call(DENY_HINTS, named) ? DENY_HINTS[named] : DEFAULT_HINT;
+  const check = refused === null ? "" :
+    `. Refused by check ${refused.name}: ${CHECK_SENTENCES[refused.name]}${refused.path === undefined ? "" : `: "${refused.path}"`}`;
+  return `Destructive command guard denied the command (reason=${named}): ${hint}${check}.`;
+}
+
+function deny(code, refused = null) {
+  const named = typeof code === "string" && REASON.test(code) ? code : "engine_output_invalid";
+  const denial = { decision: "deny", reason: denyReason(named, refused), code: named };
+  if (refused !== null) denial.detail = refused.name;
+  return denial;
 }
 
 /**
@@ -190,7 +233,7 @@ function guardLogWord(command) {
 }
 
 // The guard log writer (core Perl only).
-// Arguments: SCRATCH HOME EVENT CODE CLASS CWD WORD.
+// Arguments: SCRATCH HOME EVENT CODE CLASS CWD WORD [DETAIL].
 // The writer forks: the child picks the target, creates missing folders 0700,
 // opens the file no-follow and non-blocking (created 0600), writes only when it
 // is a regular file, and exits on a 0.5 s alarm. The parent never touches the
@@ -203,7 +246,9 @@ use strict;
 use Fcntl qw(O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK);
 use POSIX qw(strftime WNOHANG);
 use Time::HiRes ();
-my ($scratch, $home, $event, $code, $class, $cwd, $word) = @ARGV;
+my ($scratch, $home, $event, $code, $class, $cwd, $word, $detail) = @ARGV;
+$detail = "" unless defined $detail;
+exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 exit 1 unless defined $cwd;
 exit 1 unless $event =~ /\A(?:allow|ask|deny)\z/ && $code =~ /\A[a-z_]+\z/;
 exit 1 unless $class =~ /\A(?:git-worktree-remove|rm|redirect|other)\z/;
@@ -239,7 +284,8 @@ if ($pid == 0) {
     . ",\"code\":" . json_string($code)
     . ",\"class\":" . json_string($class)
     . ",\"cwd\":" . json_string($cwd)
-    . ",\"word\":" . json_string($word) . "}\n";
+    . ",\"word\":" . json_string($word)
+    . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail)) . "}\n";
   sysopen(my $fh, "$dir/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or POSIX::_exit(1);
   POSIX::_exit(1) unless -f $fh;
   my $wrote = syswrite($fh, $line);
@@ -265,7 +311,8 @@ export const GUARD_LOG_TIMEOUT_MS = 500;
  * The persistent guard log adds the outer executable basename or <unrecorded>
  * to the Claude adapter's fields. In an attended session
  * (CLAUDE_SEAT_UNATTENDED is not "1") a denial appends one
- * JSON line with exactly the keys timestamp, event, code, class, cwd, word to
+ * JSON line with exactly the keys timestamp, event, code, class, cwd, word
+ * (and detail, the failed check's name, when the engine named one) to
  * $SEAT_SCRATCH/guard.log when SEAT_SCRATCH is an existing absolute directory,
  * else to $HOME/.local/state/guard/guard.jsonl (missing folders created 0700,
  * the file 0600). The line never holds argument text. The file is opened
@@ -284,7 +331,7 @@ export const GUARD_LOG_TIMEOUT_MS = 500;
  * the hook factory is given another one, the same way `enginePath` names the
  * engine; tests pass a writer that hangs.
  */
-export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PERL, word = UNRECORDED } = {}) {
+export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PERL, word = UNRECORDED, detail = "" } = {}) {
   try {
     if (!env || env.CLAUDE_SEAT_UNATTENDED === "1") return;
     if (!["allow", "ask", "deny"].includes(event)) return;
@@ -299,7 +346,7 @@ export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PER
     if (typeof word !== "string" || !BASENAME.test(word) || RESERVED_HEADS.has(word)) word = UNRECORDED;
     const result = spawnSync(
       perlPath,
-      ["-e", GUARD_LOG_WRITER, "--", scratch, home, event, code, guardLogClass(code), logCwd, word],
+      ["-e", GUARD_LOG_WRITER, "--", scratch, home, event, code, guardLogClass(code), logCwd, word, ...(detail ? [detail] : [])],
       {
         cwd: "/",
         env: {},
@@ -470,6 +517,8 @@ export function runDestructiveCommandPolicy(
   } catch {
     return deny("engine_output_invalid");
   }
+  const refused = readRefusal(parsed);
+  if (refused !== null) return deny(parsed.reason, refused);
   if (
     !hasExactKeys(parsed, ["decision", "reason"]) ||
     !["allow", "deny", "no_opinion"].includes(parsed.decision) ||
@@ -509,14 +558,14 @@ export function createDestructiveCommandGuardHook({
       // process cwd before that, else empty.
       let logCwd = "";
       let command;
-      const logDeny = (code) => {
+      const logDeny = (code, detail = "") => {
         let word = UNRECORDED;
         try {
           word = guardLogWord(command);
         } catch {
           // Missing metadata must not cost the record or change the decision.
         }
-        appendGuardLog(env, "deny", code, logCwd, { perlPath: guardLogPerl, word });
+        appendGuardLog(env, "deny", code, logCwd, { perlPath: guardLogPerl, word, detail });
       };
       const block = (code) => {
         logDeny(code);
@@ -566,7 +615,7 @@ export function createDestructiveCommandGuardHook({
           return { block: false, reason: result.reason };
         }
         if (result.decision === "no_opinion") return;
-        logDeny(result.code);
+        logDeny(result.code, result.detail);
         return { block: true, reason: result.reason };
       } catch {
         return block("adapter_input_invalid");

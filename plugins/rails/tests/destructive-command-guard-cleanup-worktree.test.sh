@@ -201,12 +201,20 @@ run_policy() { # GUARD CWD COMMAND [SEAT] [REGISTRY]
   fi
 }
 
+# The verdict without the failed check's name: this suite's rows pin the decision
+# and the reason of every removal, and test_destructive_guard_removal_detail.py
+# pins the names. Only a refused worktree removal may carry one, so a detail on
+# any other verdict stays and fails the exact comparison.
+bare_verdict() { # VERDICT
+  printf '%s' "$1" | "$JQ" -c 'if .decision == "deny" and .reason == "unsafe_worktree_remove" then del(.detail, .path) else . end' 2>/dev/null
+}
+
 expect_policy() { # LABEL DECISION REASON GUARD CWD COMMAND [SEAT] [REGISTRY]
   local label="$1" decision="$2" reason="$3" guard="$4" cwd="$5" command_data="$6"
   local seat="${7-seat-test}" registry="${8-$REG}" want
   run_policy "$guard" "$cwd" "$command_data" "$seat" "$registry"
   want="{\"decision\":\"$decision\",\"reason\":\"$reason\"}"
-  if [ "$LAST_OUTPUT" = "$want" ]; then pass "$label -> $decision/$reason"; else fail "$label: got '$LAST_OUTPUT', want '$want'"; fi
+  if [ "$(bare_verdict "$LAST_OUTPUT")" = "$want" ]; then pass "$label -> $decision/$reason"; else fail "$label: got '$LAST_OUTPUT', want '$want'"; fi
 }
 
 cmd() { printf 'git -C %s worktree remove %s' "$PRIMARY" "$1"; }
@@ -368,7 +376,7 @@ emit('a2-drop-nested-git-scan', source.replace('  cleanup_nested_git_absent "$CL
 emit('a2-restore-pyc-ancestor-loop', restore_ancestor_loop)
 emit('a2-skip-ignored-path-scan', source.replace('  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" || return 1\n', '  : # mutation skips the ignored-path marker scan\n', 1))
 emit('a3-drop-branch-tip-equality', source.replace('    [ "$line" = "$head" ] && return 0\n', '    [ -n "$line" ] && return 0\n', 1))
-emit('a4-drop-lock-check', source.replace('  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || return 1\n', '  : # mutation ignores the worktree lock\n', 1))
+emit('a4-drop-lock-check', source.replace('  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || { name_failed_check locked; return 1; }\n', '  : # mutation ignores the worktree lock\n', 1))
 workspace = '''  if [ "${#WORDS[@]}" -eq 4 ] && [ -z "$WORKTREE_ROOT" ]; then
     policy_deny cwd_outside_worktree
   fi
@@ -395,7 +403,7 @@ ALLOW_JSON='{"decision":"no_opinion","reason":"accepted"}'
 expect_mutant() { # LABEL MUTANT CWD COMMAND WANT
   local label="$1" mutant="$2" cwd="$3" command_data="$4" want="$5"
   run_policy "$MUT_DIR/$mutant.sh" "$cwd" "$command_data"
-  if [ "$LAST_OUTPUT" = "$want" ]; then
+  if [ "$(bare_verdict "$LAST_OUTPUT")" = "$want" ]; then
     mutation_red "$label"
   else
     fail "$label mutant did not return '$want' (got '$LAST_OUTPUT')"

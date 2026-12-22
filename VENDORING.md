@@ -80,7 +80,7 @@ handle is not denied and has no row there.
 | `plugins/rails/.claude-plugin/plugin.json` | the rails plugin's manifest: name, version, description, license and the git guard's three options |
 | `plugins/rails/adapters/README.md` | the OMP adapter index: inert copies, source pins, update rule and parity boundary; separate optional deny-only adapter availability |
 | `plugins/rails/adapters/omp.json` | declares the pinned OMP modules, their digests and colocated policies |
-| `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | an inert byte-exact copy of the pinned destructive-command OMP adapter |
+| `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | an inert copy of the pinned destructive-command OMP adapter, ahead of its private source by the failed-check detail of a refused worktree removal |
 | `plugins/rails/hooks/git-guard.omp-hook.mjs` | an inert byte-exact copy of the pinned git OMP adapter |
 | `plugins/rails/tests/test_omp_adapter.py` | rejects declaration drift and OMP registration in Claude hooks, and runs the Node callback suites under pytest |
 | `plugins/rails/tests/destructive-command-guard-omp-hook.test.mjs` | the copied destructive adapter's callback and failure fixtures against colocated policies, with source verdict parity reporting |
@@ -93,6 +93,7 @@ handle is not denied and has no row there.
 | `plugins/rails/tests/test_omp_destructive_guard.py` | focused pytest wrappers for the optional OMP callback and relocated-package suites |
 | `plugins/rails/tests/test_destructive_guard_log_equivalence.py` | the guard log's command word: one vector table through the three deny-record writers, writer refusal, static derivation checks, mixed old and new records, and per-fixture decision equivalence against the pre-word baseline |
 | `plugins/rails/tests/test_destructive_guard_default_log.py` | the guard's default denial log in both adapters: location, switches, line grammar, refused targets, rotation, concurrent writers, the same decision for every deny reason in every state of the log, and that no suite writes its caller's state folder |
+| `plugins/rails/tests/test_destructive_guard_removal_detail.py` | the detail of a refused worktree removal: one fixture per check with its mutation, the printable path, the dormant and reset rules, the two logs, and the same sentences and verdict grammar in the three adapters |
 | `plugins/rails/tests/test_omp_guard_install_layout.py` | verifies the two-file OMP guard install, modes, digests and policy lookup |
 | `plugins/rails/hooks/hooks.json` | the rails plugin's hook registration: the destructive-command guard and the git guard on every Bash call, exec form, onFailure block |
 | `plugins/rails/hooks/destructive-command-guard.sh` | the destructive-command guard: denies an unsafe rm, git worktree remove or symlinked redirect, or stays silent; never allows |

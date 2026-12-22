@@ -18,7 +18,7 @@ import pytest
 RAILS = Path(__file__).resolve().parents[1]
 SOURCE_COMMIT = "5d49774f4d99f97d8b94b7260d64d01f92d92901"
 DIGESTS = {
-    "destructive": "d0c938c24bf01611baa54b09b6b510e3eb59feaa2bdb81f27cba9b743b06b4ab",
+    "destructive": "b25051f236480aed752c0dfcc8ca6a5823d01fbdf3ea9e0e47abde040d820d19",
     "git": "abff49dd006cdb67222176417425a618bf3785da1e57038af96836d054e5bd57",
 }
 NAMES = {"destructive": "destructive-command-guard", "git": "git-guard"}

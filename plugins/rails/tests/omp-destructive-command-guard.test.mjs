@@ -313,6 +313,35 @@ row('C30', ['accepted', 'not_explicit_operation', 'unsafe_rm'].flatMap(reason =>
   const result = await (await load({ stdout })).invoke(event());
   if (decision === 'deny') block(result, reason); else assert.equal(result, undefined);
 });
+// The longer verdict: a refused worktree removal that names its failed check.
+const detailed = (detail, path, extra = {}) => JSON.stringify({ decision: 'deny', reason: 'unsafe_worktree_remove', detail, path, ...extra });
+row('C46', [
+  ['a name', [detailed('locked'), 'locked: the worktree is locked.']],
+  ['horizontal space and LF', ['{ "decision" : "deny",\t"reason":"unsafe_worktree_remove", "detail":"unnamed" } \n', 'unnamed: no single check is named.']],
+  ['a path', [detailed('ignored_path', 'dist/a b.js'), 'ignored_path: an ignored file that is not a Python cache is present: "dist/a b.js".']],
+  ['the longest path', [detailed('ignored_path', 'x'.repeat(160) + '...'), `present: "${'x'.repeat(160)}...".`]],
+], async ([stdout, ending]) => {
+  const scratch = fs.mkdtempSync(path.join(storage, 'detail-'));
+  const result = await (await load({ stdout, env: { SEAT_SCRATCH: scratch } })).invoke(event());
+  block(result, 'unsafe_worktree_remove');
+  assert.ok(result.reason.includes('. Refused by check ') && result.reason.endsWith(ending), `the message does not end with the check's sentence: ${result.reason}`);
+  const [line] = records(scratch);
+  assert.deepEqual(Object.keys(line), ['timestamp', 'event', 'code', 'class', 'cwd', 'word', 'detail']);
+  assert.equal(line.detail, JSON.parse(stdout).detail, 'the record does not name the failed check');
+  if (stdout.includes('"path"')) assert.ok(!fs.readFileSync(path.join(scratch, 'guard.log'), 'utf8').includes(JSON.parse(stdout).path), 'the path reached the record');
+});
+row('C47', [
+  ['unknown name', detailed('future_check')], ['empty name', detailed('')], ['upper-case name', detailed('Locked')],
+  ['inherited name', detailed('constructor')], ['numeric name', '{"decision":"deny","reason":"unsafe_worktree_remove","detail":7}'],
+  ['path without ignored_path', detailed('locked', 'x')], ['ignored_path without path', detailed('ignored_path')],
+  ['empty path', detailed('ignored_path', '')], ['path over the limit', detailed('ignored_path', 'x'.repeat(164))],
+  ['path with an escape', detailed('ignored_path', 'a"b')], ['path with a backslash', detailed('ignored_path', 'a\\b')],
+  ['path with a non-ASCII character', detailed('ignored_path', 'a\u00e9')], ['path with a DEL', detailed('ignored_path', 'a\x7f')],
+  ['path alone', '{"decision":"deny","reason":"unsafe_worktree_remove","path":"x"}'], ['extra key', detailed('locked', undefined, { extra: 1 })],
+  ['another order', '{"detail":"locked","decision":"deny","reason":"unsafe_worktree_remove"}'],
+  ['another reason', '{"decision":"deny","reason":"unsafe_rm","detail":"locked"}'],
+  ['another decision', '{"decision":"no_opinion","reason":"accepted","detail":"unnamed"}'],
+], async stdout => block(await (await load({ stdout })).invoke(event()), 'engine_output_invalid'));
 for (const [id, reason] of [['C31', 'accepted'], ['C32', 'not_explicit_operation']]) row(id, [['session', session], ['other', other]], async cwd => {
   const scratch = fs.mkdtempSync(path.join(storage, 'success-log-'));
   const result = await (await load({ stdout: frame('no_opinion', reason), env: { SEAT_SCRATCH: scratch } })).invoke(event({ cwd }));

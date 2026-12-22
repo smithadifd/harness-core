@@ -110,12 +110,23 @@ run_policy() { # GUARD CWD COMMAND [SEAT] [HOME] [REGISTRY]
     /bin/bash --noprofile --norc -p "$guard" --policy 2>/dev/null)"
 }
 
+# The verdict without the failed check's name: this suite's rows pin the decision
+# and the reason of every removal, and test_destructive_guard_removal_detail.py
+# pins the names. Only a refused worktree removal may carry one, so a detail on
+# any other verdict stays and fails the exact comparison.
+bare_verdict() { # VERDICT
+  printf '%s' "$1" | "$JQ" -c 'if .decision == "deny" and .reason == "unsafe_worktree_remove" then del(.detail, .path) else . end' 2>/dev/null
+}
+
 expect_policy() { # LABEL DECISION REASON GUARD CWD COMMAND [SEAT] [HOME] [REGISTRY]
   local label="$1" decision="$2" reason="$3" guard="$4" cwd="$5" command_data="$6"
-  local want
+  local want got
   run_policy "$guard" "$cwd" "$command_data" "${7-seat-test}" "${8-$LINK_HOME}" "${9-$REG}"
+  # With the registry not armed the output is compared byte for byte.
+  got="$LAST_OUTPUT"
+  [ "${9-$REG}" = __UNSET__ ] || got="$(bare_verdict "$LAST_OUTPUT")"
   want="{\"decision\":\"$decision\",\"reason\":\"$reason\"}"
-  if [ "$LAST_OUTPUT" = "$want" ]; then pass "$label -> $decision/$reason"; else fail "$label: got '$LAST_OUTPUT', want '$want'"; fi
+  if [ "$got" = "$want" ]; then pass "$label -> $decision/$reason"; else fail "$label: got '$LAST_OUTPUT', want '$want'"; fi
 }
 accepted() { # LABEL GUARD CWD COMMAND [SEAT] [HOME] [REGISTRY]
   expect_policy "$1" no_opinion accepted "$2" "$3" "$4" "${5-seat-test}" "${6-$LINK_HOME}" "${7-$REG}"
@@ -252,7 +263,7 @@ def emit(name, old, new):
     path.chmod(0o700)
 
 emit('repo-resolution-removed',
-     '  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 1\n',
+     '  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 2\n',
      '  resolved="$path"\n')
 emit('tilde-expansion-removed',
      '      path="$home/${word#\\~/}"\n',
@@ -270,9 +281,9 @@ emit('row-repository-compare-dropped',
      '    [ "$require_seat" -eq 0 ]')
 emit('target-link-check-dropped',
      '  has_symlink_component "$raw" && return 1\n'
-     '  resolved="$(canonical_dir "$raw")" || return 1\n'
+     '  resolved="$(canonical_dir "$raw")" || return 2\n'
      '  [ "$resolved" = "$raw" ] || return 1\n',
-     '  resolved="$(canonical_dir "$raw")" || return 1\n')
+     '  resolved="$(canonical_dir "$raw")" || return 2\n')
 emit('tilde-admitted-in-any-word',
      r"""          '$'|'`'|"$backslash"|'~'|'*'|'?'|'['|']'|'{'|'}'|'('|')'|'<'|'>'|'|'|'&'|';'|'!'|'#'|$'\n'|$'\r') return 1 ;;""",
      r"""          '~')
@@ -310,7 +321,7 @@ DENY_JSON='{"decision":"deny","reason":"unsafe_worktree_remove"}'
 expect_mutant() { # LABEL MUTANT WANT CWD COMMAND [SEAT] [HOME]
   local label="$1" mutant="$2" want="$3"
   run_policy "$MUT_DIR/$mutant.sh" "$4" "$5" "${6-seat-test}" "${7-$LINK_HOME}"
-  if [ "$LAST_OUTPUT" = "$want" ]; then
+  if [ "$(bare_verdict "$LAST_OUTPUT")" = "$want" ]; then
     printf 'RED: %s\n' "$label"
     pass "$label was caught"
   else

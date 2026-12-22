@@ -2,9 +2,10 @@
 
 ## Inert source copies
 
-`omp.json` declares two byte-exact OMP hook modules, their source commit in the
-private configuration repository and SHA-256 digests, and the colocated rails
-shell policies. Module and policy paths are relative to the installed rails
+`omp.json` declares two OMP hook modules, their source commit in the
+private configuration repository and their SHA-256 digests here, and the
+colocated rails shell policies. The git module is a byte-exact copy of that
+source. The destructive module is ahead of it by one change (below). Module and policy paths are relative to the installed rails
 root, not this folder.
 
 These are inert copies. Nothing loads them until a later, separately approved
@@ -21,10 +22,21 @@ update must recheck the final bytes; a stopped update reruns the same checks.
 The destructive module was last updated this way to add the guard log's
 outer command word (logging only); the git module's bytes and digest did
 not change, and its pin is rechecked at the new revision.
+
+Since then the destructive module alone changed here, without its private
+copy: the shell policy's verdict for a refused worktree removal gained the
+name of the failed check, and a module that does not read it would answer
+`engine_output_invalid` for that denial. The declared source commit is
+therefore the last paired revision, and its bytes do not hash to the declared
+destructive digest until the private copy takes the same change and both pins
+move together. A private copy beside this policy still denies in the
+meantime, under that other code.
+
 No caller switch, remote write or branch deletion is part of this copy.
 
 From a clone of the private configuration repository, recompute the source
-pins with these exact commands:
+hashes with these exact commands (the destructive one differs from the declared
+digest until the paired update above):
 
 ```sh
 git show 5d49774f4d99f97d8b94b7260d64d01f92d92901:dot_claude/hooks/destructive-command-guard.omp-hook.mjs | shasum -a 256

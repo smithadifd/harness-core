@@ -974,8 +974,9 @@ v0.1.3 now reads as `ask`.
   exactly four fields: the UTC time (`timestamp`), the reason code (`code`),
   the denied command's first word without its folder, such as `rm` or `git`,
   or `<unrecorded>` (`word`), and the Claude Code session id (`session`, empty
-  when there is none). It never holds an argument, a path, the working folder
-  or any other text of the command.
+  when there is none). A refused worktree removal whose failed check the guard
+  named (below) adds that name as a fifth field, `detail`. A line never holds
+  an argument, a path, the working folder or any other text of the command.
   - *Which sessions are logged.* Every session the guard runs in, except one
     with `CLAUDE_SEAT_UNATTENDED=1`, and one whose hooks run confined and
     cannot write that folder. With the delegation loop's `SEAT_SCRATCH` set to
@@ -1021,7 +1022,12 @@ the guard denied it, and that running the command themselves is their own
 call.` The code names the rule or the fault (`unsafe_rm`,
 `unsafe_worktree_remove`, `inherited_git_environment`,
 `dependency_missing_jq`, `engine_timeout`, and so on), and the hint says what
-to do. It never carries the command or a path from it. Known limits are in
+to do. It never carries the command or a path from it. While
+`CLEANUP_ITEMS_REGISTRY` is set, a refused worktree removal also names the
+check that failed, after the hint: `Refused by check NAME: SENTENCE.` The one
+name with more text is `ignored_path`, which gives the first refused ignored
+file of the worktree, in quotes, with every unprintable character, quote and
+backslash as `?` and cut at 160 characters. Known limits are in
 [KNOWN-LIMITS.md](KNOWN-LIMITS.md).
 
 ### The git guard
