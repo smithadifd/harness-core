@@ -102,6 +102,83 @@ The adapter checks the shell digest, not its execute bit or the module's
 own digest. `test_omp_guard_install_layout.py` checks the installed pair
 and exercises that lookup from outside the install.
 
+### Offline release verifier
+
+The release also carries `adapters/omp/verify_release.py` and
+`adapters/omp/release-manifest.json`. Copy them from the same approved commit
+to the same relative paths, each mode 0644. The JSON manifest has exactly
+`version: 1` and `artifacts`, with exactly `module` and `policy`; each entry
+has exactly `path`, `mode` and lowercase SHA-256 `sha256`. Paths and modes are
+the literal values in the install table. Both payload source blobs remain
+Git 100644; the installed policy is intentionally 0755.
+
+An independently approved, root-owned regular authority file at
+`/Library/Application Support/harness-core/guard-release.json` has exactly:
+
+```json
+{
+  "schema": "guard-release/v1",
+  "provider_commit": "<40 lowercase hex>",
+  "manifest_sha256": "<64 lowercase hex>",
+  "verifier_sha256": "<64 lowercase hex>",
+  "source_root": "<canonical absolute local repository directory>",
+  "install_root": "<canonical absolute directory ending in provider_commit>"
+}
+```
+
+This is a separate contract; it changes neither `toolkit.commit` nor
+`installation.json`. No file here provisions that authority. Its file and
+ancestors must be root-owned, non-symlinked and not writable by group, world
+or the effective caller. Extended ACLs and unavailable ACL inspection refuse.
+Run as a non-root caller; root has write access and is refused.
+
+```text
+python3 -I <install_root>/plugins/rails/adapters/omp/verify_release.py
+```
+
+No arguments or environment-selected authority are accepted. Both documents
+are strict UTF-8 objects of at most 16 KiB: no BOM, duplicate decoded keys at
+any depth, unknown/missing keys, nonfinite numbers, trailing values or wrong
+types. Key order and JSON whitespace are immaterial; version is an integer,
+not a boolean or float. Roots have no symlinks, empty, dot or parent
+components, or trailing slash.
+
+The verifier stably reads authority first, checks its own digest, rehashes
+raw local commit/tree/blob objects, binds verifier and manifest to those
+objects and the authority, validates the authenticated manifest, then checks
+installed bytes and exact modes with non-following descriptors. Inherited
+Git selectors, replacement objects, global/system configuration and lazy
+fetch are disabled; reads have ten-second deadlines, with a 1 MiB commit
+and 16 MiB tree/blob limit. Local objects are evidence, not authority.
+Authority and opened metadata are rechecked before success. No success is
+cached, no network or payload execution occurs, and nothing is repaired.
+
+Success is exit 0 and stdout `guard_release_verified` followed by LF:
+installation consistency only, **not launch readiness**. Refusals are exit 2,
+empty stdout, and exactly one fixed stderr name followed by LF; the first
+failing stage wins:
+
+| Name | Stage |
+|---|---|
+| `guard_release_request_invalid` | arguments |
+| `guard_release_anchor_unverified` | authority grammar, metadata, ACL or stability |
+| `guard_release_verifier_unverified` | verifier identity |
+| `guard_release_object_unverified` | local object provenance or authority/blob digest binding |
+| `guard_release_manifest_invalid` | authenticated manifest grammar |
+| `guard_release_install_invalid` | installed structure, modes or stability |
+| `guard_release_artifact_drift` | installed module or policy bytes |
+| `guard_release_internal_error` | unexpected failure, without traceback |
+
+Self-checks cannot authenticate code already executing. A later independently
+trusted consumer must authenticate and dispatch the **same verifier buffer
+before execution**. This release adds no consumer, admission claim, activation
+or protection against replacement after the check. Offline tests cannot prove
+owner approval, real authority/ACL provisioning, public Release visibility,
+actual OMP loading/composition/startup or post-check replacement immunity.
+The verifier only reads: interruption has no durable step to resume, reruns
+read all inputs again, and concurrent writers cause refusal when observed.
+Keep releases immutable; post-check races remain outside this proof.
+
 ## Contract
 
 The default export registers a `tool_call` callback. Only exact lowercase
@@ -221,10 +298,11 @@ probes; newer Node majors are not rejected. Missing prerequisites never skip.
 VM tests replace built-ins, not production policy paths or admission checks.
 
 Package evidence exports only `plugins/rails` and `LICENSE` at the wrapper's
-own resolved HEAD. A pre-export lstat/byte comparison of adapter and engine
-against that immutable commit refuses `package_candidate_uncommitted` with the
-repository-relative path, including failed HEAD/blob lookup. The report binds
-the commit and adapter/engine SHA-256 values; exported adapter bytes must match.
+own resolved HEAD. A pre-export lstat/byte comparison of adapter, engine,
+verifier and manifest against that immutable commit refuses
+`package_candidate_uncommitted` with the repository-relative path, including
+failed HEAD/blob lookup. The report binds the commit and all four SHA-256
+values; all four exported blobs must match.
 Working-tree callback evidence is labelled separately. Uncommitted mutations
 cannot count as package evidence.
 
