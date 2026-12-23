@@ -3365,10 +3365,11 @@ def close_guard_reason(scratch, item):
              "-p", guard, "--policy"],
             input=json.dumps({"cwd": scratch, "command": command}), env=env, cwd=scratch,
             capture_output=True, text=True, check=False, timeout=GUARD_TIMEOUT_SECONDS)
-        if result.returncode != 0 or result.stderr:
+        if result.returncode != 0:
             return unavailable
+        # The guard notes every denial on stderr; beside an accept it is a fault.
         if result.stdout.removesuffix("\n") == GUARD_ACCEPTED:
-            return None
+            return unavailable if result.stderr else None
         verdict = strict_json(result.stdout)
         return f"cleanup guard {verdict['decision']}: {verdict['reason']}"
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):

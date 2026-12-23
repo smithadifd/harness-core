@@ -63,7 +63,7 @@ pull request that raised them.
 - scripts/worktree-sweep.py:3338 — a tree holding an ignored file other than a Python cache (node_modules, .venv, build output) is always kept, because the guard refuses it — out of scope: the person removes it by hand (the worktree sweep close verb pull request)
 - scripts/worktree-sweep.py:3311 — a process that can write the clone's own .git folder can still fake ancestry with an info/grafts file (replace refs are ignored) — out of scope: the branch is never deleted and the guard wants a ref that holds HEAD, so no commit is lost (the worktree sweep close verb pull request)
 - scripts/worktree-sweep.py:3235 — only launches noted in lane-launches.tsv are read as live lanes; for a lane started another way, liveness rests on the closed row and on no process having its working folder in the tree — out of scope: those launchers write no such note (the worktree sweep close verb pull request)
-- scripts/worktree-sweep.py:3384 — close and reconcile do not read the receipt records of record-context, lifecycle, prepare-remove and finish-remove, so an active consumer recorded there does not keep a tree — out of scope while no caller uses both on one tree (the worktree sweep close verb pull request)
+- scripts/worktree-sweep.py:3385 — close and reconcile do not read the receipt records of record-context, lifecycle, prepare-remove and finish-remove, so an active consumer recorded there does not keep a tree — out of scope while no caller uses both on one tree (the worktree sweep close verb pull request)
 
 ## Harness setup (plugins/harness/setup.py)
 

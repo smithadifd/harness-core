@@ -4333,13 +4333,16 @@ def test_close_removes_a_closed_rows_recorded_tree(closing):
      "cleanup guard no_opinion: not_explicit_operation"),
     ('{"decision":"deny","reason":"unsafe_worktree_remove"}\n', "", 0,
      "cleanup guard deny: unsafe_worktree_remove"),
+    # The real guard notes each denial on stderr, and its reason must still be told.
+    ('{"decision":"deny","reason":"unsafe_worktree_remove"}\n', "event=destructive-command-deny\n", 0,
+     "cleanup guard deny: unsafe_worktree_remove"),
     ('{"decision": "no_opinion", "reason": "accepted"}\n', "", 0, "cleanup guard no_opinion: accepted"),
     (ACCEPTED, "a warning\n", 0, "cleanup guard unavailable"),
     (ACCEPTED, "", 1, "cleanup guard unavailable"),
     ("{\n", "", 0, "cleanup guard unavailable"),
     ("[]\n", "", 0, "cleanup guard unavailable"),
     ("", "", 0, "cleanup guard unavailable"),
-], ids=["allow", "no-operation", "deny", "respaced", "stderr", "exit-1", "bad-json", "list", "empty"])
+], ids=["allow", "no-operation", "deny", "deny-noted", "respaced", "stderr", "exit-1", "bad-json", "list", "empty"])
 def test_close_passes_only_the_exact_accepted_verdict(closing, reply, noise, status, reason):
     closing.answer(reply, noise=noise, status=status)
     closing.assert_kept(reason)
@@ -4448,13 +4451,23 @@ def test_a_malformed_record_refuses_the_whole_run(closing, form):
     assert c.tree.is_dir()
 
 
-@pytest.mark.parametrize("form", ["repository", "linked", "home", "above-home", "temp", "missing"])
-def test_an_invalid_root_refuses_the_whole_run(closing, form):
+@pytest.mark.parametrize("form, reason", [
+    ("repository", "inside a git repository"), ("broken-repository", "inside a git repository"),
+    ("linked", "not a real directory"), ("missing", "not a real directory"),
+    ("home", "at or above the home folder"), ("above-home", "at or above the home folder"),
+    ("temp", "at or under a temp root"),
+], ids=["repository", "broken-repository", "linked", "missing", "home", "above-home", "temp"])
+def test_an_invalid_root_refuses_the_whole_run(closing, form, reason):
     c = closing
-    root = {"repository": c.repo / "inside", "linked": c.base / "link", "home": c.home,
+    root = {"repository": c.repo / "inside", "broken-repository": c.base / "broken",
+            "linked": c.base / "link", "home": c.home,
             "above-home": c.base, "temp": c.scratch, "missing": c.base / "nowhere"}[form]
     if form == "repository":
         root.mkdir()
+    elif form == "broken-repository":
+        # Git fails here without saying that there is no repository.
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".git" / "config").write_text("[broken\n", encoding="utf-8")
     elif form == "linked":
         root.symlink_to(c.scratch)
     elif form == "temp":
@@ -4462,7 +4475,7 @@ def test_an_invalid_root_refuses_the_whole_run(closing, form):
     for verb in (("close", "--row", "ROW1"), ("reconcile",)):
         code, out, err = c.run(*verb, "--scratch", root)
         assert (code, out) == (2, "")
-        assert err.startswith(f"worktree-sweep: worktree_sweep_root_invalid: {root}: "), err
+        assert err.startswith(f"worktree-sweep: worktree_sweep_root_invalid: {root}: {reason}"), err
     assert c.record(path=c.tree)[0] == (2 if form == "temp" else 0)
     assert c.tree.is_dir()
 
@@ -4711,30 +4724,42 @@ def test_the_removal_is_gits_own_non_force_command_and_its_refusal_is_reported(c
     assert removals == [(["git", "-C", str(c.repo), "worktree", "remove", str(c.tree)], str(c.scratch))]
 
 
-@pytest.mark.parametrize("form", ["commit", "moved"])
+@pytest.mark.parametrize("form", ["commit", "switched", "moved"])
 def test_a_tree_that_changes_while_the_guard_runs_is_kept(closing, form):
     c = closing
     away = c.scratch / "away"
     if form == "commit":
         c.act(f"git -C '{c.tree}' commit -q --allow-empty -m later\n")
+    elif form == "switched":
+        # Same HEAD, so only the branch can tell.
+        c.act(f"git -C '{c.tree}' switch -q -c other\n")
     else:
         c.act(f"/bin/mv '{c.tree}' '{away}'\n")
     code, out, err = c.close()
     assert (code, out, err) == (0, f"kept {c.tree}: identity changed\n", "")
-    assert ((c.tree if form == "commit" else away) / "row-one.txt").is_file()
+    assert ((away if form == "moved" else c.tree) / "row-one.txt").is_file()
 
 
-def test_a_removal_git_reports_but_did_not_do_is_not_called_removed(closing):
+@pytest.mark.parametrize("form", ["nothing", "folder-left", "still-listed"])
+def test_a_removal_git_reports_but_did_not_do_is_not_called_removed(closing, form):
     c = closing
     real = subprocess.run
 
     def pretend(command, *args, **kwargs):
-        if "remove" in command:
-            return subprocess.CompletedProcess(command, 0, "", "")
-        return real(command, *args, **kwargs)
+        if "remove" not in command:
+            return real(command, *args, **kwargs)
+        if form == "folder-left":
+            real(command, *args, **kwargs)
+            c.tree.mkdir()
+        elif form == "still-listed":
+            c.tree.rename(c.scratch / "away")
+        return subprocess.CompletedProcess(command, 0, "", "")
 
     c.patch.setattr(c.sweep.subprocess, "run", pretend)
-    c.assert_kept("removal unverified")
+    assert c.close() == (0, f"kept {c.tree}: removal unverified\n", "")
+    assert c.tree.exists() == (form != "still-listed")
+    listed = run_git(c.repo, "worktree", "list", "--porcelain")
+    assert (str(c.tree) in listed) == (form != "folder-left")
 
 
 def test_dry_run_makes_every_check_and_removes_and_logs_nothing(closing):
@@ -4800,6 +4825,34 @@ def test_record_root_refuses_what_is_not_a_primary_clones_linked_tree(unrecorded
     assert code == 2
     assert "row_root_repo_unsupported" in err
     assert not c.roots.exists()
+
+
+@pytest.mark.parametrize("form, reason", [
+    ("row", "row id is malformed"), ("environment", "repository-selecting environment"),
+    ("detached", "worktree HEAD is detached"),
+], ids=["row", "environment", "detached"])
+def test_record_root_refuses_a_call_it_cannot_trust(unrecorded, form, reason):
+    c = unrecorded
+    if form == "environment":
+        c.patch.setenv("GH_REPO", "elsewhere")
+    elif form == "detached":
+        run_git(c.tree, "switch", "-q", "--detach")
+    code, out, err = c.record("ROW 1" if form == "row" else "ROW1")
+    assert (code, out) == (2, "")
+    assert reason in err
+    assert not c.roots.exists()
+
+
+def test_close_refuses_a_malformed_row_or_budget(closing):
+    c = closing
+    code, out, err = c.close(row="ROW 1")
+    assert (code, out) == (2, "")
+    assert "row id is malformed" in err
+    with pytest.raises(SystemExit) as stopped:
+        c.close("--budget-seconds", "1.5")
+    assert stopped.value.code == 2
+    assert "must be a whole number of seconds" in c.capture.readouterr().err
+    assert c.tree.is_dir()
 
 
 def test_record_root_replaces_the_row_of_a_tree_made_again(closing):
