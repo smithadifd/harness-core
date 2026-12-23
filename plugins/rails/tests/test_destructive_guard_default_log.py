@@ -643,8 +643,10 @@ def test_every_omp_reason_decides_the_same_in_every_state(tmp_path):
         "dependency_missing": (call, {"module": missing}),
         "dependency_incompatible": (call, {"module": wrong}),
         "engine_timeout": (call, {"module": omp_tree(trees / "sleeps", "exec /bin/sleep 20\n", 300)}),
-        "engine_failed": (call, {"module": omp_tree(trees / "fails", "exit 3\n")}),
-        "engine_output_invalid": (call, {"module": omp_tree(trees / "garbage", "printf garbage\n")}),
+        "engine_failed": (call, {"module": omp_tree(trees / "fails", "/bin/cat >/dev/null\nexit 3\n")}),
+        # Larger than a pipe buffer: a stand-in that prints without reading its input fails here every time.
+        "engine_output_invalid": (omp_event(f"tool {MARKER} " + "x" * 1048576),
+                                  {"module": omp_tree(trees / "garbage", "/bin/cat >/dev/null\nprintf garbage\n")}),
         "engine_stderr_on_accept": (call, {"module": omp_tree(trees / "noisy", noisy)}),
         "engine_cleanup_failed": (call, {"module": omp_tree(trees / "quiet", standin("accepted", "no_opinion")), "killFault": True}),
     }
