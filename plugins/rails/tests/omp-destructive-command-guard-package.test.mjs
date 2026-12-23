@@ -14,6 +14,8 @@ const relativeE = 'plugins/rails/hooks/destructive-command-guard.sh';
 const adapterBytes = fs.readFileSync(path.join(packageRoot, relativeA));
 const engineBytes = fs.readFileSync(path.join(packageRoot, relativeE));
 const storage = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'omp-package-')));
+// The guard's default log goes below this suite's own folder.
+process.env.XDG_STATE_HOME = path.join(storage, 'state');
 const cwd = fs.realpathSync.native(process.cwd());
 assert.notEqual(cwd, fs.realpathSync.native(packageRoot), 'relocation must use a different physical cwd');
 console.log(`exported_adapter_sha256=${createHash('sha256').update(adapterBytes).digest('hex')}`);

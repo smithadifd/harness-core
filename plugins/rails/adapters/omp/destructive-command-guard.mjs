@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
-const ENGINE_SHA256 = '5a2be2edf0b39608ed6993432a8ab4a79bf6985df3ee6be6315d1056e74e6c25';
+const ENGINE_SHA256 = '44185dc6a51687330d75f3f3411ce1fdbe67fcf05ae17ceb2d2f0281772312d4';
 const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 const HINTS = {
   unsafe_rm: 'an rm target is not a literal path accepted by the existing rails policy',
@@ -67,8 +67,11 @@ function logWord(command) {
   return BASENAME.test(word) && !RESERVED_HEADS.has(word) ? word : UNRECORDED;
 }
 
-// Armed, deny-only audit. No fallback, no raw capture. The writer's child owns
-// filesystem I/O; its parent and the caller each impose an independent bound.
+// Deny-only audit. No raw capture. Each writer's child owns filesystem
+// I/O; its parent and the caller each impose an independent bound. WRITER
+// appends to guard.log in SEAT_SCRATCH. DEFAULT_WRITER, the same program as the
+// shell adapter's GUARD_DEFAULT_LOG_WRITER, appends to the default log when
+// there is no such folder; that program is described there.
 const WRITER = String.raw`
 use strict;
 use Fcntl qw(O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK S_ISREG);
@@ -100,6 +103,66 @@ if ($pid == 0) {
   my $wrote = syswrite($fh, $line);
   close($fh);
   POSIX::_exit((defined $wrote && $wrote == length $line) ? 0 : 1);
+}
+my $deadline = Time::HiRes::time() + 0.45;
+while (1) {
+  my $done = waitpid($pid, WNOHANG);
+  exit(($done == $pid && $? == 0) ? 0 : 1) if $done != 0;
+  last if Time::HiRes::time() >= $deadline;
+  Time::HiRes::sleep(0.002);
+}
+kill "KILL", $pid;
+exit 1;
+`;
+const DEFAULT_WRITER = String.raw`
+use strict;
+use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK LOCK_EX S_ISREG S_ISDIR);
+use POSIX qw(strftime WNOHANG);
+use Time::HiRes ();
+my ($base, $sub, $code, $word, $session) = @ARGV;
+exit 1 unless defined $session && $session =~ /\A[A-Za-z0-9._-]{0,64}\z/;
+exit 1 unless $word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/;
+exit 1 unless $code =~ /\A[a-z_]+\z/ && $base =~ m{\A/};
+my ($name, $limit) = ("guard-denials.jsonl", 1048576);
+sub refuse_target { POSIX::_exit(1) }
+sub open_log {
+  sysopen(my $fh, $name, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or refuse_target();
+  my @st = stat($fh);
+  refuse_target() unless @st && S_ISREG($st[2]) && $st[3] == 1 && $st[4] == $> && !($st[2] & 077);
+  return ($fh, $st[7]);
+}
+my $pid = fork();
+exit 1 unless defined $pid;
+if ($pid == 0) {
+  $SIG{ALRM} = sub { POSIX::_exit(1) };
+  Time::HiRes::alarm(0.5);
+  umask 077;
+  refuse_target() unless -d $base;
+  my $dir = $base eq "/" ? "" : $base;
+  for my $part (grep { length } split(m{/}, "$sub/harness-rails")) {
+    $dir .= "/$part";
+    mkdir($dir, 0700);
+  }
+  my @folder = lstat($dir);
+  refuse_target() unless @folder && S_ISDIR($folder[2]) && $folder[4] == $> && !($folder[2] & 077);
+  chdir($dir) or refuse_target();
+  sysopen(my $lock, ".", O_RDONLY) or refuse_target();
+  my @here = stat($lock);
+  refuse_target() unless @here && $here[0] == $folder[0] && $here[1] == $folder[1];
+  flock($lock, LOCK_EX) or refuse_target();
+  my $line = "{\"timestamp\":\"" . strftime("%Y-%m-%dT%H:%M:%SZ", gmtime)
+    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\"}\n";
+  my ($fh, $size) = open_log();
+  if ($size + length($line) > $limit) {
+    my @old = lstat("$name.1");
+    refuse_target() if @old && !S_ISREG($old[2]);
+    rename($name, "$name.1") or refuse_target();
+    ($fh, $size) = open_log();
+  }
+  my $wrote = syswrite($fh, $line);
+  POSIX::_exit(0) if defined $wrote && $wrote == length $line;
+  truncate($fh, $size);
+  POSIX::_exit(1);
 }
 my $deadline = Time::HiRes::time() + 0.45;
 while (1) {
@@ -172,14 +235,29 @@ function childRun(executable, args, options, input, budget, complete) {
     }
   });
 }
+function absolute(value) { return typeof value === 'string' && value.startsWith('/') && !value.includes('\0'); }
+function seatScratch(value) {
+  try { return absolute(value) && fs.statSync(value).isDirectory(); } catch { return false; }
+}
+// The writer and its arguments. SEAT_SCRATCH wins; otherwise the default log
+// under XDG_STATE_HOME, else HOME/.local/state, unless RAILS_GUARD_LOG is off.
+// An OMP tool call carries no session id, so that field is empty.
+function logTarget(code, cwd, word) {
+  const { SEAT_SCRATCH: scratch, RAILS_GUARD_LOG: setting, XDG_STATE_HOME: state, HOME: home } = process.env;
+  if (seatScratch(scratch)) return [WRITER, '--', scratch, code, logClass(code), cwd, word];
+  if (setting === 'off') return null;
+  if (absolute(state)) return [DEFAULT_WRITER, '--', '/', state, code, word, ''];
+  if (absolute(home)) return [DEFAULT_WRITER, '--', home, '.local/state', code, word, ''];
+  return null;
+}
 async function appendLog(code, cwd, command) {
   try {
     if (process.env.CLAUDE_SEAT_UNATTENDED === '1') return;
-    const scratch = process.env.SEAT_SCRATCH;
-    if (typeof scratch !== 'string' || !scratch.startsWith('/') || scratch.includes('\0') || !fs.statSync(scratch).isDirectory()) return;
     let word = UNRECORDED;
     try { word = logWord(command); } catch { /* A recovery fault keeps the record, with the marker. */ }
-    await childRun('/usr/bin/perl', ['-e', WRITER, '--', scratch, code, logClass(code), cwd, word],
+    const target = logTarget(code, cwd, word);
+    if (!target) return;
+    await childRun('/usr/bin/perl', ['-e', ...target],
       { env: {}, detached: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] }, '', 500, () => undefined);
   } catch { /* Audit failure never weakens or replaces a denial. */ }
 }

@@ -20,6 +20,8 @@ GUARD="$HERE/../hooks/destructive-command-guard.sh"
 HOOKS="$HERE/../hooks/hooks.json"
 JQ="$(command -v jq)" || { printf 'FAIL: jq is not on PATH\n'; exit 1; }
 TEST_ROOT="$(mktemp -d "$(cd /tmp && pwd -P)/destructive-guard-never-allow.XXXXXX")" || exit 1
+# The guard's default log goes below this suite's own folder.
+export XDG_STATE_HOME="$TEST_ROOT/state"
 WORKTREE="$TEST_ROOT/worktree"
 SCRATCHPAD="$TEST_ROOT/session-scratchpad"
 DISPOSABLE="$TEST_ROOT/disposable-worktree"

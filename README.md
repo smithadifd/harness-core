@@ -963,11 +963,35 @@ v0.1.3 now reads as `ask`.
   `/usr/bin/git`, `/usr/bin/find`, `/usr/bin/readlink` and `/bin/cat`. A
   missing one denies as `dependency_missing_<name>`, and the reason says where
   it was looked for.
-- **Dormant unless armed.** Its lane-registry and cleanup-registry rules, and
-  its own log, act only when the delegation loop's variables
-  (`LANE_ROOTS_REGISTRY`, `CLEANUP_ITEMS_REGISTRY`, `SEAT_SCRATCH`) are set;
-  set to a registry that is absent, untrusted or malformed, they deny every
-  removal by name.
+- **Dormant unless armed.** Its lane-registry and cleanup-registry rules act
+  only when the delegation loop's variables (`LANE_ROOTS_REGISTRY`,
+  `CLEANUP_ITEMS_REGISTRY`) are set; set to a registry that is absent,
+  untrusted or malformed, they deny every removal by name.
+- **It keeps a small log of its denials.** Each denial adds one line to
+  `harness-rails/guard-denials.jsonl` in your state folder: `$XDG_STATE_HOME`
+  when that is an absolute path, else `.local/state` in your home folder. The
+  file stays on your machine; nothing sends it anywhere. A line holds
+  exactly four fields: the UTC time (`timestamp`), the reason code (`code`),
+  the denied command's first word without its folder, such as `rm` or `git`,
+  or `<unrecorded>` (`word`), and the Claude Code session id (`session`, empty
+  when there is none). It never holds an argument, a path, the working folder
+  or any other text of the command.
+  - *Which sessions are logged.* Every session the guard runs in, except one
+    with `CLAUDE_SEAT_UNATTENDED=1`, and one whose hooks run confined and
+    cannot write that folder. With the delegation loop's `SEAT_SCRATCH` set to
+    an existing folder, the line goes to `guard.log` in that folder instead,
+    with the event, the class of the reason and the working folder in place of
+    the session id. A command that is not denied is never logged.
+  - *Turning it off.* Set `RAILS_GUARD_LOG` to exactly `off` in the environment
+    Claude Code starts in, or in the `env` block of your `settings.json`. That
+    stops this file only, not the `SEAT_SCRATCH` log. You can delete the
+    `harness-rails` folder at any time.
+  - *Limits.* The folder is created for you alone (0700, the file 0600). At
+    1 MiB the file is renamed to `guard-denials.jsonl.1`, replacing the older
+    one, so at most about 2 MiB is kept. The log never changes a decision: when
+    the folder or file is a link, belongs to someone else, is open to group or
+    others, or cannot be written in half a second, the line is dropped and
+    nothing is printed.
 - **Extra rm roots (optional).** From a working folder in no git repository,
   an `rm -f` of a regular file strictly below a folder listed in the file
   `.claude/rails/rm-roots` in your home folder is accepted (silent), when the
@@ -1062,8 +1086,8 @@ to do. It never carries the command or a path from it. Known limits are in
   reads a remote.
 - **Unattended.** With the delegation loop's `CLAUDE_SEAT_UNATTENDED=1`, its
   asks are denies, and each one appends a line to `$SEAT_SCRATCH/owed.log`
-  when that folder exists. Its log is armed only by `SEAT_SCRATCH`, as the
-  destructive guard's is.
+  when that folder exists. Its log is armed only by `SEAT_SCRATCH`; it has no
+  default file as the destructive guard's log does.
 - **What it does not claim.** A push named indirectly (a variable from an
   earlier call, a glob or brace spelling, a script, a Makefile or npm target,
   a git alias from a configuration file, a payload sent to another machine) is

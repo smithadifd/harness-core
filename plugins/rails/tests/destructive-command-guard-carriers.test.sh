@@ -39,6 +39,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD="${CARRIERS_TEST_GUARD:-$HERE/../hooks/destructive-command-guard.sh}"
 JQ="$(command -v jq)" || { printf 'FAIL: jq is not on PATH\n'; exit 1; }
 TEST_ROOT="$(mktemp -d "$(cd /tmp && pwd -P)/destructive-guard-carriers.XXXXXX")" || exit 1
+# The guard's default log goes below this suite's own folder.
+export XDG_STATE_HOME="$TEST_ROOT/state"
 WORKTREE="$TEST_ROOT/worktree"
 X="$TEST_ROOT/outside/x"
 
