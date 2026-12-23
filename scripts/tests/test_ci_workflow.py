@@ -26,14 +26,29 @@ RUNS_ON = "${{ fromJSON(vars.CORE_CI_RUNNER || '[\"ubuntu-latest\"]') }}"
 # literal of labels. Anything else is unparsed and fails.
 RUNS_ON_SHAPE = re.compile(r"\$\{\{ fromJSON\(vars\.CORE_CI_RUNNER \|\| '(\[[^']*\])'\) \}\}")
 HOSTED_DEFAULT = ["ubuntu-latest"]
-# The one named per-job exception to the hosted default. The pytest job falls
+# The suites run in two test jobs side by side, and a third job, pytest,
+# carries the check name the repository requires and passes only when both
+# test jobs concluded success.
+SUITES_JOB = "pytest-suites"
+RAILS_JOB = "pytest-rails"
+GATE_JOB = "pytest"
+REQUIRED_NAME = "pytest (vendored and repository-only tests, stand-alone)"
+# The named per-job exceptions to the hosted default: the two test jobs fall
 # back to ubuntu-24.04, whose stat is GNU coreutils: the rails guard reads a
 # worktree's birth time to the nanosecond, and the uutils stat ubuntu-latest
-# ships prints whole seconds. Every other job keeps the hosted default, and
-# any other exception fails.
-RUNNER_EXCEPTIONS = {CI: {"pytest": ["ubuntu-24.04"]}}
+# ships prints whole seconds. Every other job, the required pytest job
+# included, keeps the hosted default, and any other exception fails.
+RUNNER_EXCEPTIONS = {CI: {SUITES_JOB: ["ubuntu-24.04"], RAILS_JOB: ["ubuntu-24.04"]}}
 PYTEST_RUNS_ON = "${{ fromJSON(vars.CORE_CI_RUNNER || '[\"ubuntu-24.04\"]') }}"
-JOBS = ["pytest", "core-manifest", "no-person", "ledger-drift", "plugin-validate"]
+JOBS = [SUITES_JOB, RAILS_JOB, GATE_JOB, "core-manifest", "no-person", "ledger-drift", "plugin-validate"]
+# The one job-level if: in every workflow: the required pytest job runs
+# whatever its two test jobs concluded. Any other job-level if: fails.
+JOB_CONDITIONS = {(CI, GATE_JOB): "always()"}
+# The suites the one pytest job ran on main before the split, and the one
+# test job each now runs in.
+MAIN_SUITES = ["skills/_lib/tests", "skills/_lib/recall/tests", "skills/_lib/ledger/tests",
+               "scripts/tests", "plugins/rails/tests"]
+TEST_JOB_SUITES = {SUITES_JOB: MAIN_SUITES[:4], RAILS_JOB: MAIN_SUITES[4:]}
 # Every workflow file and its jobs; a workflow file not listed here fails.
 WORKFLOWS = {CI: JOBS, IDENTITY: ["commit-identity"]}
 PULL_REQUEST_TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
@@ -196,46 +211,55 @@ def test_j9_every_job_runs_on_the_runner_variable_with_the_hosted_default():
                 path.name, name)
 
 
-def test_j9_the_one_runner_exception_is_the_pytest_job_on_ubuntu_24_04():
-    """pytest is the only job off the hosted default, and its runs-on keeps the
-    override grammar; every other job, in every workflow, is on the default."""
-    assert RUNNER_EXCEPTIONS == {CI: {"pytest": ["ubuntu-24.04"]}}
+def test_j9_the_runner_exceptions_are_the_two_test_jobs_on_ubuntu_24_04():
+    """The two test jobs are the only jobs off the hosted default, and their
+    runs-on keeps the override grammar; every other job, in every workflow,
+    the required pytest job included, is on the default."""
+    assert RUNNER_EXCEPTIONS == {CI: {"pytest-suites": ["ubuntu-24.04"], "pytest-rails": ["ubuntu-24.04"]}}
     assert HOSTED_DEFAULT == ["ubuntu-latest"]
     assert runs_on_for(["ubuntu-24.04"]) == PYTEST_RUNS_ON
     assert runs_on_for(HOSTED_DEFAULT) == RUNS_ON
     for path in workflow_files():
         for name, job in jobs(path.read_text(encoding="utf-8")).items():
-            want = PYTEST_RUNS_ON if (path, name) == (CI, "pytest") else RUNS_ON
-            assert field(job, "runs-on") == [want], (path.name, name)
+            pinned = path == CI and name in ("pytest-suites", "pytest-rails")
+            assert field(job, "runs-on") == [PYTEST_RUNS_ON if pinned else RUNS_ON], (path.name, name)
 
 
 DEFAULT_LINE = "    runs-on: " + RUNS_ON + "\n"
 PINNED_LINE = "    runs-on: " + PYTEST_RUNS_ON + "\n"
+# In ci.yml the default line is, in order, pytest's, core-manifest's,
+# no-person's, ledger-drift's and plugin-validate's; the pinned line is
+# pytest-suites' and then pytest-rails'.
 RUNNER_NEAR_MISSES = [
-    ("core-manifest-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 1),
+    ("pytest-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 1),
+     "ci.yml: pytest: runs-on is"),
+    ("core-manifest-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 2),
      "ci.yml: core-manifest: runs-on is"),
-    ("no-person-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 2),
+    ("no-person-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 3),
      "ci.yml: no-person: runs-on is"),
-    ("ledger-drift-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 3),
+    ("ledger-drift-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 4),
      "ci.yml: ledger-drift: runs-on is"),
-    ("plugin-validate-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 4),
+    ("plugin-validate-pinned", CI, lambda t: nth(t, DEFAULT_LINE, PINNED_LINE, 5),
      "ci.yml: plugin-validate: runs-on is"),
     ("commit-identity-pinned", IDENTITY, lambda t: t.replace(DEFAULT_LINE, PINNED_LINE),
      "commit-identity.yml: commit-identity: runs-on is"),
-    ("pytest-no-override", CI,
-     lambda t: t.replace(PINNED_LINE, "    runs-on: ${{ fromJSON('[\"ubuntu-24.04\"]') }}\n"),
-     "ci.yml: pytest: runs-on is"),
-    ("pytest-other-variable", CI,
-     lambda t: t.replace(PINNED_LINE, PINNED_LINE.replace("vars.CORE_CI_RUNNER", "vars.OTHER_RUNNER")),
-     "ci.yml: pytest: runs-on is"),
-    ("pytest-bare-label", CI, lambda t: t.replace(PINNED_LINE, "    runs-on: ubuntu-24.04\n"),
-     "ci.yml: pytest: runs-on is"),
-    ("pytest-back-to-latest", CI, lambda t: t.replace(PINNED_LINE, DEFAULT_LINE),
-     "ci.yml: pytest: runs-on is"),
-    ("pytest-other-image", CI,
-     lambda t: t.replace(PINNED_LINE, PINNED_LINE.replace("ubuntu-24.04", "ubuntu-22.04")),
-     "ci.yml: pytest: runs-on is"),
 ]
+for number, job in ((1, "pytest-suites"), (2, "pytest-rails")):
+    RUNNER_NEAR_MISSES += [
+        (f"{job}-no-override", CI,
+         lambda t, n=number: nth(t, PINNED_LINE, "    runs-on: ${{ fromJSON('[\"ubuntu-24.04\"]') }}\n", n),
+         f"ci.yml: {job}: runs-on is"),
+        (f"{job}-other-variable", CI,
+         lambda t, n=number: nth(t, PINNED_LINE, PINNED_LINE.replace("vars.CORE_CI_RUNNER", "vars.OTHER_RUNNER"), n),
+         f"ci.yml: {job}: runs-on is"),
+        (f"{job}-bare-label", CI, lambda t, n=number: nth(t, PINNED_LINE, "    runs-on: ubuntu-24.04\n", n),
+         f"ci.yml: {job}: runs-on is"),
+        (f"{job}-back-to-latest", CI, lambda t, n=number: nth(t, PINNED_LINE, DEFAULT_LINE, n),
+         f"ci.yml: {job}: runs-on is"),
+        (f"{job}-other-image", CI,
+         lambda t, n=number: nth(t, PINNED_LINE, PINNED_LINE.replace("ubuntu-24.04", "ubuntu-22.04"), n),
+         f"ci.yml: {job}: runs-on is"),
+    ]
 
 
 @pytest.mark.parametrize("path,change,expected", [case[1:] for case in RUNNER_NEAR_MISSES],
@@ -283,19 +307,23 @@ def test_j9_no_python_download_anywhere_and_one_runs_on_per_job():
 
 
 def test_every_checkout_step_sets_persist_credentials_false():
-    """No job leaves the token in the checkout's git configuration."""
-    checkouts = 0
+    """No job leaves the token in the checkout's git configuration. Every
+    job checks the repository out once, except the required pytest job,
+    which reads only its two test jobs' results and checks nothing out."""
+    checkouts: dict[tuple[Path, str], int] = {}
     for path in workflow_files():
         for name, job in jobs(path.read_text(encoding="utf-8")).items():
+            checkouts[(path, name)] = 0
             for step in steps(job):
                 uses = step_keys(step).get("uses", [""])[0]
                 if uses.startswith("actions/checkout@"):
-                    checkouts += 1
+                    checkouts[(path, name)] += 1
                     # An input, under with:; under env: the action ignores it.
                     inputs = step_inputs(step)
                     assert inputs.get("persist-credentials") == "false", (
                         path.name, name, step[0], inputs)
-    assert checkouts == sum(len(names) for names in WORKFLOWS.values())
+    assert checkouts == {(path, name): 0 if (path, name) == (CI, GATE_JOB) else 1
+                         for path, names in WORKFLOWS.items() for name in names}
 
 
 def test_the_workflow_runs_on_pull_requests_and_pushes_to_main():
@@ -317,14 +345,49 @@ def test_pull_requests_run_on_exactly_the_four_types_ready_for_review_included()
     assert [item.strip() for item in match.group(1).split(",")] == PULL_REQUEST_TYPES
 
 
+def condition_problems(path: Path, text: str) -> list[str]:
+    """Each job-level if: or continue-on-error, and each step-level one, by
+    name. The one exception is JOB_CONDITIONS: the required pytest job's
+    if: always(), which must be there."""
+    problems = []
+    for name, job in jobs(text).items():
+        want = [JOB_CONDITIONS[(path, name)]] if (path, name) in JOB_CONDITIONS else []
+        if field(job, "if") != want:
+            problems.append(f"{path.name}: {name}: the job's if: is {field(job, 'if')!r}, not {want!r}")
+        if field(job, "continue-on-error"):
+            problems.append(f"{path.name}: {name}: the job may fail")
+        for step in steps(job):
+            if has_key(step, "if") or has_key(step, "continue-on-error"):
+                problems.append(f"{path.name}: {name}: step {step[0].strip()!r} is conditional or may fail")
+    return problems
+
+
 def test_no_gate_is_skipped_or_allowed_to_fail():
+    assert JOB_CONDITIONS == {(CI, "pytest"): "always()"}
     for path in workflow_files():
-        for name, job in jobs(path.read_text(encoding="utf-8")).items():
-            assert not field(job, "if"), (path.name, name)
-            assert not field(job, "continue-on-error"), (path.name, name)
-            for step in steps(job):
-                assert not has_key(step, "if"), (path.name, name, step[0])
-                assert not has_key(step, "continue-on-error"), (path.name, name, step[0])
+        assert condition_problems(path, path.read_text(encoding="utf-8")) == [], path.name
+
+
+CONDITION_NEAR_MISSES = [
+    ("always-removed", lambda t: t.replace("    if: always()\n", ""),
+     "ci.yml: pytest: the job's if: is [], not ['always()']"),
+    ("success-not-always", lambda t: t.replace("    if: always()\n", "    if: success()\n"),
+     "ci.yml: pytest: the job's if: is ['success()'], not ['always()']"),
+    ("always-on-a-test-job", lambda t: t.replace("  pytest-rails:\n", "  pytest-rails:\n    if: always()\n"),
+     "ci.yml: pytest-rails: the job's if: is ['always()'], not []"),
+    ("always-on-a-gate-job", lambda t: t.replace("  core-manifest:\n", "  core-manifest:\n    if: always()\n"),
+     "ci.yml: core-manifest: the job's if: is ['always()'], not []"),
+    ("required-job-may-fail", lambda t: t.replace("    if: always()\n", "    if: always()\n    continue-on-error: true\n"),
+     "ci.yml: pytest: the job may fail"),
+]
+
+
+@pytest.mark.parametrize("change,expected", [(case[1], case[2]) for case in CONDITION_NEAR_MISSES],
+                         ids=[case[0] for case in CONDITION_NEAR_MISSES])
+def test_a_job_condition_near_miss_is_refused_by_name(change, expected):
+    changed = change(workflow())
+    assert changed != workflow(), "the change did something"
+    assert expected in condition_problems(CI, changed), condition_problems(CI, changed)
 
 
 def test_each_gate_job_runs_its_check():
@@ -335,10 +398,206 @@ def test_each_gate_job_runs_its_check():
         "python3 -I scripts/check-no-person.py")
     no_person = steps(found["no-person"])[-1]
     assert DENY_FROM_SECRET in no_person
-    pytest_step = "\n".join(named_step(found["pytest"], "Run every test suite"))
+    pytest_step = "\n".join(named_step(found["pytest-suites"], "Run every test suite"))
     for suite in ("skills/_lib/tests", "skills/_lib/recall/tests", "skills/_lib/ledger/tests",
                   "scripts/tests"):
         assert f'"{suite}"' in pytest_step, suite
+
+
+# The split: every suite main's one pytest job ran runs in exactly one of the
+# two test jobs; each test job has its own checkout and python setup step and
+# the 45-minute limit; and the required pytest job passes only when both of
+# them concluded exactly success.
+
+SETUP_STEP = "Use the runner's python3, or install pytest into a job venv when it lacks pytest"
+TEST_JOB_STEPS = {SUITES_JOB: ["Check out the repository", SETUP_STEP, "Run every test suite"],
+                  RAILS_JOB: ["Check out the repository", SETUP_STEP,
+                              "Run the rails plugin's guard suites under python3 -I, in a fresh home"]}
+# A quoted path that names a test suite, as a pytest argument.
+SUITE_PATH = re.compile(r'"((?:skills|scripts|plugins)/[A-Za-z0-9_./-]*tests)"')
+
+
+def run_body(step: list[str]) -> str:
+    """The step's run: | block with the block's own indent removed."""
+    inline, *body = step_keys(step).get("run", [""])
+    assert inline == "|" and body, f"run: is not a | block: {step[0]!r}"
+    assert all(line == "" or line.startswith("          ") for line in body), step[0]
+    return "\n".join(line[10:] for line in body) + "\n"
+
+
+def suite_problems(text: str) -> list[str]:
+    """Each suite of main's list that does not run in exactly its one test
+    job, and each suite path no test job should run, by name."""
+    found = jobs(text)
+    where: dict[str, list[str]] = {}
+    for name, job in found.items():
+        for line in job:
+            if line.lstrip().startswith("#"):
+                continue
+            for match in SUITE_PATH.finditer(line):
+                where.setdefault(match.group(1), []).append(name)
+    problems = []
+    for job, suites in TEST_JOB_SUITES.items():
+        for suite in suites:
+            if where.get(suite) != [job]:
+                problems.append(f"suites: {suite} runs in {where.get(suite, [])}, not once in {job}")
+    for suite, names in where.items():
+        if suite not in MAIN_SUITES:
+            problems.append(f"suites: {suite} runs in {names} and is not one of main's suites")
+    return problems
+
+
+def test_every_suite_of_main_runs_in_exactly_one_of_the_two_test_jobs():
+    assert sorted(TEST_JOB_SUITES[SUITES_JOB] + TEST_JOB_SUITES[RAILS_JOB]) == sorted(MAIN_SUITES)
+    assert len(set(MAIN_SUITES)) == len(MAIN_SUITES) == 5
+    for suite in MAIN_SUITES:
+        assert (ROOT / suite).is_dir(), suite
+    assert suite_problems(workflow()) == []
+
+
+RAILS_SUITE = '"-p", "no:cacheprovider", "plugins/rails/tests"]'
+SUITE_NEAR_MISSES = [
+    ("guard-suite-dropped", lambda t: t.replace(RAILS_SUITE, '"-p", "no:cacheprovider"]'),
+     "suites: plugins/rails/tests runs in [], not once in pytest-rails"),
+    ("guard-suite-moved", lambda t: t.replace(RAILS_SUITE, '"-p", "no:cacheprovider"]').replace(
+        '"skills/_lib/ledger/tests", "scripts/tests"]', '"skills/_lib/ledger/tests", "scripts/tests", "plugins/rails/tests"]'),
+     "suites: plugins/rails/tests runs in ['pytest-suites'], not once in pytest-rails"),
+    ("guard-suite-twice", lambda t: t.replace(
+        '"skills/_lib/ledger/tests", "scripts/tests"]', '"skills/_lib/ledger/tests", "scripts/tests", "plugins/rails/tests"]'),
+     "suites: plugins/rails/tests runs in ['pytest-suites', 'pytest-rails'], not once in pytest-rails"),
+    ("suite-dropped", lambda t: t.replace('"skills/_lib/recall/tests",', ""),
+     "suites: skills/_lib/recall/tests runs in [], not once in pytest-suites"),
+    ("other-suite", lambda t: t.replace('"scripts/tests"]', '"scripts/tests", "plugins/other/tests"]'),
+     "suites: plugins/other/tests runs in ['pytest-suites'] and is not one of main's suites"),
+]
+
+
+@pytest.mark.parametrize("change,expected", [(case[1], case[2]) for case in SUITE_NEAR_MISSES],
+                         ids=[case[0] for case in SUITE_NEAR_MISSES])
+def test_a_suite_split_near_miss_is_refused_by_name(change, expected):
+    changed = change(workflow())
+    assert changed != workflow(), "the change did something"
+    assert expected in suite_problems(changed), suite_problems(changed)
+
+
+def test_each_test_job_has_its_own_checkout_and_python_setup_and_45_minutes():
+    found = jobs(workflow())
+    setups = []
+    for job, names in TEST_JOB_STEPS.items():
+        assert [step_keys(step).get("name", [""])[0] for step in steps(found[job])] == names, job
+        assert field(found[job], "timeout-minutes") == ["45"], job
+        assert not field(found[job], "needs"), job
+        setups.append(named_step(found[job], SETUP_STEP))
+    assert setups[0] == setups[1], "the two python setup steps differ"
+    assert "CORE_PYTHON={python}" in run_body(setups[0])
+
+
+GATE_STEP = "Both test jobs concluded success"
+GATE_NEEDS = "[pytest-suites, pytest-rails]"
+GATE_ENV = ["          SUITES_RESULT: ${{ needs.pytest-suites.result }}",
+            "          RAILS_RESULT: ${{ needs.pytest-rails.result }}"]
+GATE_BODY = (
+    "import os, sys\n"
+    'results = {"pytest-suites": os.environ["SUITES_RESULT"], "pytest-rails": os.environ["RAILS_RESULT"]}\n'
+    "for job, result in results.items():\n"
+    '    print(f"{job} concluded {result!r}")\n'
+    'sys.exit(0 if all(result == "success" for result in results.values()) else 1)\n'
+)
+
+
+def gate_problems(text: str) -> list[str]:
+    """What is wrong with the required pytest job, by name."""
+    found = jobs(text)
+    named = [name for name, job in found.items() if field(job, "name") == [REQUIRED_NAME]]
+    if named != [GATE_JOB]:
+        return [f"gate: the jobs named {REQUIRED_NAME!r} are {named}, not [{GATE_JOB!r}]"]
+    job = found[GATE_JOB]
+    problems = []
+    if field(job, "needs") != [GATE_NEEDS]:
+        problems.append(f"gate: needs is {field(job, 'needs')!r}, not [{GATE_NEEDS!r}]")
+    if field(job, "if") != ["always()"]:
+        problems.append(f"gate: if: is {field(job, 'if')!r}, not ['always()']")
+    every = steps(job)
+    if [step_keys(step).get("name", [""])[0] for step in every] != [GATE_STEP]:
+        return problems + ["gate: the job is not the one step " + repr(GATE_STEP)]
+    keys = step_keys(every[0])
+    if sorted(keys) != ["env", "name", "run", "shell"]:
+        problems.append(f"gate: the step's keys are {sorted(keys)}")
+    if keys.get("env") != [""] + GATE_ENV:
+        problems.append("gate: the results do not reach the step through its env block alone")
+    if keys.get("shell", [None])[0] != ISOLATED_SHELL:
+        problems.append("gate: the step's shell is not python3 -I")
+    if "run" in keys and "${{" in "\n".join(keys["run"]):
+        problems.append("gate: an expression is pasted into the script")
+    if "run" not in keys or run_body(every[0]) != GATE_BODY:
+        problems.append("gate: the check is not the one that passes only on two successes")
+    return problems
+
+
+def test_the_required_pytest_job_passes_only_when_both_test_jobs_succeeded():
+    assert REQUIRED_NAME == "pytest (vendored and repository-only tests, stand-alone)"
+    assert gate_problems(workflow()) == []
+    names = [field(job, "name") for job in jobs(workflow()).values()]
+    assert names.count([REQUIRED_NAME]) == 1
+
+
+GATE_NEAR_MISSES = [
+    ("needs-one-dropped", lambda t: t.replace("    needs: [pytest-suites, pytest-rails]\n", "    needs: [pytest-suites]\n"),
+     "gate: needs is ['[pytest-suites]'], not ['[pytest-suites, pytest-rails]']"),
+    ("needs-other-dropped", lambda t: t.replace("    needs: [pytest-suites, pytest-rails]\n", "    needs: [pytest-rails]\n"),
+     "gate: needs is ['[pytest-rails]'], not ['[pytest-suites, pytest-rails]']"),
+    ("needs-extra", lambda t: t.replace("    needs: [pytest-suites, pytest-rails]\n", "    needs: [pytest-suites, pytest-rails, core-manifest]\n"),
+     "gate: needs is ['[pytest-suites, pytest-rails, core-manifest]'], not ['[pytest-suites, pytest-rails]']"),
+    ("always-removed", lambda t: t.replace("    if: always()\n", ""),
+     "gate: if: is [], not ['always()']"),
+    ("renamed", lambda t: t.replace("    name: " + REQUIRED_NAME + "\n", "    name: pytest (all suites)\n"),
+     "gate: the jobs named 'pytest (vendored and repository-only tests, stand-alone)' are [], not ['pytest']"),
+    ("name-on-a-test-job", lambda t: t.replace("    name: pytest suites (vendored and repository-only tests, stand-alone)\n",
+                                               "    name: " + REQUIRED_NAME + "\n"),
+     "gate: the jobs named 'pytest (vendored and repository-only tests, stand-alone)' are ['pytest-suites', 'pytest'], not ['pytest']"),
+    ("accepts-skipped", lambda t: t.replace('all(result == "success" for', 'all(result in ("success", "skipped") for'),
+     "gate: the check is not the one that passes only on two successes"),
+    ("accepts-cancelled", lambda t: t.replace('all(result == "success" for', 'all(result in ("success", "cancelled") for'),
+     "gate: the check is not the one that passes only on two successes"),
+    ("result-pasted-into-script", lambda t: t.replace('os.environ["RAILS_RESULT"]}', '"${{ needs.pytest-rails.result }}"}'),
+     "gate: an expression is pasted into the script"),
+    ("result-not-from-env", lambda t: t.replace("          RAILS_RESULT: ${{ needs.pytest-rails.result }}\n", ""),
+     "gate: the results do not reach the step through its env block alone"),
+]
+
+
+@pytest.mark.parametrize("change,expected", [(case[1], case[2]) for case in GATE_NEAR_MISSES],
+                         ids=[case[0] for case in GATE_NEAR_MISSES])
+def test_a_required_job_near_miss_is_refused_by_name(change, expected):
+    changed = change(workflow())
+    assert changed != workflow(), "the change did something"
+    assert expected in gate_problems(changed), gate_problems(changed)
+
+
+RESULTS = ["success", "failure", "cancelled", "skipped", "", "Success", "success "]
+
+
+@pytest.mark.parametrize("suites", RESULTS)
+@pytest.mark.parametrize("rails", RESULTS)
+def test_the_required_check_exits_0_only_when_both_results_are_exactly_success(suites, rails):
+    """The step as ci.yml writes it, run the way its shell runs it, with each
+    pair of results in its env: anything but two exact successes fails."""
+    body = run_body(named_step(jobs(workflow())[GATE_JOB], GATE_STEP))
+    env = dict(plain_env(), SUITES_RESULT=suites, RAILS_RESULT=rails)
+    done = subprocess.run([sys.executable, "-I", "-c", body], env=env, capture_output=True,
+                          text=True, timeout=60)
+    want = 0 if (suites, rails) == ("success", "success") else 1
+    assert done.returncode == want, (suites, rails, done.stdout, done.stderr)
+    assert f"pytest-suites concluded {suites!r}" in done.stdout.splitlines()
+    assert f"pytest-rails concluded {rails!r}" in done.stdout.splitlines()
+
+
+def test_the_required_check_fails_when_a_result_is_missing():
+    body = run_body(named_step(jobs(workflow())[GATE_JOB], GATE_STEP))
+    env = {key: value for key, value in plain_env().items() if key not in ("SUITES_RESULT", "RAILS_RESULT")}
+    done = subprocess.run([sys.executable, "-I", "-c", body], env=dict(env, SUITES_RESULT="success"),
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode != 0, done.stdout
 
 
 def test_the_deny_list_reaches_ci_only_from_the_secret_and_no_step_echoes_it():
@@ -366,9 +625,10 @@ def named_step(job: list[str], title: str) -> list[str]:
     return found[0]
 
 
-# The rails plugin's guard suites: one step of the pytest job, right after the
-# existing suites, under python3 -I, in a fresh HOME, after a preflight that
-# looks for the guard's programs where the guard looks for them.
+# The rails plugin's guard suites: the last step of the pytest-rails job,
+# after its own checkout and python setup, under python3 -I, in a fresh HOME,
+# after a preflight that looks for the guard's programs where the guard looks
+# for them.
 
 RAILS_STEP = "Run the rails plugin's guard suites under python3 -I, in a fresh home"
 # As it reads in the step's body once the run block's own indent is removed.
@@ -379,17 +639,17 @@ TRUSTED_ROOTS = '"/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin", "/ho
 
 def rails_problems(text: str) -> list[str]:
     """What is wrong with the rails step, by name."""
-    job = jobs(text)["pytest"]
-    found = [step for step in steps(job) if step_keys(step).get("name", [""])[0] == RAILS_STEP]
-    if len(found) != 1:
-        return [f"pytest: {len(found)} rails steps"]
-    step = found[0]
+    found = [(name, step) for name, job in jobs(text).items() for step in steps(job)
+             if step_keys(step).get("name", [""])[0] == RAILS_STEP]
+    if [name for name, _ in found] != [RAILS_JOB]:
+        return [f"{RAILS_JOB}: {len(found)} rails steps, in {[name for name, _ in found]}"]
+    step = found[0][1]
     keys = step_keys(step)
     body = "\n".join(line[10:] for line in keys.get("run", ["", ""])[1:])
     problems = []
-    names = [step_keys(s).get("name", [""])[0] for s in steps(job)]
-    if names.index(RAILS_STEP) != names.index("Run every test suite") + 1:
-        problems.append("rails: the step does not follow the existing suites")
+    names = [step_keys(s).get("name", [""])[0] for s in steps(jobs(text)[RAILS_JOB])]
+    if names != TEST_JOB_STEPS[RAILS_JOB]:
+        problems.append("rails: the step is not the guard job's last step, after its own checkout and python setup")
     if keys.get("shell", [None])[0] != ISOLATED_SHELL:
         problems.append("rails: the step's shell is not python3 -I")
     if RAILS_COMMAND not in body:
@@ -408,7 +668,7 @@ def rails_problems(text: str) -> list[str]:
     return problems
 
 
-def test_the_pytest_job_runs_the_rails_suites_isolated_after_a_trusted_roots_preflight():
+def test_the_pytest_rails_job_runs_the_rails_suites_isolated_after_a_trusted_roots_preflight():
     assert rails_problems(workflow()) == []
 
 
@@ -421,7 +681,9 @@ RAILS_NEAR_MISSES = [
                                             'env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")\n          command = [os.environ["CORE_PYTHON"], "-I"'),
      "rails: HOME is not a fresh folder"),
     ("step-missing", lambda t: t.replace("      - name: " + RAILS_STEP, "      - name: Something else"),
-     "pytest: 0 rails steps"),
+     "pytest-rails: 0 rails steps, in []"),
+    ("setup-step-missing", lambda t: nth(t, "      - name: Use the runner's python3", "      - name: Set nothing up", 2),
+     "rails: the step is not the guard job's last step, after its own checkout and python setup"),
 ]
 
 
@@ -562,15 +824,20 @@ ISOLATION_NEAR_MISSES = [
      "ledger-drift: scripts/check-ledger-vendor.py does not run under python3 -I"),
     ("plugin-validate-source", lambda t: t.replace("python3 -I scripts/check-marketplace.py", "python3 scripts/check-marketplace.py"),
      "plugin-validate: scripts/check-marketplace.py does not run under python3 -I"),
-    ("pytest-setup-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 1),
-     "pytest: step \"Use the runner's python3, or install pytest into a job venv when it lacks pytest\" "
+    ("pytest-suites-setup-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 1),
+     "pytest-suites: step \"Use the runner's python3, or install pytest into a job venv when it lacks pytest\" "
      "has the python shell 'python3 {0}', not 'python3 -I {0}'"),
-    ("pytest-run-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 2),
-     "pytest: step 'Run every test suite' has the python shell 'python3 {0}', not 'python3 -I {0}'"),
-    ("pytest-rails-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 3),
-     "pytest: step \"Run the rails plugin's guard suites under python3 -I, in a fresh home\" "
+    ("pytest-suites-run-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 2),
+     "pytest-suites: step 'Run every test suite' has the python shell 'python3 {0}', not 'python3 -I {0}'"),
+    ("pytest-rails-setup-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 3),
+     "pytest-rails: step \"Use the runner's python3, or install pytest into a job venv when it lacks pytest\" "
      "has the python shell 'python3 {0}', not 'python3 -I {0}'"),
-    ("ledger-drift-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 4),
+    ("pytest-rails-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 4),
+     "pytest-rails: step \"Run the rails plugin's guard suites under python3 -I, in a fresh home\" "
+     "has the python shell 'python3 {0}', not 'python3 -I {0}'"),
+    ("pytest-gate-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 5),
+     "pytest: step 'Both test jobs concluded success' has the python shell 'python3 {0}', not 'python3 -I {0}'"),
+    ("ledger-drift-shell", lambda t: nth(t, SHELL, "        shell: python3 {0}\n", 6),
      "ledger-drift: step 'ledger-vendor.pin matches the ledger repository at the pinned commit (--source)' "
      "has the python shell 'python3 {0}', not 'python3 -I {0}'"),
     ("gate-step-removed", lambda t: t.replace("        run: python3 -I scripts/check-core-manifest.py\n", "        run: true\n"),
