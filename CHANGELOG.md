@@ -3,6 +3,76 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.5.0
+
+Two changes since v0.4.0. Tagging this release installs nothing; installing it
+is a separate step, described at the end of this entry. If you arm the cleanup
+registry, read the change to registered worktree removals (#112) before you take
+it: the guard now accepts removals that delete git-ignored files it used to
+refuse over, and refuses a few it used to accept.
+
+- **A registered worktree removal accepts rebuildable ignored files** (#112).
+  This applies only while `CLEANUP_ITEMS_REGISTRY` is set, to the command
+  `git -C REPO worktree remove TARGET` for a clean tree that a registry row names
+  for this seat. Until now the only git-ignored files such a tree could hold were
+  Python caches. No other removal is judged differently.
+  - It now also accepts these git-ignored files, and the removal deletes them:
+    - a ruff cache: in a `.ruff_cache` folder whose `CACHEDIR.TAG` starts with
+      the standard cache-folder signature, that tag, the folder's `.gitignore`
+      and the numbered cache files in its version folders;
+    - a top-level `.mut` folder whose only file is a `.gitignore` that holds the
+      single line `*`;
+    - files below a folder named `node_modules`, `dist`, `.astro` or `.next`;
+    - files named `next-env.d.ts` or ending in `.tsbuildinfo`.
+  - For the last two kinds the name is the only proof, as it already was for a
+    Python cache. A file you made by hand there, for example a patch saved in
+    `node_modules`, is lost without warning.
+  - Some files refuse the removal even inside those folders: a `.env*` file, a
+    database by its file ending (`README.md` lists the endings), any other file
+    in a `.mut` folder (a mutation copy), a repository, and a file whose name git
+    prints in quotes, such as one with a letter outside plain ASCII.
+  - A few trees that were accepted are now refused. The rules for `.env*` files,
+    databases and `.mut` folders also cover a Python cache, so a `.env` file
+    inside `__pycache__` now refuses. A `packed-refs` file, or a `HEAD` beside
+    `objects`, `refs`, `commondir` or `gitdir`, now refuses anywhere below the
+    four folders, even when git tracks it.
+  - The other checks are as they were: a changed tracked file, an untracked file
+    or a commit that no branch keeps still refuses.
+  - A very large tree on a busy machine can run past the guard's time limits,
+    and is then refused.
+  - No reason code, check name or verdict key changes. The sentences printed for
+    the checks `ignored_path` and `nested_repository` are reworded, in the guard,
+    the optional OMP adapter and the inert OMP copy in `plugins/rails/hooks/`.
+  - The optional OMP adapter pins the new guard's hash, so take the guard and the
+    adapter from the same tag: the adapter from an earlier tag, put beside this
+    guard, refuses every Bash command, with the reason code
+    `dependency_incompatible`. `adapters/omp.json` pins the inert copy's new
+    digest.
+  - `README.md` and `KNOWN-LIMITS.md` describe the kinds and their limits, and a
+    new test file, `plugins/rails/tests/test_destructive_guard_cleanup_kinds.py`,
+    covers them.
+- The rails guard suites run in a CI job of their own, beside the other suites
+  (#108). The `pytest` check keeps its name and passes only when both test jobs
+  concluded success. Repository-only.
+
+`.core-manifest` is unchanged from v0.4.0, and so is every file it lists: a
+consumer that vendors the listed files re-copies nothing. The rails files are
+repository-only, outside the manifest: a consumer copying them takes the changed
+guard `plugins/rails/hooks/destructive-command-guard.sh`,
+`plugins/rails/adapters/`, the inert OMP copy
+`plugins/rails/hooks/destructive-command-guard.omp-hook.mjs`, and the new and
+changed tests under `plugins/rails/tests/`. Claude hook registration is
+unchanged.
+
+To install this release, move an existing install by the steps in the README's
+"Update to a newer tag", with `v0.5.0` as the tag, and install `rails` again if
+you had it. Until then an install stays on the tag it was added at. Files you
+copied out of the repository change only when you copy them again.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0, and `rails`
+moves from 0.3.0 to 0.4.0. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.8.1`. The README's named current tag moves to `v0.5.0`.
+
 ## v0.4.0
 
 Five changes since v0.3.16. Tagging this release installs nothing; installing it

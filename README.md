@@ -394,7 +394,7 @@ claude plugin list
 ```
 
 `vX.Y.Z` is a release tag of this repository: use the current one, which is
-`v0.4.0`. Each release moves it, so if this text may be older than the
+`v0.5.0`. Each release moves it, so if this text may be older than the
 repository, read the newest tag on the repository's Tags page on GitHub, or run
 one command that prints it:
 
@@ -416,7 +416,7 @@ there can be several tags behind the newest tag.
 
 The list shows `harness`, `sdlc` and `ledger-hooks` enabled. Its version
 column is each plugin's own version, not this repository's tag: `harness` shows
-0.2.0 and `rails` shows 0.3.0, the versions in their manifests at this
+0.2.0 and `rails` shows 0.4.0, the versions in their manifests at this
 repository's tag,
 and `sdlc` shows 0.17.0, which is the skills release `v1.7.0` at the pinned
 commit; `ledger-hooks` shows 0.8.1, which is the ledger release `v0.8.1` at
@@ -937,8 +937,11 @@ v0.1.3 now reads as `ask`.
   `.gitignore`, files below `node_modules`, `dist`, `.astro` or `.next`,
   `next-env.d.ts` and `*.tsbuildinfo`. A `.env*` file, a database by
   these file endings (`.db`, `.db3`, `.sqlite`, `.sqlite3` and `.duckdb`, each
-  also followed by `-wal`, `-shm`, `-journal` or `.wal`) or a repository
-  refuses even there. An
+  also followed by `-wal`, `-shm`, `-journal` or `.wal`), any other file in
+  a `.mut` folder (a mutation copy) or a repository refuses even there.
+  Outside the ruff cache and the `.mut` folder, the folder or file name is
+  the only proof, so a file made by hand there (for example a patch saved
+  in `node_modules`) is lost without warning. An
   output redirection into an existing path reached through a symlink. Any rm
   or `git worktree remove` that shares the command with a `$(...)` or
   backtick substitution, a process substitution, a heredoc or here-string,
