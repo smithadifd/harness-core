@@ -4233,8 +4233,11 @@ class Closing:
         return (self.guard.parent / name).read_text(encoding="utf-8")
 
     def program(self, path, text, *, status=0, wait=False, before=""):
-        path.write_text("#!/bin/sh\n" + ("exec /bin/sleep 20\n" if wait else "") + before
-                        + f"printf '{text}'\nexit {status}\n", encoding="utf-8")
+        if wait:
+            # Late, but the whole answer: only a time limit can refuse it.
+            before = (f"exec '{sys.executable}' -c "
+                      f"'import time; time.sleep(3); print(\"{text}\", end=\"\")'\n")
+        path.write_text(f"#!/bin/sh\n{before}printf '{text}'\nexit {status}\n", encoding="utf-8")
         path.chmod(0o755)
 
     def processes(self, *lines, status=0, wait=False):
