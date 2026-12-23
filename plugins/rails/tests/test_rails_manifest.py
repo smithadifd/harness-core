@@ -75,7 +75,7 @@ def test_plugin_manifest():
     manifest = load(".claude-plugin", "plugin.json")
     assert manifest == {
         "name": "rails",
-        "version": "0.2.2",
+        "version": "0.3.0",
         "description": "Guard hooks for shell commands: deny destructive commands, ask before a push to main "
                        "or a force-push. No hook in this plugin ever allows.",
         "author": {"name": "harness-core maintainers"},
