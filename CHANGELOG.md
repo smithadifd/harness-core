@@ -59,6 +59,9 @@ change to refused worktree removals (#109) too.
     `plugins/rails/hooks/` all read the new key. An OMP module that does not
     read it, such as the inert copy from an earlier tag, still denies that
     removal, with the reason code `engine_output_invalid`.
+    The optional OMP adapter from an earlier tag, put beside the new guard,
+    refuses every Bash command, with the reason code
+    `dependency_incompatible`, because it pins the guard's hash.
   - The inert destructive-command copy is now ahead of the private source it was
     copied from, so it is no longer a byte-exact copy, and `adapters/omp.json`
     pins its new digest. `adapters/README.md` says what that means for the
