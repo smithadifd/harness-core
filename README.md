@@ -1024,10 +1024,9 @@ call.` The code names the rule or the fault (`unsafe_rm`,
 `dependency_missing_jq`, `engine_timeout`, and so on), and the hint says what
 to do. It never carries the command or a path from it. While
 `CLEANUP_ITEMS_REGISTRY` is set, a refused worktree removal also names the
-check that failed, after the hint: `Refused by check NAME: SENTENCE.` The one
-name with more text is `ignored_path`, which gives the first refused ignored
-file of the worktree, in quotes, with every unprintable character, quote and
-backslash as `?` and cut at 160 characters. Known limits are in
+check that failed, after the hint: `Refused by check NAME: SENTENCE.` Both the
+name and the sentence come from a fixed list, so no file name of the worktree
+is ever in the message. Known limits are in
 [KNOWN-LIMITS.md](KNOWN-LIMITS.md).
 
 ### The git guard

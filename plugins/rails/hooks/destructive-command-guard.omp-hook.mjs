@@ -110,7 +110,7 @@ const DEFAULT_HINT = "see the reason code";
 // The checks the engine can name for a refused worktree removal: a closed list
 // with the same sentences as the Claude adapter's check_sentence.
 export const CHECK_SENTENCES = Object.freeze({
-  not_whole_command: "run the six-word removal as the whole command",
+  not_whole_command: "run the six-word removal as the whole command, with every word, paths included, spelled plainly",
   path_not_literal: "spell both paths as the registry records them, with no symlink",
   registry_untrusted: "the cleanup registry file could not be trusted or read",
   no_registry_row: "no cleanup row is registered for this worktree",
@@ -119,15 +119,12 @@ export const CHECK_SENTENCES = Object.freeze({
   locked: "the worktree is locked",
   gitdir_mismatch: "the worktree's git pointers do not match this repository",
   tracked_change: "tracked files differ from HEAD or are hidden from status",
-  nested_repository: "the tree holds another repository",
+  nested_repository: "the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache",
   untracked_file: "the tree holds an untracked file",
-  head_not_on_a_branch: "the checked-out commit is not kept by a branch or remote, or the tree holds bisect or per-worktree refs",
-  ignored_path: "an ignored file that is not a Python cache is present",
+  head_not_on_a_branch: "the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs",
+  ignored_path: "an ignored file that is not a Python cache is present; git status --ignored lists it",
   unnamed: "no single check is named",
 });
-// The engine's printable path: no quote, no backslash, at most 160 bytes and
-// the three dots of a cut.
-const PRINTABLE_PATH = /^[ !#-\[\]-~]{1,163}$/;
 
 const CWD_LIKE_KEYS = new Set(["cwd", "workingDirectory", "working_directory", "dir"]);
 // The longest event.input.cwd the adapter reads, in bytes: PATH_MAX on macOS,
@@ -154,17 +151,14 @@ function hasExactKeys(value, expected) {
 }
 
 /**
- * The failed check named by a deny for unsafe_worktree_remove: `{ name }`, or
- * `{ name, path }` for ignored_path only. Null when the verdict does not have
- * exactly that shape.
+ * The name of the failed check in a deny for unsafe_worktree_remove, or null
+ * when the verdict is not exactly decision, reason and a detail from the list.
  */
 function readRefusal(parsed) {
-  if (!isObject(parsed) || parsed.decision !== "deny" || parsed.reason !== "unsafe_worktree_remove") return null;
+  if (!hasExactKeys(parsed, ["decision", "reason", "detail"])) return null;
+  if (parsed.decision !== "deny" || parsed.reason !== "unsafe_worktree_remove") return null;
   const name = parsed.detail;
-  if (typeof name !== "string" || !Object.prototype.hasOwnProperty.call(CHECK_SENTENCES, name)) return null;
-  if (name !== "ignored_path") return hasExactKeys(parsed, ["decision", "reason", "detail"]) ? { name } : null;
-  if (!hasExactKeys(parsed, ["decision", "reason", "detail", "path"])) return null;
-  return typeof parsed.path === "string" && PRINTABLE_PATH.test(parsed.path) ? { name, path: parsed.path } : null;
+  return typeof name === "string" && Object.prototype.hasOwnProperty.call(CHECK_SENTENCES, name) ? name : null;
 }
 
 /**
@@ -174,15 +168,14 @@ function readRefusal(parsed) {
 export function denyReason(code, refused = null) {
   const named = typeof code === "string" && REASON.test(code) ? code : "engine_output_invalid";
   const hint = Object.prototype.hasOwnProperty.call(DENY_HINTS, named) ? DENY_HINTS[named] : DEFAULT_HINT;
-  const check = refused === null ? "" :
-    `. Refused by check ${refused.name}: ${CHECK_SENTENCES[refused.name]}${refused.path === undefined ? "" : `: "${refused.path}"`}`;
+  const check = refused === null ? "" : `. Refused by check ${refused}: ${CHECK_SENTENCES[refused]}`;
   return `Destructive command guard denied the command (reason=${named}): ${hint}${check}.`;
 }
 
 function deny(code, refused = null) {
   const named = typeof code === "string" && REASON.test(code) ? code : "engine_output_invalid";
   const denial = { decision: "deny", reason: denyReason(named, refused), code: named };
-  if (refused !== null) denial.detail = refused.name;
+  if (refused !== null) denial.detail = refused;
   return denial;
 }
 

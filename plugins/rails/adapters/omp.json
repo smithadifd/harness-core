@@ -9,7 +9,7 @@
       "module": "hooks/destructive-command-guard.omp-hook.mjs",
       "policy": "hooks/destructive-command-guard.sh",
       "source_path": "dot_claude/hooks/destructive-command-guard.omp-hook.mjs",
-      "sha256": "e3f8aef8080af23ab67c51893a418f50b3d3cbc89cc80e6ef7b24b0df718212c"
+      "sha256": "02bc3d884f50bc49fa00e873b917982462fafcd67d1fe54b4042f60c82b3d6ec"
     },
     "git": {
       "module": "hooks/git-guard.omp-hook.mjs",

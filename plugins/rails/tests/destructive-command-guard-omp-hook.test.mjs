@@ -283,16 +283,15 @@ const refusedRemoval = (rest) => ({ decision: "deny", reason: "unsafe_worktree_r
 for (const [index, [rest, ending]] of [
   [{ detail: "locked" }, "Refused by check locked: the worktree is locked."],
   [{ detail: "unnamed" }, "Refused by check unnamed: no single check is named."],
-  [{ detail: "ignored_path", path: "dist/a b.js" }, 'Refused by check ignored_path: an ignored file that is not a Python cache is present: "dist/a b.js".'],
+  [{ detail: "ignored_path" }, "Refused by check ignored_path: an ignored file that is not a Python cache is present; git status --ignored lists it."],
 ].entries()) {
   const result = await callbackFor(engine(`detail-${index}.sh`, raw(refusedRemoval(rest))))(event());
   check(result?.block === true && result.reason.includes("(reason=unsafe_worktree_remove): ") && result.reason.endsWith(`. ${ending}`), `detail ${rest.detail} ends the message with its sentence`, JSON.stringify(result));
 }
 for (const [index, value] of [
   refusedRemoval({ detail: "future_check" }), refusedRemoval({ detail: "" }), refusedRemoval({ detail: "constructor" }), refusedRemoval({ detail: 7 }),
-  refusedRemoval({ detail: "locked", path: "x" }), refusedRemoval({ detail: "ignored_path" }), refusedRemoval({ detail: "ignored_path", path: "" }),
-  refusedRemoval({ detail: "ignored_path", path: "x".repeat(164) }), refusedRemoval({ detail: "ignored_path", path: "a\\b" }),
-  refusedRemoval({ detail: "ignored_path", path: "a\u00e9" }), refusedRemoval({ path: "x" }), refusedRemoval({ detail: "locked", extra: 1 }),
+  refusedRemoval({ detail: "ignored_path", path: "x" }), refusedRemoval({ detail: "locked", path: "x" }), refusedRemoval({ detail: "ignored_path", path: null }),
+  refusedRemoval({ path: "x" }), refusedRemoval({ detail: "locked", extra: 1 }),
   { decision: "deny", reason: "unsafe_rm", detail: "locked" }, { decision: "allow", reason: "accepted", detail: "unnamed" },
 ].entries()) await denied(callbackFor(engine(`detail-bad-${index}.sh`, raw(value))), event(), "engine_output_invalid", `detail near miss ${index} is invalid output`);
 // Composition uses the same first-truthy-block rule as the source suite.
@@ -361,10 +360,9 @@ try {
 same(calls, [], "log append has no filesystem calls on hook thread");
 records(stalled.log, [["unsafe_rm", "rm", cwd], ["adapter_input_invalid", "other", ""]], "stalled");
 const detailLog = dirs("detail-log");
-await denied(logCallback(detailLog, { enginePath: engine("detail-log.sh", raw(refusedRemoval({ detail: "ignored_path", path: "private-name.js" }))) }), event(`git ${token}`), "unsafe_worktree_remove", "detail log denial stands");
-const detailText = fs.readFileSync(detailLog.log, "utf8"); const detailRow = JSON.parse(detailText);
+await denied(logCallback(detailLog, { enginePath: engine("detail-log.sh", raw(refusedRemoval({ detail: "ignored_path" }))) }), event(`git ${token}`), "unsafe_worktree_remove", "detail log denial stands");
+const detailRow = JSON.parse(fs.readFileSync(detailLog.log, "utf8"));
 same([Object.keys(detailRow), detailRow.detail], [["timestamp", "event", "code", "class", "cwd", "word", "detail"], "ignored_path"], "the record names the failed check");
-check(!detailText.includes("private-name"), "the record does not hold the refused path");
 const hanging = dirs("hanging");
 const started = path.join(root, "writer.started"); const wrote = path.join(root, "writer.wrote");
 const writer = path.join(root, "hanging.pl");

@@ -9,8 +9,8 @@ Git mode 100644. Installed modes are listed in the [install manifest](#install-m
 |---|---|---|---|
 | Existing policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `15fd50ed628b3e078ea5e9a58b8fe04f678b2ea6` | `78555c7c88025fe2a59df4bd079259dbabcd979aff9b5fcc24334aa87f5d5bfd` |
 | Historical adapter source | `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | `b77276352e7a07aed2951ab29eefcb85d36cd57d` | `e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb` |
-| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `2452e1c33859ab2cb6b0879562f60eafdaab2a0b87512585312f4ce88643d194` |
-| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `e0d7527cf44eb13538c80c59fab4f587b1229818` | `f86890212ddb1d7e2c16df70be08bba1f81a6644a44820a4b10b0d2d0f971483` |
+| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `108ff50bf33b73ae7350aef8ca45502b66d7e5af89369554914e49537a8a5290` |
+| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `a08a1a9e36ee5ad2ca4a54eb74ac94ab7b55d686` | `95cbcc8e11010b17ed79ec8567959c2b787243ef8e084f380da67b635acef3ee` |
 
 The adapter pins the engine named in the pinned policy engine row; the
 existing policy engine row records the engine at the baseline. The engine
@@ -21,10 +21,10 @@ word; a denial with no `SEAT_SCRATCH` folder now leaves a line in a default
 log; and, while the cleanup registry is armed, a refused worktree removal names
 the check that failed. The second and third are logging only: no verdict,
 reason, exit status or message changed. The fourth changes no decision or
-reason code; it adds `detail` (and `path`) to that one verdict, a sentence to
+reason code; it adds `detail` to that one verdict, a sentence to
 its message and the name to its log line. The optional adapter's own audit
 record gained the same word, the same default log and the same name, and its
-verdict grammar the same keys, in the same changes, so the resulting optional
+verdict grammar the same key, in the same changes, so the resulting optional
 adapter row moved with them.
 
 The historical adapter is a public source locator, not a second engine or a
@@ -81,5 +81,5 @@ callback coverage from startup admission, and package behavior from confinement.
 
 | Installed path relative to `<root>/<provider-commit>/` | Mode | SHA-256 |
 |---|---|---|
-| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `f86890212ddb1d7e2c16df70be08bba1f81a6644a44820a4b10b0d2d0f971483` |
-| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `2452e1c33859ab2cb6b0879562f60eafdaab2a0b87512585312f4ce88643d194` |
+| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `95cbcc8e11010b17ed79ec8567959c2b787243ef8e084f380da67b635acef3ee` |
+| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `108ff50bf33b73ae7350aef8ca45502b66d7e5af89369554914e49537a8a5290` |

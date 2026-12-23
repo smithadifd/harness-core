@@ -138,13 +138,11 @@ horizontal whitespace permitted around punctuation. Exactly two literal,
 unescaped keys, `decision` and `reason`, occur once each, in either order.
 Values are unescaped; reasons match `[a-z_]{1,64}`. One longer form is read: a
 `deny` for `unsafe_worktree_remove` may add `detail`, the name of the check
-that refused the removal, from the closed list in the module's `CHECKS` table,
-and, for the detail `ignored_path` only and always, `path`: 1 to 163 printable
-ASCII characters with no quote or backslash. Its keys stand in the policy's own
-order: `decision`, `reason`, `detail`, `path`. An unknown name, a missing or
-unexpected `path`, a `detail` on any other verdict, other extra keys, duplicate
-keys, multiple values, multiline output, CR, NUL, escapes, unknown decisions
-and missing fields block `engine_output_invalid`.
+that refused the removal, from the closed list in the module's `CHECKS` table.
+Its keys stand in the policy's own order: `decision`, `reason`, `detail`. An
+unknown name, a `detail` on any other verdict, any other key (a `path`
+included), duplicate keys, multiple values, multiline output, CR, NUL, escapes,
+unknown decisions and missing fields block `engine_output_invalid`.
 
 | Engine result | Callback |
 |---|---|
@@ -158,8 +156,7 @@ and missing fields block `engine_output_invalid`.
 
 A block is exactly `{block:true,reason:<fixed template with validated code and
 fixed hint>}`, with the failed check's fixed sentence after the hint when the
-policy named one; `ignored_path` ends with the policy's printable path in
-quotes. Unknown valid denial codes receive a generic hint. No command,
+policy named one. Unknown valid denial codes receive a generic hint. No command,
 ID, cwd, stderr, caught message or stack is included in the outward reason.
 `undefined` means no objection, not permission or proof that another guard ran.
 The adapter never returns explicit allow or `block:false`.
@@ -184,7 +181,7 @@ cannot settle or append twice.
   below `.local/state` in an absolute `HOME`, records exactly timestamp, code,
   word and session; `RAILS_GUARD_LOG` set to exactly `off` disables it. In
   either log, a refused worktree removal whose failed check the policy named
-  adds that name as a last field, `detail`, and never the path. The
+  adds that name as a last field, `detail`. The
   session is always empty here: an OMP tool call names none. The default log's
   writer is the shell adapter's own program, with its checks (a private folder
   and file owned by the effective uid, one link, no symlink at either), its
@@ -219,7 +216,7 @@ cannot settle or append twice.
   wrappers, other deleters and independent eval tools remain outside coverage.
   This is not historical source-policy parity.
 - **Races/bounds:** cwd and payload can change after checks. The engine digest
-  check at adapter line 342 precedes Bash reopening its pathname at line 406;
+  check at adapter line 340 precedes Bash reopening its pathname at line 400;
   a replacement between hash and run can execute unchecked bytes. No fd-bound
   engine execution or control over OMP's eventual spawn is provided. New
   sessions/groups can escape group kills; the policy has a separate cleanup

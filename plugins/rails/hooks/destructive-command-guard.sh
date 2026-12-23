@@ -287,53 +287,29 @@ emit_policy() {
   printf '{"decision":"%s","reason":"%s"}\n' "$1" "$2"
 }
 
-# The name of the check that refused a worktree removal, and for ignored_path
-# the first refused path. The name is text for a person: it is set only where a
+# The name of the check that refused a worktree removal, always one of the fixed
+# names check_sentence lists. It is text for a person: it is set only where a
 # check has already failed, it is read only to print, and no decision reads it.
-# The first name set stands until judge_worktree_segment clears both for the
-# next segment. A failure that sets no name prints as unnamed; a check whose
-# own helper failed (a git call, a find) is one of those, because the state it
-# asks about is not known.
+# It never holds a path or a file name: a repository chooses those, and a denial
+# is read by a model. The first name set stands until judge_worktree_segment
+# clears it for the next segment. A failure that sets no name prints as unnamed;
+# a check whose own helper failed (a git call, a find) is one of those, because
+# the state it asks about is not known. A git pointer that does not resolve is a
+# gitdir_mismatch.
 REMOVE_DETAIL=""
-REMOVE_DETAIL_PATH=""
-name_failed_check() { # NAME [PATH]
-  REMOVE_DETAIL_PATH="${REMOVE_DETAIL_PATH:-${2:-}}"
+name_failed_check() { # NAME
   REMOVE_DETAIL="${REMOVE_DETAIL:-$1}"
 }
 
-# Sets PRINTABLE_PATH to PATH made safe to print: a repository chooses its own
-# file names, and a denial is read by a model. At most 160 bytes are kept, with
-# ... after a cut, and every byte outside printable ASCII, every double quote
-# and every backslash becomes a question mark, so the text needs no escaping.
-PRINTABLE_PATH=""
-printable_path() { # PATH
-  local path="$1" cut="" unprintable='[! -~]' quote='"' backslash='\\'
-  if [ "${#path}" -gt 160 ]; then path="${path:0:160}"; cut=...; fi
-  path="${path//$unprintable/?}"
-  path="${path//$quote/?}"
-  path="${path//$backslash/?}"
-  PRINTABLE_PATH="$path$cut"
-}
-
-# The verdict of a refused worktree removal while the cleanup registry is
-# armed: emit_policy's two keys, then detail, and path for ignored_path only.
-emit_removal_denial() { # REASON
-  local name="${REMOVE_DETAIL:-unnamed}"
-  if [ "$name" = ignored_path ]; then
-    printable_path "$REMOVE_DETAIL_PATH"
-    printf '{"decision":"deny","reason":"%s","detail":"%s","path":"%s"}\n' "$1" "$name" "$PRINTABLE_PATH"
-  else
-    printf '{"decision":"deny","reason":"%s","detail":"%s"}\n' "$1" "$name"
-  fi
-}
-
-# With CLEANUP_ITEMS_REGISTRY unset or empty no detail is printed, so an
-# install that never arms the registry prints exactly what it printed before
-# the detail existed. No other reason ever carries one.
+# While the cleanup registry is armed, a refused worktree removal prints
+# emit_policy's two keys and then detail. With CLEANUP_ITEMS_REGISTRY unset or
+# empty no detail is printed, so an install that never arms the registry prints
+# exactly what it printed before the detail existed. No other reason ever
+# carries one.
 policy_deny() {
   redacted_log "$1"
   if [ "$1" = unsafe_worktree_remove ] && [ -n "${CLEANUP_ITEMS_REGISTRY:-}" ]; then
-    emit_removal_denial "$1"
+    printf '{"decision":"deny","reason":"%s","detail":"%s"}\n' "$1" "${REMOVE_DETAIL:-unnamed}"
   else
     emit_policy deny "$1"
   fi
@@ -389,8 +365,8 @@ redacted_log() {
 # in the user's state folder (guard_default_log_base), and holds only the time,
 # the reason code, the outer command word and the session id; RAILS_GUARD_LOG
 # set to exactly off turns the default log off. In either log, a refused
-# worktree removal whose failed check the engine named also holds that name,
-# never the path beside it. A line never holds an argument
+# worktree removal whose failed check the engine named also holds that name.
+# A line never holds an argument
 # or any other command text. The class is a pure function of the reason code
 # (guard_log_class), never a re-parse of the command. The word is the basename
 # of the command's first literal word, or the marker <unrecorded>
@@ -698,14 +674,13 @@ deny_hint() {
 }
 
 # Sets CHECK_SENTENCE to the one fixed sentence for a failed check of a
-# worktree removal; returns 1 for a name that is not in this closed list. Only
-# ignored_path takes the engine's path, which run_adapter has already held to
-# the engine's grammar; it is printed inside quotes, escaped here for the JSON
-# string of the deny line.
+# worktree removal; returns 1 for a name that is not in this closed list. A
+# sentence says only what its check establishes, for every cause that sets the
+# name, and holds no character that needs JSON escaping.
 CHECK_SENTENCE=""
-check_sentence() { # NAME [PATH]
+check_sentence() { # NAME
   case "$1" in
-    not_whole_command) CHECK_SENTENCE='run the six-word removal as the whole command' ;;
+    not_whole_command) CHECK_SENTENCE='run the six-word removal as the whole command, with every word, paths included, spelled plainly' ;;
     path_not_literal) CHECK_SENTENCE='spell both paths as the registry records them, with no symlink' ;;
     registry_untrusted) CHECK_SENTENCE='the cleanup registry file could not be trusted or read' ;;
     no_registry_row) CHECK_SENTENCE='no cleanup row is registered for this worktree' ;;
@@ -714,10 +689,10 @@ check_sentence() { # NAME [PATH]
     locked) CHECK_SENTENCE='the worktree is locked' ;;
     gitdir_mismatch) CHECK_SENTENCE="the worktree's git pointers do not match this repository" ;;
     tracked_change) CHECK_SENTENCE='tracked files differ from HEAD or are hidden from status' ;;
-    nested_repository) CHECK_SENTENCE='the tree holds another repository' ;;
+    nested_repository) CHECK_SENTENCE='the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache' ;;
     untracked_file) CHECK_SENTENCE='the tree holds an untracked file' ;;
-    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not kept by a branch or remote, or the tree holds bisect or per-worktree refs' ;;
-    ignored_path) CHECK_SENTENCE='an ignored file that is not a Python cache is present: \"'"${2:-}"'\"' ;;
+    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs' ;;
+    ignored_path) CHECK_SENTENCE='an ignored file that is not a Python cache is present; git status --ignored lists it' ;;
     unnamed) CHECK_SENTENCE='no single check is named' ;;
     *) return 1 ;;
   esac
@@ -2986,17 +2961,25 @@ cleanup_tracked_files_match_index() {
 }
 
 # Every ignored path must be a Python cache (cleanup_cache_path_allowed), and
-# no allowed directory may hold a repository-shaped entry. The first refused
-# path is recorded as git lists it: a name git quotes keeps git's escapes,
-# without the outer quotes.
+# no allowed directory may hold a repository-shaped entry. A name git quotes is
+# refused unread, even below a cache. git's escapes never stand for a slash or a
+# plain letter, so a cache still shows in the quoted form; that refusal stays
+# unnamed, because ignored_path says the file is not a Python cache.
 cleanup_ignored_paths_allowed() {
   local path
   cleanup_git ls-files --others --ignored --exclude-standard || return 1
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    case "$path" in \"*) path="${path#?}"; name_failed_check ignored_path "${path%?}"; return 1 ;; esac
-    case "/$path/" in *//*|*/./*|*/../*) name_failed_check ignored_path "$path"; return 1 ;; esac
-    cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || { name_failed_check ignored_path "$path"; return 1; }
+    case "$path" in
+      \"*)
+        case "/${path#?}" in
+          */__pycache__/*|*/.pytest_cache/*|*.pyc\") ;;
+          *) name_failed_check ignored_path ;;
+        esac
+        return 1 ;;
+    esac
+    case "/$path/" in *//*|*/./*|*/../*) name_failed_check ignored_path; return 1 ;; esac
+    cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || { name_failed_check ignored_path; return 1; }
   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
   cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" || return 1
 }
@@ -3860,7 +3843,6 @@ judge_worktree_segment() {
   local segment="$1" raw_segment="${2:-$1}" detect
   TEMP_ONLY_REMOVE=0
   REMOVE_DETAIL=""
-  REMOVE_DETAIL_PATH=""
   # The two patterns below find the git word on the segment with its
   # redirections removed; the validators parse the untouched segment, so a
   # removal that carries a redirection is denied by the patterns.
@@ -5191,7 +5173,7 @@ exit 0;
 run_adapter() {
   local normalized response body framing parsed decision reason status timed_out stderr_lines
   local runner_rc=0
-  local detail refused_path
+  local detail
   local framing_re='^__GUARD_RUNNER__ status=([0-9]+) timed_out=([01]) stderr_lines=([0-9]+) stderr_other=([0-9]+) nul=([01])$'
   local policy_args=()
   [ "$ARG_ERROR" -eq 0 ] || emit_claude_deny invalid_configuration
@@ -5245,9 +5227,7 @@ run_adapter() {
   # Exactly two decisions are read: deny, and no_opinion with the reason
   # not_explicit_operation or accepted. Anything else, an allow included, is
   # invalid output and denies. Only a deny for unsafe_worktree_remove may hold
-  # a third key, detail, naming the failed check, and only the detail
-  # ignored_path a fourth, path: printable ASCII with no quote or backslash, at
-  # most 160 bytes and the three dots of a cut.
+  # a third key, detail, naming the failed check; no other key is read.
   parsed="$(printf '%s' "$body" | HOME=/dev/null "$JQ_BIN" -ers '
     select(
       length == 1 and
@@ -5256,22 +5236,17 @@ run_adapter() {
         (.reason | type == "string" and test("^[a-z_]+$")) and
         (keys == ["decision","reason"] or
           (.decision == "deny" and .reason == "unsafe_worktree_remove" and
-            (.detail | type == "string" and test("\\A[a-z_]+\\z")) and
-            (if .detail == "ignored_path" then
-              keys == ["decision","detail","path","reason"] and
-              (.path | type == "string" and test("\\A[ -~]{1,163}\\z") and (test("[\"\\\\]") | not))
-            else keys == ["decision","detail","reason"] end))))
-    ) | .[0] | [.decision,.reason,(.detail // ""),(.path // "")] | @tsv
+            keys == ["decision","detail","reason"] and
+            (.detail | type == "string" and test("\\A[a-z_]+\\z")))))
+    ) | .[0] | [.decision,.reason,(.detail // "")] | @tsv
   ' 2>/dev/null)" || emit_claude_deny engine_output_invalid
   [ -n "$parsed" ] || emit_claude_deny engine_output_invalid
   decision="${parsed%%$'\t'*}"
   parsed="${parsed#*$'\t'}"
   reason="${parsed%%$'\t'*}"
-  parsed="${parsed#*$'\t'}"
-  detail="${parsed%%$'\t'*}"
-  refused_path="${parsed#*$'\t'}"
+  detail="${parsed#*$'\t'}"
   # A name outside the closed list is invalid output, like any other.
-  [ -z "$detail" ] || check_sentence "$detail" "$refused_path" || emit_claude_deny engine_output_invalid
+  [ -z "$detail" ] || check_sentence "$detail" || emit_claude_deny engine_output_invalid
   case "$decision/$reason" in
     no_opinion/accepted)
       [ "$stderr_lines" = 0 ] || emit_claude_deny engine_stderr_on_accept

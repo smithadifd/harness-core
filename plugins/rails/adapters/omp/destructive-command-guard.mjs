@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
-const ENGINE_SHA256 = 'f86890212ddb1d7e2c16df70be08bba1f81a6644a44820a4b10b0d2d0f971483';
+const ENGINE_SHA256 = '95cbcc8e11010b17ed79ec8567959c2b787243ef8e084f380da67b635acef3ee';
 const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 const HINTS = {
   unsafe_rm: 'an rm target is not a literal path accepted by the existing rails policy',
@@ -30,7 +30,7 @@ const HINTS = {
 // The checks the policy can name for a refused worktree removal, a closed list
 // with the same sentences as the shell adapter's check_sentence.
 const CHECKS = {
-  not_whole_command: 'run the six-word removal as the whole command',
+  not_whole_command: 'run the six-word removal as the whole command, with every word, paths included, spelled plainly',
   path_not_literal: 'spell both paths as the registry records them, with no symlink',
   registry_untrusted: 'the cleanup registry file could not be trusted or read',
   no_registry_row: 'no cleanup row is registered for this worktree',
@@ -39,17 +39,15 @@ const CHECKS = {
   locked: 'the worktree is locked',
   gitdir_mismatch: "the worktree's git pointers do not match this repository",
   tracked_change: 'tracked files differ from HEAD or are hidden from status',
-  nested_repository: 'the tree holds another repository',
+  nested_repository: 'the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache',
   untracked_file: 'the tree holds an untracked file',
-  head_not_on_a_branch: 'the checked-out commit is not kept by a branch or remote, or the tree holds bisect or per-worktree refs',
-  ignored_path: 'an ignored file that is not a Python cache is present',
+  head_not_on_a_branch: 'the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs',
+  ignored_path: 'an ignored file that is not a Python cache is present; git status --ignored lists it',
   unnamed: 'no single check is named',
 };
-// refused is what refusal() read below, or undefined. Its path is the policy's
-// own printable form, so it needs no escaping inside the quotes.
+// refused is what refusal() read below, or undefined.
 function refusedBy(refused) {
-  if (!refused) return '';
-  return `. Refused by check ${refused.name}: ${CHECKS[refused.name]}${refused.path === undefined ? '' : `: "${refused.path}"`}`;
+  return refused ? `. Refused by check ${refused.name}: ${CHECKS[refused.name]}` : '';
 }
 function denial(code, refused) {
   return { block: true, reason: `Destructive command guard denied the command (reason=${code}): ${Object.hasOwn(HINTS, code) ? HINTS[code] : 'see the reason code'}${refusedBy(refused)}.` };
@@ -272,7 +270,7 @@ function seatScratch(value) {
 // The writer and its arguments. SEAT_SCRATCH wins; otherwise the default log
 // under XDG_STATE_HOME, else HOME/.local/state, unless RAILS_GUARD_LOG is off.
 // An OMP tool call carries no session id, so that field is empty. A refused
-// worktree removal adds the name of its failed check, never the path.
+// worktree removal adds the name of its failed check.
 function logTarget(code, cwd, word, refused) {
   const { SEAT_SCRATCH: scratch, RAILS_GUARD_LOG: setting, XDG_STATE_HOME: state, HOME: home } = process.env;
   const detail = refused ? [refused.name] : [];
@@ -348,16 +346,12 @@ function dependency() {
 // The final negative lookahead is absolute EOF (unlike JavaScript's $ anchor).
 const VERDICT = /^[ \t]*\{[ \t]*(?:"decision"[ \t]*:[ \t]*"(no_opinion|deny)"[ \t]*,[ \t]*"reason"[ \t]*:[ \t]*"([a-z_]{1,64})"|"reason"[ \t]*:[ \t]*"([a-z_]{1,64})"[ \t]*,[ \t]*"decision"[ \t]*:[ \t]*"(no_opinion|deny)")[ \t]*\}[ \t]*(?:\n)?(?![\s\S])/;
 // The one longer verdict: a refused worktree removal with the name of the
-// failed check, and the first refused path for ignored_path only. The policy
-// prints these keys in this order. The path is 1 to 163 printable ASCII
-// characters without a quote or backslash.
-const DETAILED = /^[ \t]*\{[ \t]*"decision"[ \t]*:[ \t]*"deny"[ \t]*,[ \t]*"reason"[ \t]*:[ \t]*"(unsafe_worktree_remove)"[ \t]*,[ \t]*"detail"[ \t]*:[ \t]*"([a-z_]{1,32})"(?:[ \t]*,[ \t]*"path"[ \t]*:[ \t]*"([ !#-\[\]-~]{1,163})")?[ \t]*\}[ \t]*(?:\n)?(?![\s\S])/;
+// failed check. The policy prints these three keys, in this order, and no other.
+const DETAILED = /^[ \t]*\{[ \t]*"decision"[ \t]*:[ \t]*"deny"[ \t]*,[ \t]*"reason"[ \t]*:[ \t]*"(unsafe_worktree_remove)"[ \t]*,[ \t]*"detail"[ \t]*:[ \t]*"([a-z_]{1,32})"[ \t]*\}[ \t]*(?:\n)?(?![\s\S])/;
 function refusal(report) {
   if (report.fault) return undefined;
   const match = DETAILED.exec(report.stdout.toString('utf8'));
-  if (!match || !Object.hasOwn(CHECKS, match[2])) return undefined;
-  if ((match[2] === 'ignored_path') !== (match[3] !== undefined)) return undefined;
-  return { code: match[1], name: match[2], path: match[3] };
+  return match && Object.hasOwn(CHECKS, match[2]) ? { code: match[1], name: match[2] } : undefined;
 }
 function verdict(report) {
   if (report.fault) return report.fault;

@@ -206,7 +206,7 @@ run_policy() { # GUARD CWD COMMAND [SEAT] [REGISTRY]
 # pins the names. Only a refused worktree removal may carry one, so a detail on
 # any other verdict stays and fails the exact comparison.
 bare_verdict() { # VERDICT
-  printf '%s' "$1" | "$JQ" -c 'if .decision == "deny" and .reason == "unsafe_worktree_remove" then del(.detail, .path) else . end' 2>/dev/null
+  printf '%s' "$1" | "$JQ" -c 'if .decision == "deny" and .reason == "unsafe_worktree_remove" then del(.detail) else . end' 2>/dev/null
 }
 
 expect_policy() { # LABEL DECISION REASON GUARD CWD COMMAND [SEAT] [REGISTRY]
