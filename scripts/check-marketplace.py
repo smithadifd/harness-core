@@ -18,9 +18,9 @@ The check always reads the repository that holds this script (the folder above
 ``scripts/``); there is no option to point it at another tree.
 
 Offline (no option) reads the two manifests as JSON and fetches nothing. It
-runs in the pytest job through scripts/tests/test_marketplace_manifest.py and
-on the command line. Its grammar (anything else is refused, each by the name
-shown in ``problems``):
+runs in the pytest-suites job through
+scripts/tests/test_marketplace_manifest.py and on the command line. Its
+grammar (anything else is refused, each by the name shown in ``problems``):
 
 - ``.claude-plugin/marketplace.json``: one JSON object with no duplicate key,
   with ``name`` equal to ``harness-core``, ``owner.name``, and a non-empty
