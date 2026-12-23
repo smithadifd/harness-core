@@ -3,6 +3,75 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.4.0
+
+Four changes since v0.3.16. Tagging this release installs nothing; installing it
+is a separate step, described at the end of this entry. Read the default log
+change (#106) before you take it: after it, the destructive-command guard writes
+a small file in your state folder unless you turn that off.
+
+- **The destructive-command guard keeps a log of its denials by default**
+  (#106). Until now a denial was logged only when `SEAT_SCRATCH` named an
+  existing folder. Now, without one, each denial adds one line to
+  `harness-rails/guard-denials.jsonl` in your state folder: `$XDG_STATE_HOME`
+  when that is an absolute path, else `.local/state` in your home folder.
+  - A line holds exactly `timestamp`, `code`, `word` and `session`, in that
+    order: the UTC time, the reason code, the denied command's first word
+    without its folder (or `<unrecorded>`), and the Claude Code session id,
+    empty when there is none. It holds no argument, no working folder and no
+    other text of the command. The word is not a secrecy measure: a private
+    executable name reaches the log. Nothing sends the file anywhere.
+  - To turn it off, set `RAILS_GUARD_LOG` to exactly `off` in the environment
+    Claude Code starts in, or in the `env` block of `settings.json`. A session
+    with `CLAUDE_SEAT_UNATTENDED=1` writes no line, as before.
+  - With `SEAT_SCRATCH` set to an existing absolute folder, the line still goes
+    to `guard.log` there, with its fields unchanged, and not to the default
+    file. `RAILS_GUARD_LOG` does not affect that log.
+  - The log folder is created 0700 and the file 0600. A line that would take the
+    file past 1 MiB first renames it to `guard-denials.jsonl.1`, replacing the
+    older one. The log is best effort, so its count is a floor: a line is
+    dropped, with nothing printed, when the folder or file is a link, belongs to
+    another account or is open to group or others, or when the write does not
+    finish in about half a second.
+  - No verdict, reason code, exit status or message changes. The git guard has
+    no default file and is unchanged.
+  - The optional OMP adapter writes the same default log, with `session` always
+    empty. The guard and the adapter both changed, so the adapter's pinned digest
+    and the two-file install manifest in its `PROVENANCE.md` move with them: take
+    both files from the same tag. The inert OMP copy in `plugins/rails/hooks/`
+    is unchanged.
+  - `KNOWN-LIMITS.md` records the log's limits, and a new test file,
+    `plugins/rails/tests/test_destructive_guard_default_log.py`, covers it.
+- **The worktree sweep's `report` treats removal records as its own** (#105). A
+  `cleanup-removals.jsonl` or `cleanup-removal-pending.json` beside a registry is
+  no longer listed as an unowned artifact, and a pending reservation no longer
+  makes the report incomplete. A pending registry transaction still does, exit
+  2, even when a reservation sits beside it, and any other stray `cleanup-*`
+  file is still reported as unowned, exit 1. The
+  sweep's other verbs are unchanged.
+- The README's parts table lists `lanes` as the eighth public part and says that
+  it has no working install line yet (#104). Docs only.
+- The stand-alone pytest job in CI has 45 minutes instead of 30 (#107).
+  Repository-only.
+
+`.core-manifest` is unchanged from v0.3.16. A consumer that vendors the listed
+files re-copies `scripts/worktree-sweep.py` and
+`scripts/tests/test_worktree_sweep.py`; other manifest-listed files, including
+the vendored ledger, need no re-copy. The rails files are repository-only,
+outside the manifest: a consumer copying them takes the changed guard
+`plugins/rails/hooks/destructive-command-guard.sh`, `plugins/rails/adapters/`
+and the new and changed tests under `plugins/rails/tests/`. Claude hook
+registration is unchanged.
+
+To install this release, move an existing install by the steps in the README's
+"Update to a newer tag", with `v0.4.0` as the tag, and install `rails` again if
+you had it. Until then an install stays on the tag it was added at. Files you
+copied out of the repository change only when you copy them again.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0, and `rails`
+moves from 0.2.2 to 0.3.0. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.8.1`. The README's named current tag moves to `v0.4.0`.
+
 ## v0.3.16
 
 One change since v0.3.15: the ledger pin move (#102). Tagging this release
