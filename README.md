@@ -931,7 +931,12 @@ v0.1.3 now reads as `ask`.
   `git -C REPO worktree remove TARGET` for a clean tree its row names for
   this seat: REPO may reach the row's repository through a link or an
   unquoted leading `~/` (taken from `HOME`), and TARGET must be the tree's
-  own literal path. An
+  own literal path. A clean tree may hold git-ignored files only of these
+  rebuildable kinds, which the removal deletes: Python caches, a ruff cache
+  its own tag proves, a top-level `.mut` folder whose only file is its
+  `.gitignore`, files below `node_modules`, `dist`, `.astro` or `.next`,
+  `next-env.d.ts` and `*.tsbuildinfo`. A `.env*` file, a database file
+  (`.db`, `.sqlite`, `.sqlite3`) or a repository refuses even there. An
   output redirection into an existing path reached through a symlink. Any rm
   or `git worktree remove` that shares the command with a `$(...)` or
   backtick substitution, a process substitution, a heredoc or here-string,

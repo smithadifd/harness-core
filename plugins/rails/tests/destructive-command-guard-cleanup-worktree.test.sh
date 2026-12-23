@@ -374,7 +374,7 @@ cleanup_nested_git_absent() {''',
 )
 emit('a2-drop-nested-git-scan', source.replace('  cleanup_nested_git_absent "$CLEANUP_GIT_WORK_TREE" || return 1\n', '  : # mutation skips the nested .git scan\n', 1))
 emit('a2-restore-pyc-ancestor-loop', restore_ancestor_loop)
-emit('a2-skip-ignored-path-scan', source.replace('  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" || return 1\n', '  : # mutation skips the ignored-path marker scan\n', 1))
+emit('a2-skip-ignored-path-scan', source.replace('  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" "$mode" || return 1\n', '  : # mutation skips the ignored-path marker scan\n', 1))
 emit('a3-drop-branch-tip-equality', source.replace('    [ "$line" = "$head" ] && return 0\n', '    [ -n "$line" ] && return 0\n', 1))
 emit('a4-drop-lock-check', source.replace('  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || { name_failed_check locked; return 1; }\n', '  : # mutation ignores the worktree lock\n', 1))
 workspace = '''  if [ "${#WORDS[@]}" -eq 4 ] && [ -z "$WORKTREE_ROOT" ]; then

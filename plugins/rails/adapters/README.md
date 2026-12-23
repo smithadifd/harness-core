@@ -30,7 +30,9 @@ name of the failed check, and a module that does not read it would answer
 therefore the last paired revision, and its bytes do not hash to the declared
 destructive digest until the private copy takes the same change and both pins
 move together. A private copy beside this policy still denies in the
-meantime, under that other code.
+meantime, under that other code. Two of the sentences it prints for that name
+were reworded here since, when the policy began to accept more kinds of
+rebuildable ignored file.
 
 No caller switch, remote write or branch deletion is part of this copy.
 

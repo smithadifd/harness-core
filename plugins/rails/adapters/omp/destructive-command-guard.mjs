@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
-const ENGINE_SHA256 = '95cbcc8e11010b17ed79ec8567959c2b787243ef8e084f380da67b635acef3ee';
+const ENGINE_SHA256 = 'c329729267d41d6cf92fbe7790ef655de338da28703030b23d8a3eeaf9b757a1';
 const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 const HINTS = {
   unsafe_rm: 'an rm target is not a literal path accepted by the existing rails policy',
@@ -39,10 +39,10 @@ const CHECKS = {
   locked: 'the worktree is locked',
   gitdir_mismatch: "the worktree's git pointers do not match this repository",
   tracked_change: 'tracked files differ from HEAD or are hidden from status',
-  nested_repository: 'the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache',
+  nested_repository: 'the tree holds a repository-shaped marker: a .git below its top folder, a name such as HEAD or refs inside a Python cache, or the files of a repository inside a build folder',
   untracked_file: 'the tree holds an untracked file',
   head_not_on_a_branch: 'the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs',
-  ignored_path: 'an ignored file that is not a Python cache is present; git status --ignored lists it',
+  ignored_path: 'an ignored file that is not of a kind the guard counts as rebuildable is present; git status --ignored lists it',
   unnamed: 'no single check is named',
 };
 // refused is what refusal() read below, or undefined.

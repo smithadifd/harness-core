@@ -318,7 +318,7 @@ const detailed = (detail, extra = {}) => JSON.stringify({ decision: 'deny', reas
 row('C46', [
   ['a name', [detailed('locked'), 'locked: the worktree is locked.']],
   ['horizontal space and LF', ['{ "decision" : "deny",\t"reason":"unsafe_worktree_remove", "detail":"unnamed" } \n', 'unnamed: no single check is named.']],
-  ['an ignored file', [detailed('ignored_path'), 'ignored_path: an ignored file that is not a Python cache is present; git status --ignored lists it.']],
+  ['an ignored file', [detailed('ignored_path'), 'ignored_path: an ignored file that is not of a kind the guard counts as rebuildable is present; git status --ignored lists it.']],
 ], async ([stdout, ending]) => {
   const scratch = fs.mkdtempSync(path.join(storage, 'detail-'));
   const result = await (await load({ stdout, env: { SEAT_SCRATCH: scratch } })).invoke(event());

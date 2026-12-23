@@ -50,8 +50,11 @@
 # git worktree remove accepts an explicitly authorized tree, a lane-registry
 # tree with its identity grant, the exact six-word non-force `git -C REPO
 # worktree remove TARGET` form for a clean linked tree registered to this seat
-# whose only ignored files are Python caches, or a linked tree strictly below a
-# temp root that no registry row names. Every other removal is denied, and the
+# whose only ignored files are of the rebuildable kinds (Python and ruff
+# caches, a .mut folder holding only its .gitignore, files below node_modules,
+# dist, .astro or .next, next-env.d.ts and *.tsbuildinfo; see
+# CLEANUP_KINDS_PROGRAM), or a linked tree strictly below a temp root that no
+# registry row names. Every other removal is denied, and the
 # person runs it by hand outside Claude Code. The lane and cleanup registries
 # are dormant unless their environment variables are set; an armed registry
 # that is absent, untrusted or malformed denies by name.
@@ -689,10 +692,10 @@ check_sentence() { # NAME
     locked) CHECK_SENTENCE='the worktree is locked' ;;
     gitdir_mismatch) CHECK_SENTENCE="the worktree's git pointers do not match this repository" ;;
     tracked_change) CHECK_SENTENCE='tracked files differ from HEAD or are hidden from status' ;;
-    nested_repository) CHECK_SENTENCE='the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache' ;;
+    nested_repository) CHECK_SENTENCE='the tree holds a repository-shaped marker: a .git below its top folder, a name such as HEAD or refs inside a Python cache, or the files of a repository inside a build folder' ;;
     untracked_file) CHECK_SENTENCE='the tree holds an untracked file' ;;
     head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs' ;;
-    ignored_path) CHECK_SENTENCE='an ignored file that is not a Python cache is present; git status --ignored lists it' ;;
+    ignored_path) CHECK_SENTENCE='an ignored file that is not of a kind the guard counts as rebuildable is present; git status --ignored lists it' ;;
     unnamed) CHECK_SENTENCE='no single check is named' ;;
     *) return 1 ;;
   esac
@@ -2873,7 +2876,37 @@ bind_cleanup_worktree_gitdir() { # TARGET REPO
   CLEANUP_GIT_WORK_TREE="$target"
 }
 
-# Python caches are the only ignored paths a registered cleanup removal allows.
+# The one walk of the tree that the two repository checks below share: a large
+# node_modules makes each walk cost seconds of the engine's time budget. Sets
+# CLEANUP_MARKERS to the entries, below TARGET's own top level, that either check
+# reads: every .git; in a Python cache, every repository-shaped name; in one of
+# the four build folders, every HEAD and packed-refs. All in any letter case.
+# The check that runs first walks; a failed walk leaves nothing for the other to
+# reuse, so it walks, and fails, again.
+CLEANUP_MARKERS=""
+CLEANUP_MARKERS_TREE=""
+read_cleanup_markers() { # TARGET
+  local target="$1" found status=0
+  [ "$CLEANUP_MARKERS_TREE" != "$target" ] || return 0
+  local -a cache=(-path "$target/__pycache__/*" -o -path "$target/*/__pycache__/*"
+    -o -path "$target/.pytest_cache/*" -o -path "$target/*/.pytest_cache/*")
+  local -a build=(-path "$target/node_modules/*" -o -path "$target/*/node_modules/*"
+    -o -path "$target/dist/*" -o -path "$target/*/dist/*"
+    -o -path "$target/.astro/*" -o -path "$target/*/.astro/*"
+    -o -path "$target/.next/*" -o -path "$target/*/.next/*")
+  found="$(/usr/bin/find -P "$target" -mindepth 2 \
+    \( -iname .git -o -iname HEAD -o -iname objects -o -iname refs \
+      -o -iname commondir -o -iname gitdir -o -iname packed-refs \) \
+    \( -iname .git -o \( "${cache[@]}" \) \
+      -o \( \( -iname HEAD -o -iname packed-refs \) \( "${build[@]}" \) \) \) \
+    -print 2>/dev/null)" || status=$?
+  [ "$status" -eq 0 ] || return 1
+  CLEANUP_MARKERS="$found"
+  CLEANUP_MARKERS_TREE="$target"
+}
+
+# The Python-cache rule for one ignored path. It judges every path the kinds of
+# CLEANUP_KINDS_PROGRAM do not cover.
 cleanup_cache_path_allowed() { # TARGET PATH
   local target="$1" path="${2%/}"
   case "$path" in ""|/*|../*|*/../*) return 1 ;; esac
@@ -2887,27 +2920,48 @@ cleanup_cache_path_allowed() { # TARGET PATH
 }
 
 cleanup_nested_git_absent() {
-  local target="$1" found status=0
-  found="$(/usr/bin/find -P "$target" -mindepth 2 -iname .git \
-    -print -quit 2>/dev/null)" || status=$?
-  [ "$status" -eq 0 ] || return 1
-  [ -z "$found" ] || { name_failed_check nested_repository; return 1; }
+  local entry
+  read_cleanup_markers "$1" || return 1
+  while IFS= read -r entry; do
+    case "$entry" in */.[Gg][Ii][Tt]) name_failed_check nested_repository; return 1 ;; esac
+  done < <(printf '%s\n' "$CLEANUP_MARKERS")
 }
 
-
-# Refuses a repository-shaped entry (a .git, HEAD, objects, refs, ...) inside
-# a directory the ignored-path allowance admits: the Python caches.
-cleanup_cache_markers_absent() { # TARGET
-  local target="$1" found status=0
-  local -a scope=(-path "$target/__pycache__/*" -o -path "$target/*/__pycache__/*"
-    -o -path "$target/.pytest_cache/*" -o -path "$target/*/.pytest_cache/*")
-  found="$(/usr/bin/find -P "$target" -mindepth 2 \
-    \( "${scope[@]}" \) \
-    \( -iname .git -o -iname HEAD -o -iname objects -o -iname refs \
-      -o -iname commondir -o -iname gitdir -o -iname packed-refs \) \
-    -print -quit 2>/dev/null)" || status=$?
-  [ "$status" -eq 0 ] || return 1
-  [ -z "$found" ] || { name_failed_check nested_repository; return 1; }
+# Refuses a repository-shaped entry inside a directory the ignored-path
+# allowance admits. In a Python cache any one of the names (a .git, HEAD,
+# objects, refs, ...) refuses. In MODE build the four build folders are judged
+# too. Packages ship plain folders named refs or objects there, so only a real
+# repository refuses: a .git, a packed-refs, or a HEAD beside an objects, refs,
+# commondir or gitdir in one directory. A line that is no such entry (part of a
+# name that holds a newline) refuses unnamed.
+cleanup_cache_markers_absent() { # TARGET [MODE: cache|build]
+  local target="$1" mode="${2:-cache}" entry folder sibling
+  read_cleanup_markers "$target" || return 1
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    case "$entry" in
+      "$target"/__pycache__/*|"$target"/*/__pycache__/*|"$target"/.pytest_cache/*|"$target"/*/.pytest_cache/*)
+        name_failed_check nested_repository; return 1 ;;
+    esac
+    [ "$mode" = build ] || continue
+    case "$entry" in
+      "$target"/node_modules/*|"$target"/*/node_modules/*|"$target"/dist/*|"$target"/*/dist/*) ;;
+      "$target"/.astro/*|"$target"/*/.astro/*|"$target"/.next/*|"$target"/*/.next/*) ;;
+      "$target"/*/.[Gg][Ii][Tt]) continue ;;
+      *) return 1 ;;
+    esac
+    case "$entry" in
+      */[Hh][Ee][Aa][Dd]) ;;
+      *) name_failed_check nested_repository; return 1 ;;
+    esac
+    folder="${entry%/*}"
+    for sibling in objects refs commondir gitdir; do
+      if [ -e "$folder/$sibling" ] || [ -L "$folder/$sibling" ]; then
+        name_failed_check nested_repository
+        return 1
+      fi
+    done
+  done < <(printf '%s\n' "$CLEANUP_MARKERS")
 }
 
 # A tracked symlink's index blob is its link text. Hashing the path would
@@ -2960,28 +3014,108 @@ cleanup_tracked_files_match_index() {
   [ "$CLEANUP_GIT_OUTPUT" = "$expected" ] || { name_failed_check tracked_change; return 1; }
 }
 
+# The rebuildable kinds a registered cleanup removal allows beside the Python
+# caches. The program reads git's ignored listing on stdin and drops each path
+# it proves to be one of these; every name is case-sensitive:
+#   * below a .ruff_cache whose CACHEDIR.TAG starts with the cache-folder
+#     signature: that tag, that folder's .gitignore, or VERSION/DIGITS;
+#   * .mut/.gitignore at the top of the tree, holding only a * line;
+#   * anything below a folder named node_modules, dist, .astro or .next (a file
+#     or link of that name is not a folder);
+#   * a file named next-env.d.ts or ending in .tsbuildinfo.
+# Outside the four folders the path must be a regular file, not a link. The
+# program exits 3, a refusal, on a path no kind may hold, a Python cache
+# included: one with an empty, . or .. component, one with a component that
+# starts with .env, any other path with a .mut component (a mutation copy), or a
+# database file by name; the last three in any letter case. It prints every
+# other path, a name git quotes included, for the Python-cache rule to judge.
+# The four folder names and the two file names are the whole proof there: what
+# is inside is not read. The listing is read to its end before any answer; the
+# program runs nothing and writes no file.
+# The single-quoted Perl program must retain Perl's own $ variables.
+# shellcheck disable=SC2016
+CLEANUP_KINDS_PROGRAM='
+use strict;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK);
+my $tree = shift @ARGV;
+my $signature = "Signature: 8a477f597d28d172789f06886806bc55";
+sub regular { return lstat("$tree/$_[0]") && -f _ }
+sub first_bytes {
+  my ($path, $length) = @_;
+  sysopen(my $file, "$tree/$path", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return "";
+  my $text = "";
+  return "" unless -f $file && defined sysread($file, $text, $length);
+  return $text;
+}
+my (%tagged, @rest);
+my @paths = <STDIN>;
+for my $path (@paths) {
+  chomp $path;
+  next if $path eq "";
+  if ($path =~ /\A"/) { push @rest, $path; next }
+  my $parts = "/$path/";
+  exit 3 if $parts =~ m{/\.{0,2}/};
+  exit 3 if $parts =~ m{/\.env}i;
+  exit 3 if $path =~ /\.(?:db|sqlite3?)(?:-(?:wal|shm|journal))?\z/i;
+  if ($parts =~ m{/\.mut/}i) {
+    exit 3 unless $path eq ".mut/.gitignore" && regular($path) && first_bytes($path, 3) eq "*\n";
+    next;
+  }
+  next if $parts =~ m{/(?:node_modules|dist|\.astro|\.next)/[^/]};
+  next if $path =~ m{(?:(?:\A|/)next-env\.d\.ts|\.tsbuildinfo)\z} && regular($path);
+  if ($path =~ m{\A((?:.*/)?\.ruff_cache)/(?:CACHEDIR\.TAG|\.gitignore|[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)\z}) {
+    my $folder = $1;
+    $tagged{$folder} = first_bytes("$folder/CACHEDIR.TAG", length $signature) eq $signature
+      unless exists $tagged{$folder};
+    next if $tagged{$folder} && regular($path);
+  }
+  push @rest, $path;
+}
+print map { "$_\n" } @rest;
+close(STDOUT) or exit 1;
+exit 0;
+'
+
+# Sets CLEANUP_IGNORED_REST to the paths of CLEANUP_GIT_OUTPUT, an ignored
+# listing, that are of none of the kinds above. Only exit 3 names its check.
+CLEANUP_IGNORED_REST=""
+cleanup_other_ignored() {
+  local status=0
+  CLEANUP_IGNORED_REST="$(/usr/bin/perl -e "$CLEANUP_KINDS_PROGRAM" -- "$CLEANUP_GIT_WORK_TREE" \
+    < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT") 2>/dev/null)" || status=$?
+  [ "$status" -ne 3 ] || name_failed_check ignored_path
+  [ "$status" -eq 0 ]
+}
+
 # Every ignored path must be a Python cache (cleanup_cache_path_allowed), and
-# no allowed directory may hold a repository-shaped entry. A name git quotes is
-# refused unread, even below a cache. git's escapes never stand for a slash or a
-# plain letter, so a cache still shows in the quoted form; that refusal stays
-# unnamed, because ignored_path says the file is not a Python cache.
-cleanup_ignored_paths_allowed() {
-  local path
+# no allowed directory may hold a repository-shaped entry. MODE build, which
+# only the registered cleanup removal passes, first drops the other rebuildable
+# kinds (cleanup_other_ignored). A name git quotes is refused unread, even below
+# an allowed folder. git's escapes never stand for a slash or a plain letter, so
+# that folder still shows in the quoted form; the refusal then stays unnamed,
+# because ignored_path says the file is of no rebuildable kind.
+cleanup_ignored_paths_allowed() { # [MODE: cache|build]
+  local mode="${1:-cache}" path
   cleanup_git ls-files --others --ignored --exclude-standard || return 1
+  CLEANUP_IGNORED_REST="$CLEANUP_GIT_OUTPUT"
+  if [ "$mode" = build ]; then
+    cleanup_other_ignored || return 1
+  fi
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     case "$path" in
       \"*)
         case "/${path#?}" in
           */__pycache__/*|*/.pytest_cache/*|*.pyc\") ;;
+          */node_modules/*|*/dist/*|*/.astro/*|*/.next/*|*.tsbuildinfo\") ;;
           *) name_failed_check ignored_path ;;
         esac
         return 1 ;;
     esac
     case "/$path/" in *//*|*/./*|*/../*) name_failed_check ignored_path; return 1 ;; esac
     cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || { name_failed_check ignored_path; return 1; }
-  done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
-  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" || return 1
+  done < <(printf '%s\n' "$CLEANUP_IGNORED_REST")
+  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" "$mode" || return 1
 }
 
 # Tracked files equal the index, no untracked file, no nested repository, no
@@ -3040,10 +3174,11 @@ validate_registered_cleanup_worktree_remove() {
   # Tracked state, untracked files, nested repositories and HEAD refuse first.
   cleanup_worktree_is_clean any || return 1
   cleanup_worktree_head_is_safe || return 1
-  # Ignored Python caches are the only ignored paths allowed. Any other
-  # ignored path (build output, .env, a local note) refuses: the removal is
-  # then the person's to run by hand.
-  cleanup_ignored_paths_allowed
+  # Python caches and the kinds of CLEANUP_KINDS_PROGRAM are the only ignored
+  # paths allowed. Any other ignored path (.env, a database, a mutation copy, a
+  # virtual environment, a local note) refuses: the removal is then the person's
+  # to run by hand.
+  cleanup_ignored_paths_allowed build
 }
 
 validate_registered_lane_remove() {
