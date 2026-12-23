@@ -217,10 +217,9 @@ for wt in "$BUILD_OK" "$BUILD_TYPES" "$BUILD_ENV" "$BUILD_BARE" "$BUILD_FILE" "$
   [ -z "$(git_q -C "$wt" status --porcelain)" ] || die "an ignored build fixture shows in porcelain: $wt"
 done
 
-# Registered trees: a seat-bound cleanup-registry row names each. With the row,
-# any ignored file is allowed once HEAD is merged or pushed; untracked files and
-# nested repositories still refuse, and a tree neither merged nor pushed keeps
-# the Python-cache-only rule.
+# Registered trees: a seat-bound cleanup-registry row names each. Only ignored
+# files of the rebuildable kinds are allowed, whether HEAD is merged, pushed or
+# neither; untracked files and nested repositories refuse.
 REG_PUSHED="$TREES/reg-pushed"
 REG_PR="$TREES/reg-merged-pr"
 REG_LOCAL="$TREES/reg-local-env"
@@ -572,10 +571,10 @@ run_case "a directory whose name only starts with node_modules" deny "$OTHER" \
 run_case "a build-output tree in a compound command" deny "$OTHER" \
   "git -C $PRIMARY worktree remove $BUILD_OK && echo done" unsafe_worktree_remove
 
-printf '%s\n' '== a registered tree: only Python caches may be ignored =='
+printf '%s\n' '== a registered tree: only rebuildable files may be ignored =='
 # The merged-or-pushed leniency for other ignored files is removed with the
-# route, so these registered trees are denied; the cache-only tree is still
-# accepted.
+# route, so a registered tree with a .env is denied; a tree with only
+# node_modules or only a Python cache is accepted.
 run_case "registered pushed tree with node_modules, .env and ledger/.claude-plugin/types/" deny "$OTHER" \
   "git -C $PRIMARY worktree remove $REG_PUSHED" unsafe_worktree_remove -- "$REG_ENV" CLEANUP_SEAT=this-seat
 run_case "registered tree with a merged PR and an ignored .env" deny "$OTHER" \
@@ -586,8 +585,10 @@ run_case "the same pushed tree, row for another seat" deny "$OTHER" \
   "git -C $PRIMARY worktree remove $REG_PUSHED" unsafe_worktree_remove -- "$REG_ENV" CLEANUP_SEAT=other-seat
 run_case "registered local-only tree with an ignored .env" deny "$OTHER" \
   "git -C $PRIMARY worktree remove $REG_LOCAL" unsafe_worktree_remove -- "$REG_ENV" CLEANUP_SEAT=this-seat
-run_case "registered local-only tree with node_modules" deny "$OTHER" \
-  "git -C $PRIMARY worktree remove $REG_LOCAL_BUILD" unsafe_worktree_remove -- "$REG_ENV" CLEANUP_SEAT=this-seat
+run_case "registered local-only tree with only node_modules" no_opinion "$OTHER" \
+  "git -C $PRIMARY worktree remove $REG_LOCAL_BUILD" accepted -- "$REG_ENV" CLEANUP_SEAT=this-seat
+run_case "the same node_modules tree with no registry row" deny "$OTHER" \
+  "git -C $PRIMARY worktree remove $REG_LOCAL_BUILD" unsafe_worktree_remove
 run_case "registered local-only tree with only a Python cache (as before)" no_opinion "$OTHER" \
   "git -C $PRIMARY worktree remove $REG_LOCAL_CACHE" accepted -- "$REG_ENV" CLEANUP_SEAT=this-seat
 run_case "registered pushed tree with an untracked file" deny "$OTHER" \

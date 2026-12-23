@@ -283,7 +283,7 @@ const refusedRemoval = (rest) => ({ decision: "deny", reason: "unsafe_worktree_r
 for (const [index, [rest, ending]] of [
   [{ detail: "locked" }, "Refused by check locked: the worktree is locked."],
   [{ detail: "unnamed" }, "Refused by check unnamed: no single check is named."],
-  [{ detail: "ignored_path" }, "Refused by check ignored_path: an ignored file that is not a Python cache is present; git status --ignored lists it."],
+  [{ detail: "ignored_path" }, "Refused by check ignored_path: an ignored file that is not of a kind the guard counts as rebuildable is present; git status --ignored lists it."],
 ].entries()) {
   const result = await callbackFor(engine(`detail-${index}.sh`, raw(refusedRemoval(rest))))(event());
   check(result?.block === true && result.reason.includes("(reason=unsafe_worktree_remove): ") && result.reason.endsWith(`. ${ending}`), `detail ${rest.detail} ends the message with its sentence`, JSON.stringify(result));

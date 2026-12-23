@@ -46,10 +46,10 @@ SENTENCES = {
     "locked": "the worktree is locked",
     "gitdir_mismatch": "the worktree's git pointers do not match this repository",
     "tracked_change": "tracked files differ from HEAD or are hidden from status",
-    "nested_repository": "the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache",
+    "nested_repository": "the tree holds a repository-shaped marker: a .git below its top folder, a name such as HEAD or refs inside a Python cache, or the files of a repository inside a build folder",
     "untracked_file": "the tree holds an untracked file",
     "head_not_on_a_branch": "the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs",
-    "ignored_path": "an ignored file that is not a Python cache is present; git status --ignored lists it",
+    "ignored_path": "an ignored file that is not of a kind the guard counts as rebuildable is present; git status --ignored lists it",
     "unnamed": "no single check is named",
 }
 ACCEPTED = b'{"decision":"no_opinion","reason":"accepted"}\n'
