@@ -163,6 +163,7 @@ handle is not denied and has no row there.
 | `scripts/tests/test_marketplace_manifest.py` | tests of the marketplace check (folders, manifests, expected sources, full-commit pins, tag against pin with a fake API fetch and with urllib's opener over a local transport) and of the plugin validation job |
 | `scripts/tests/test_probe_default_tier_load.py` | tests of the load probe, against a stubbed claude and git |
 | `scripts/tests/test_transcript_sources_example.py` | tests that the shipped transcript-source example loads and declares the claude source alone |
+| `scripts/tests/test_worktree_sweep_guard.py` | tests of the worktree sweep's close verb against a copy of the real destructive-command guard, which the vendored sweep tests cannot reach |
 
 ## Carve record
 
