@@ -92,6 +92,7 @@ handle is not denied and has no row there.
 | `plugins/rails/tests/omp-destructive-command-guard-package.test.mjs` | relocated-package callback tests for the optional OMP adapter |
 | `plugins/rails/tests/test_omp_destructive_guard.py` | focused pytest wrappers for the optional OMP callback and relocated-package suites |
 | `plugins/rails/tests/test_destructive_guard_log_equivalence.py` | the guard log's command word: one vector table through the three deny-record writers, writer refusal, static derivation checks, mixed old and new records, and per-fixture decision equivalence against the pre-word baseline |
+| `plugins/rails/tests/test_destructive_guard_default_log.py` | the guard's default denial log in both adapters: location, switches, line grammar, refused targets, rotation, concurrent writers, the same decision for every deny reason in every state of the log, and that no suite writes its caller's state folder |
 | `plugins/rails/tests/test_omp_guard_install_layout.py` | verifies the two-file OMP guard install, modes, digests and policy lookup |
 | `plugins/rails/hooks/hooks.json` | the rails plugin's hook registration: the destructive-command guard and the git guard on every Bash call, exec form, onFailure block |
 | `plugins/rails/hooks/destructive-command-guard.sh` | the destructive-command guard: denies an unsafe rm, git worktree remove or symlinked redirect, or stays silent; never allows |
@@ -120,7 +121,7 @@ handle is not denied and has no row there.
 | `plugins/rails/tests/destructive-command-guard-cleanup-home-repo.test.sh` | tests of a cleanup-registry removal whose -C operand is a link or an unquoted leading ~/, what stays denied, and its mutation audit |
 | `plugins/rails/tests/destructive-command-guard-compound.test.sh` | tests, through the real hook form, of a redirection before the command word and of an rm in a compound command or delegated shell |
 | `plugins/rails/tests/destructive-command-guard-dependencies.test.sh` | tests that a missing program denies by name, that programs are found only in the trusted roots, the crash and signal traps, the hook entry, inherited git variables and interpreter startup state |
-| `plugins/rails/tests/destructive-command-guard-dormant.test.sh` | tests that the lane-registry layer and the guard log are dormant unarmed and deny by name when armed and broken |
+| `plugins/rails/tests/destructive-command-guard-dormant.test.sh` | tests that the lane-registry layer is dormant unarmed and denies by name when armed and broken, and of the guard log's two places |
 | `plugins/rails/tests/destructive-command-guard-git-forms.test.sh` | tests of git worktree remove spelled through git options and prefixes, and of the stat flavours |
 | `plugins/rails/tests/destructive-command-guard-home-spelling.test.sh` | tests, through the real hook form, that an rm holding a home-folder spelling (~, $HOME, ${HOME}, quoted or not) denies as unsafe_rm with its hint, and that every other parse failure keeps unsupported_syntax |
 | `plugins/rails/tests/destructive-command-guard-lane-remove.test.sh` | tests of the lane-registry removal and its identity binding |

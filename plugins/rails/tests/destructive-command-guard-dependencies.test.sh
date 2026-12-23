@@ -32,6 +32,8 @@ WT="$T/worktree"
 LINKED="$T/linked"
 MISSING="$T/missing"
 GITHOME="$T/githome"
+# The guard's default log goes below this suite's own folder.
+export XDG_STATE_HOME="$T/state"
 
 FAILURES=0
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -521,7 +523,7 @@ stat = set(array("STAT_CANDIDATES") or [])
 # The exemption list, each with its reason; nothing else is exempt.
 EXEMPT = {
     "/bin/date": "the audit timestamp only, with a literal fallback; its decision use is the armed tier's date",
-    "/usr/bin/perl": "the guard log only (armed, fails open) and the runner default the adapter tier checks",
+    "/usr/bin/perl": "the guard log only (it fails open) and the runner default the adapter tier checks",
     "/bin/bash": "the interpreter the hook command itself runs, and the engine start",
 }
 for number, line in enumerate(code, 1):
