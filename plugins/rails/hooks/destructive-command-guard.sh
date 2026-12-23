@@ -256,10 +256,11 @@ TIMEOUT_RUNNER="/usr/bin/perl"
 # never the harness's generic hook timeout.
 TIMEOUT_SECONDS=8
 ARG_ERROR=0
-# The adapter's normalized input, kept only so a denial can name its cwd and
-# its outer command word in the persistent guard log; empty until the input
-# is normalized.
+# The adapter's normalized input and the hook input's session id, kept only so
+# a denial can name its cwd, its outer command word and its session in the
+# persistent guard log; empty until the input is normalized.
 GUARD_LOG_INPUT=""
+GUARD_LOG_SESSION=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -318,7 +319,8 @@ policy_deny_dependency() {
 # non-symlinked between inspection and open, so this record never opens a
 # configured path. Stderr is the fixed audit sink; stdout remains the JSON
 # protocol. The persistent guard log below is separate: it opens its file only
-# through the no-follow writer and adds the cwd and the outer command word.
+# through a no-follow writer and adds the outer command word, and the cwd or
+# the session id.
 audit_record() {
   local code="$2"
   case "$code" in ''|*[!a-z_]*) code=engine_output_invalid ;; esac
@@ -331,21 +333,25 @@ redacted_log() {
 }
 
 
-# The persistent guard log, armed only. In an attended session
-# (CLAUDE_SEAT_UNATTENDED is not 1) whose SEAT_SCRATCH is an existing absolute
-# directory, every denial this adapter emits also appends one line to
-# $SEAT_SCRATCH/guard.log. Unarmed, nothing is written anywhere. The line
-# holds only the time, the event, the reason code, the command class, the hook
-# input's cwd and the outer command word; it never holds an argument or any
-# other command text. The class is a pure function of the reason code
+# The persistent guard log. In an attended session (CLAUDE_SEAT_UNATTENDED is
+# not 1) every denial emit_claude_deny prints also appends one line to one
+# file. A SEAT_SCRATCH that is an existing absolute directory wins: the line
+# goes to $SEAT_SCRATCH/guard.log and holds only the time, the event, the
+# reason code, the command class, the hook input's cwd and the outer command
+# word. Otherwise it goes to the default log, harness-rails/guard-denials.jsonl
+# in the user's state folder (guard_default_log_base), and holds only the time,
+# the reason code, the outer command word and the session id; RAILS_GUARD_LOG
+# set to exactly off turns the default log off. A line never holds an argument
+# or any other command text. The class is a pure function of the reason code
 # (guard_log_class), never a re-parse of the command. The word is the basename
 # of the command's first literal word, or the marker <unrecorded>
 # (guard_log_word below); nothing after that word is copied. The log fails
 # open: a failed or slow append, or a word that cannot be recovered, is ignored
 # and never changes the decision, the output or the exit code. The --policy
 # engine never writes this log; the adapter does, once per denial, after the
-# deny line is printed.
-# The persistent guard log writer (core Perl only). Arguments: BASE NAME EVENT
+# deny line is printed. The two fixed lines of the crash trap are not logged:
+# it runs builtins only.
+# The SEAT_SCRATCH log's writer (core Perl only). Arguments: BASE NAME EVENT
 # CODE CLASS CWD WORD. BASE must be an existing absolute directory. WORD must
 # be <unrecorded> or a safe basename (the caller substitutes the marker for
 # anything else); any other value exits 1. The file is opened for append with
@@ -391,6 +397,102 @@ my $wrote = syswrite($fh, $line);
 close($fh);
 exit((defined $wrote && $wrote == length $line) ? 0 : 1);
 '
+
+# The default log's writer (core Perl only), the same program as the optional
+# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION. The log
+# folder is BASE/SUB/harness-rails. BASE must exist; each missing folder below
+# it is created 0700, and those above the log folder are followed normally. The
+# log folder must be a real folder, not a symlink, owned by this user with no
+# group or other permission bit; the writer enters it, checks it is still that
+# folder, and names the files relative to it. The log file is created 0600,
+# opened with O_NOFOLLOW and O_NONBLOCK, and written only when it is a regular
+# file with one link, this owner and no group or other permission bit. One lock
+# on the folder covers the size check, the rotation and the append: a line that
+# would take the file past 1 MiB first renames it to guard-denials.jsonl.1,
+# replacing the older one, and a short write is cut back. One JSON object per
+# line with exactly the keys timestamp, code, word, session, in that order;
+# each value is checked against its grammar, so none needs escaping. A child
+# does the file work under a 0.5 s alarm and the parent stops it after 0.45 s,
+# so a lock not had in time drops only this line. Any other doubt writes
+# nothing. Exit 0 means the line was written; the caller ignores the status.
+# The single-quoted Perl program must retain Perl's own $ variables.
+# shellcheck disable=SC2016
+GUARD_DEFAULT_LOG_WRITER='
+use strict;
+use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK LOCK_EX S_ISREG S_ISDIR);
+use POSIX qw(strftime WNOHANG);
+use Time::HiRes ();
+my ($base, $sub, $code, $word, $session) = @ARGV;
+exit 1 unless defined $session && $session =~ /\A[A-Za-z0-9._-]{0,64}\z/;
+exit 1 unless $word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/;
+exit 1 unless $code =~ /\A[a-z_]+\z/ && $base =~ m{\A/};
+my ($name, $limit) = ("guard-denials.jsonl", 1048576);
+sub refuse_target { POSIX::_exit(1) }
+sub open_log {
+  sysopen(my $fh, $name, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or refuse_target();
+  my @st = stat($fh);
+  refuse_target() unless @st && S_ISREG($st[2]) && $st[3] == 1 && $st[4] == $> && !($st[2] & 077);
+  return ($fh, $st[7]);
+}
+my $pid = fork();
+exit 1 unless defined $pid;
+if ($pid == 0) {
+  $SIG{ALRM} = sub { POSIX::_exit(1) };
+  Time::HiRes::alarm(0.5);
+  umask 077;
+  refuse_target() unless -d $base;
+  my $dir = $base eq "/" ? "" : $base;
+  for my $part (grep { length } split(m{/}, "$sub/harness-rails")) {
+    $dir .= "/$part";
+    mkdir($dir, 0700);
+  }
+  my @folder = lstat($dir);
+  refuse_target() unless @folder && S_ISDIR($folder[2]) && $folder[4] == $> && !($folder[2] & 077);
+  chdir($dir) or refuse_target();
+  sysopen(my $lock, ".", O_RDONLY) or refuse_target();
+  my @here = stat($lock);
+  refuse_target() unless @here && $here[0] == $folder[0] && $here[1] == $folder[1];
+  flock($lock, LOCK_EX) or refuse_target();
+  my $line = "{\"timestamp\":\"" . strftime("%Y-%m-%dT%H:%M:%SZ", gmtime)
+    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\"}\n";
+  my ($fh, $size) = open_log();
+  if ($size + length($line) > $limit) {
+    my @old = lstat("$name.1");
+    refuse_target() if @old && !S_ISREG($old[2]);
+    rename($name, "$name.1") or refuse_target();
+    ($fh, $size) = open_log();
+  }
+  my $wrote = syswrite($fh, $line);
+  POSIX::_exit(0) if defined $wrote && $wrote == length $line;
+  truncate($fh, $size);
+  POSIX::_exit(1);
+}
+my $deadline = Time::HiRes::time() + 0.45;
+while (1) {
+  my $done = waitpid($pid, WNOHANG);
+  exit(($done == $pid && $? == 0) ? 0 : 1) if $done != 0;
+  last if Time::HiRes::time() >= $deadline;
+  Time::HiRes::sleep(0.002);
+}
+kill "KILL", $pid;
+exit 1;
+'
+
+# Sets GUARD_LOG_BASE and GUARD_LOG_SUB, whose join is the user's state folder:
+# XDG_STATE_HOME when it is absolute, else .local/state in HOME when that is
+# absolute; else returns 1 and nothing is written. An unset HOME is never
+# looked up in the user database.
+GUARD_LOG_BASE=""
+GUARD_LOG_SUB=""
+guard_default_log_base() {
+  case "${XDG_STATE_HOME:-}" in
+    /*) GUARD_LOG_BASE=/; GUARD_LOG_SUB="$XDG_STATE_HOME"; return 0 ;;
+  esac
+  case "${HOME:-}" in
+    /*) GUARD_LOG_BASE="$HOME"; GUARD_LOG_SUB=.local/state; return 0 ;;
+  esac
+  return 1
+}
 
 # Sets GUARD_LOG_CLASS for a reason code. Codes that more than one branch
 # emits (unsupported_syntax, cwd_outside_worktree) and adapter or
@@ -441,18 +543,20 @@ guard_log_word() {
 }
 
 guard_log_append() { # EVENT CODE
-  local cwd="" word="<unrecorded>"
+  local cwd="" word="<unrecorded>" seat=""
   [ "${CLAUDE_SEAT_UNATTENDED:-}" = "1" ] && return 0
   [ -x /usr/bin/perl ] || return 0
-  # Armed only: an existing absolute SEAT_SCRATCH directory, read live at
-  # every append. There is no default location.
+  # The variables are read live at every append. An existing absolute
+  # SEAT_SCRATCH directory wins over the default log.
   case "${SEAT_SCRATCH:-}" in
-    /*) [ -d "$SEAT_SCRATCH" ] || return 0 ;;
-    *) return 0 ;;
+    /*) [ ! -d "$SEAT_SCRATCH" ] || seat="$SEAT_SCRATCH" ;;
   esac
-  guard_log_class "$2"
+  if [ -z "$seat" ]; then
+    [ "${RAILS_GUARD_LOG:-}" != off ] || return 0
+    guard_default_log_base || return 0
+  fi
   if [ -n "$GUARD_LOG_INPUT" ] && [ -n "$JQ_BIN" ]; then
-    cwd="$(printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j '.cwd' 2>/dev/null)" || cwd=""
+    [ -z "$seat" ] || cwd="$(printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j '.cwd' 2>/dev/null)" || cwd=""
     word="$(guard_log_word 2>/dev/null)" || word="<unrecorded>"
   fi
   # The writer refuses any other value, so the marker replaces it here.
@@ -460,7 +564,12 @@ guard_log_append() { # EVENT CODE
   case "$word" in
     if|then|else|elif|fi|for|while|until|do|done|case|'esac'|in|select|function|time|coproc) word="<unrecorded>" ;;
   esac
-  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" </dev/null >/dev/null 2>&1 || :
+  if [ -n "$seat" ]; then
+    guard_log_class "$2"
+    /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$seat" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" </dev/null >/dev/null 2>&1 || :
+  else
+    /usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" -- "$GUARD_LOG_BASE" "$GUARD_LOG_SUB" "$2" "$word" "$GUARD_LOG_SESSION" </dev/null >/dev/null 2>&1 || :
+  fi
   return 0
 }
 
@@ -533,8 +642,9 @@ deny_hint() {
 
 # Denies with a reason code: the fixed template, the code's hint and the fixed
 # no-bypass sentence, printed by one builtin printf between the two verdict
-# flags, then the audit record and the guard log, which fork. The hints hold
-# no characters that need JSON escaping.
+# flags, then the audit record and the guard log, which fork; the guard log
+# runs with stderr discarded, so no fault of it prints. The hints hold no
+# characters that need JSON escaping.
 emit_claude_deny() {
   local code="${1:-}"
   case "$code" in ''|*[!a-z_]*) code=engine_output_invalid ;; esac
@@ -543,7 +653,7 @@ emit_claude_deny() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Destructive command guard denied the command (reason=%s): %s. This deny is final: never use or offer a ! command at the prompt, a sandbox override, or a settings, permission or allowlist change to get around it; tell the person the guard denied it, and that running the command themselves is their own call."}}\n' "$code" "$DENY_HINT" || exit 3
   VERDICT_DONE=1
   redacted_log "$code"
-  guard_log_append deny "$code"
+  guard_log_append deny "$code" 2>/dev/null
   exit 0
 }
 
@@ -4970,6 +5080,9 @@ run_adapter() {
   check_tools "${ADAPTER_TOOLS[@]}" || emit_claude_deny_dependency
   [ -x "$TIMEOUT_RUNNER" ] && [ ! -d "$TIMEOUT_RUNNER" ] || emit_claude_deny dependency_missing_perl
   [ -f "$POLICY_PATH" ] || emit_claude_deny dependency_missing_engine
+  # Two output lines: the session id, only for the guard log, then the
+  # normalized input. An absent session id, or one outside its grammar, is an
+  # empty line and never a fault.
   normalized="$(HOME=/dev/null "$JQ_BIN" -cers '
     select(
       length == 1 and
@@ -4978,8 +5091,12 @@ run_adapter() {
         (.tool_input | type == "object") and
         (.tool_input.command | type == "string" and length > 0 and (test("[\u0000-\u0008\u000b-\u001f\u007f]") | not)) and
         (.cwd | type == "string" and length > 0 and (test("[\u0000-\u0008\u000b-\u001f\u007f]") | not)))
-    ) | .[0] | {cwd:.cwd,command:.tool_input.command}
+    ) | .[0]
+    | ((.session_id | select(type == "string" and test("\\A[A-Za-z0-9._-]{1,64}\\z")))? // ""),
+      {cwd:.cwd,command:.tool_input.command}
   ' 2>/dev/null)" || emit_claude_deny adapter_input_invalid
+  GUARD_LOG_SESSION="${normalized%%$'\n'*}"
+  normalized="${normalized#*$'\n'}"
   [ -n "$normalized" ] || emit_claude_deny adapter_input_invalid
   GUARD_LOG_INPUT="$normalized"
   policy_args=(--policy)

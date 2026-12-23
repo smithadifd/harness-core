@@ -4,9 +4,11 @@
 #   L1 unarmed, no registry function runs: a copy whose registry functions
 #      each begin with `exit 97` gives the real guard's verdict on every
 #      worktree-removal case of the temp-root and unregistered rules.
-#   L2 the guard log: unarmed, nothing is written below HOME; armed with
-#      SEAT_SCRATCH, one record with exactly timestamp, event, code, class,
-#      cwd and word, and the same stdout and stderr as unarmed; the word is
+#   L2 the guard log: with no SEAT_SCRATCH, one line in the default file below
+#      HOME and nothing else there, and nothing at all with RAILS_GUARD_LOG=off;
+#      armed with SEAT_SCRATCH, one record with exactly timestamp, event, code,
+#      class, cwd and word, no default file, and the same stdout as unarmed;
+#      the word is
 #      the outer command's basename or <unrecorded>, never an argument; a FIFO
 #      at the log path is never waited on or written; an unattended session
 #      writes nothing.
@@ -22,6 +24,8 @@ JQ="$(command -v jq)" || { printf 'FAIL: jq is not on PATH\n'; exit 1; }
 T="$(mktemp -d "$(cd /tmp && pwd -P)/destructive-guard-dormant.XXXXXX")" || exit 1
 PRIMARY="$T/primary"
 GITHOME="$T/githome"
+# The guard's default log goes below this suite's own folder.
+export XDG_STATE_HOME="$T/state"
 
 FAILURES=0
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -101,15 +105,21 @@ l1 "unregistered, no temp roots, plain form" "$T/copies/real-no-temp.sh" "$T/cop
 l1 "unregistered, no temp roots, -C form" "$T/copies/real-no-temp.sh" "$T/copies/stubbed-no-temp.sh" "$T" "git -C $PRIMARY worktree remove $T/wt-d" deny/unsafe_worktree_remove
 l1 "an ordinary rm" "$GUARD" "$T/copies/stubbed.sh" "$PRIMARY" "rm -rf build" no_opinion/accepted
 
-printf '%s\n' '== L2 the guard log is armed only =='
+printf '%s\n' '== L2 the guard log: the default file, and SEAT_SCRATCH =='
 L2_HOME="$T/l2-home"
+L2_DEFAULT=./.local/state/harness-rails/guard-denials.jsonl
 mkdir -p "$L2_HOME"
-L2_BEFORE="$(cd "$L2_HOME" && find . | sort)"
-hook "$PRIMARY" "rm -rf $T/outside-ZZMARKERZZ" HOME="$L2_HOME"
+hook "$PRIMARY" "rm -rf $T/outside-ZZMARKERZZ" HOME="$L2_HOME" XDG_STATE_HOME= RAILS_GUARD_LOG=off
 expect_hook "L2 unarmed deny" unsafe_rm
 L2_UNARMED_OUT="$OUT"
-L2_AFTER="$(cd "$L2_HOME" && find . | sort)"
-if [ "$L2_BEFORE" = "$L2_AFTER" ]; then pass "L2 unarmed: no file is written below HOME"; else fail "L2 unarmed: files appeared below HOME: $L2_AFTER"; fi
+if [ -z "$(ls -A "$L2_HOME")" ]; then pass "L2 off: nothing is written below HOME"; else fail "L2 off: files appeared below HOME"; fi
+hook "$PRIMARY" "rm -rf $T/outside-ZZMARKERZZ" HOME="$L2_HOME" XDG_STATE_HOME=
+expect_hook "L2 default log deny" unsafe_rm
+L2_FILES="$(cd "$L2_HOME" && find . -type f)"
+if [ "$L2_FILES" = "$L2_DEFAULT" ]; then pass "L2 unarmed: the default file is the only file below HOME"; else fail "L2 unarmed: files below HOME: $L2_FILES"; fi
+L2_LINE="$("$JQ" -c '[keys_unsorted, .code, .word]' "$L2_HOME/$L2_DEFAULT" 2>/dev/null)"
+if [ "$L2_LINE" = '[["timestamp","code","word","session"],"unsafe_rm","rm"]' ]; then pass "L2 unarmed: one line, timestamp, code, word and session"; else fail "L2 unarmed: the default file holds $L2_LINE"; fi
+if [ "$OUT" = "$L2_UNARMED_OUT" ]; then pass "L2 unarmed: stdout is the same with the default log on and off"; else fail "L2 unarmed: stdout differs with the default log off"; fi
 SEAT="$T/seat-scratch"
 mkdir -p "$SEAT"
 hook "$PRIMARY" "rm -rf $T/outside-ZZMARKERZZ" "SEAT_SCRATCH=$SEAT"
@@ -168,6 +178,7 @@ mkdir -p "$UNATT_SEAT"
 hook "$PRIMARY" "rm -rf /" "SEAT_SCRATCH=$UNATT_SEAT" CLAUDE_SEAT_UNATTENDED=1
 expect_hook "L2 unattended deny" unsafe_rm
 if [ -z "$(ls -A "$UNATT_SEAT")" ]; then pass "L2 unattended: nothing is written"; else fail "L2 unattended: a file was written"; fi
+if [ ! -e "$XDG_STATE_HOME" ]; then pass "L2 armed or unattended: no default file"; else fail "L2 armed or unattended: the default file was written"; fi
 
 printf '%s\n' '== L3 armed and broken: deny by name =='
 L3_DIR="$T/l3"

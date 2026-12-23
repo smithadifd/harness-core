@@ -97,6 +97,7 @@ def suite(node, env, path, tmp_path):
     output = (done.stdout + done.stderr).decode("utf-8", errors="replace")
     print(output, end="")
     assert done.returncode == 0, f"{path.name} exited {done.returncode}\n{output}"
+    assert not (Path(env["HOME"]) / ".local").exists(), f"{path.name} wrote its caller's state folder"
 
 
 def test_callback_contract(tmp_path):
