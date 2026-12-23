@@ -4152,3 +4152,898 @@ def test_accepted_transfer_refuses_before_opening_either_registry(transfer_case)
         "worktree-sweep: cleanup_transfer refused: acceptance not recorded: "
     ), result.stderr
     assert "0644" not in result.stderr
+
+
+# --- record-root, close and reconcile ------------------------------------
+#
+# These run the verbs in process, with the temp roots emptied (every fixture
+# lives in one) and a stub in the rails plugin's place that answers the guard's
+# real verdict text. The cases that need the real guard are in a
+# repository-only file, because this one also runs where the guard is not.
+
+ROW_ROOTS_HEADER = "row\tpath\trepo\tbranch\tino\tnonce\tcreated_at\n"
+ACCEPTED = '{"decision":"no_opinion","reason":"accepted"}\n'
+STUB_GUARD = """\
+here="${0%/*}"
+printf '%s\\n' "${CLEANUP_ITEMS_REGISTRY-unset}" "${CLEANUP_SEAT-unset}" \\
+  "${LANE_ROOTS_REGISTRY-unset}" "$*" > "$here/environment"
+/bin/cat > "$here/input"
+if [ -z "${CLEANUP_ITEMS_REGISTRY-}" ]; then
+  printf '{"decision":"deny","reason":"unsafe_worktree_remove"}\\n'
+  exit 0
+fi
+/bin/cat "$CLEANUP_ITEMS_REGISTRY" > "$here/registry"
+[ ! -f "$here/act" ] || . "$here/act"
+/bin/cat "$here/noise" >&2
+/bin/cat "$here/reply"
+exit "$(/bin/cat "$here/status")"
+"""
+
+
+PARENT, OTHER_USERS, GRANDPARENT = 99980001, 99980002, 99980003
+FILES_CHANGED = "untracked or ignored files changed, or could not be listed"
+
+
+class Closing:
+    """One scratch, one home with an installed plugin, one ledger, row ROW1."""
+
+    def __init__(self, case, patch, capture):
+        self.case, self.patch, self.capture = case, patch, capture
+        self.base = case["tmp"].resolve()
+        self.repo = case["repo"]
+        self.scratch = self.base / "scratch"
+        self.account = self.base / "home"
+        self.plugin = self.account / "plugin"
+        self.guard = self.plugin / "hooks" / "destructive-command-guard.sh"
+        self.installed = self.account / ".claude" / "plugins" / "installed_plugins.json"
+        self.db = self.base / "ledger.db"
+        self.lsof = self.base / "bin" / "lsof"
+        self.ps = self.base / "bin" / "ps"
+        self.scratch.mkdir()
+        self.guard.parent.mkdir(parents=True)
+        self.installed.parent.mkdir(parents=True)
+        self.guard.write_text(STUB_GUARD, encoding="utf-8")
+        self.answer(ACCEPTED)
+        self.install({"rails@harness-core": [{"scope": "user", "installPath": str(self.plugin)}]})
+        self.processes()
+        self.working_folders("/")
+        self.sweep = load_sweep()
+        patch.setattr(self.sweep, "harness_temp_roots", lambda: ())
+        for name in (*self.sweep.SELECTING_ENVIRONMENT, "CLEANUP_GUARD", "CLEANUP_SEAT",
+                     "CLEANUP_ITEMS_REGISTRY", "LANE_ROOTS_REGISTRY"):
+            patch.delenv(name, raising=False)
+        patch.setenv("PATH", case["env"]["PATH"])
+        patch.setenv("HOME", str(self.account))
+        patch.setenv("LEDGER_DB", str(self.db))
+        self.tree = self.add_tree("ROW1", "row-one")
+        self.item("ROW1", "closed")
+        self.merged(run_git(self.tree, "rev-parse", "HEAD"))
+
+    def install(self, plugins):
+        self.installed.write_text(json.dumps({"version": 2, "plugins": plugins}), encoding="utf-8")
+
+    def answer(self, reply, *, noise="", status=0):
+        for name, text in (("reply", reply), ("noise", noise), ("status", str(status))):
+            (self.guard.parent / name).write_text(text, encoding="utf-8")
+
+    def act(self, script):
+        (self.guard.parent / "act").write_text(script, encoding="utf-8")
+
+    def asked(self, name):
+        return (self.guard.parent / name).read_text(encoding="utf-8")
+
+    def program(self, path, text, *, status=0, wait=False, before=""):
+        if wait:
+            # Late, but the whole answer: only a time limit can refuse it.
+            before = (f"exec '{sys.executable}' -c "
+                      f"'import time; time.sleep(3); print(\"{text}\", end=\"\")'\n")
+        path.write_text(f"#!/bin/sh\n{before}printf '{text}'\nexit {status}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def processes(self, *lines, status=0, wait=False):
+        """What ps answers. By default PARENT and, above another user's
+        process, GRANDPARENT are this user's ancestors of the test process."""
+        us, them = os.geteuid(), os.geteuid() + 1
+        lines = lines or (f"1 0 {them}", f"{GRANDPARENT} 1 {us}", f"{OTHER_USERS} {GRANDPARENT} {them}",
+                          f"{PARENT} {OTHER_USERS} {us}", f"{os.getpid()} {PARENT} {us}")
+        self.program(self.ps, "".join(f"{line}\\n" for line in lines), status=status, wait=wait)
+
+    def folder_lines(self, *paths, missing=None):
+        """lsof's lines: the ancestors at the root, then one process per path."""
+        chain = [pid for pid in (os.getpid(), PARENT, GRANDPARENT) if pid != missing]
+        shown = [(pid, "/") for pid in chain] + list(enumerate(paths, 99990001))
+        return "".join(f"p{pid}\\nfcwd\\nn{path}\\n" for pid, path in shown)
+
+    def working_folders(self, *paths, missing=None, empty=False, **answer):
+        self.program(self.lsof, "" if empty else self.folder_lines(*paths, missing=missing), **answer)
+
+    def add_tree(self, row, branch, path=None):
+        tree = path or self.scratch / row / "worktree"
+        run_git(self.repo, "worktree", "add", "-q", "-b", branch, str(tree), "origin/main")
+        (tree / f"{branch}.txt").write_text("work\n", encoding="utf-8")
+        run_git(tree, "add", f"{branch}.txt")
+        run_git(tree, "commit", "-q", "-m", branch)
+        return tree
+
+    def ledger(self, *args):
+        env = dict(os.environ, LEDGER_HARNESS="pytest", LEDGER_AGENT="tester",
+                   PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable, "-m", "ledger", "--db", str(self.db), *args],
+                       cwd=ROOT / "skills" / "_lib", env=env, check=True, capture_output=True)
+
+    def ignore(self, pattern):
+        """Have git ignore ``pattern`` in every tree, as a note outside the trees."""
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        with (self.repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as stream:
+            stream.write(pattern + "\n")
+
+    def item(self, name, status):
+        self.ledger("new", "--type", "ticket", "--title", name, "--id", name, "--status", status)
+
+    def merged(self, head, state="MERGED", branch="row-one"):
+        for name, value in (("GH_MERGED", "91"), ("GH_MERGED_HEAD", head),
+                            ("GH_MERGED_STATE", state), ("GH_MERGED_BRANCH", branch)):
+            self.patch.setenv(name, value)
+
+    def run(self, *args):
+        self.capture.readouterr()
+        code = self.sweep.main([str(arg) for arg in args])
+        said = self.capture.readouterr()
+        return code, said.out, said.err
+
+    def record(self, row="ROW1", path=None, repo=None):
+        return self.run("record-root", "--scratch", self.scratch, "--row", row,
+                        "--repo", repo or self.repo, "--path", path or self.tree)
+
+    def close(self, *args, row="ROW1", scratch=None):
+        return self.run("close", "--scratch", scratch or self.scratch, "--row", row, *args)
+
+    @property
+    def roots(self):
+        return self.scratch / "row-roots.tsv"
+
+    def fields(self, number=1):
+        line = self.roots.read_text(encoding="utf-8").splitlines()[number]
+        return dict(zip(ROW_ROOTS_HEADER.strip().split("\t"), line.split("\t")))
+
+    def rewrite(self, **changes):
+        """Change fields of the record's one row, as a stale or edited record would."""
+        row = self.fields() | changes
+        self.roots.write_text(ROW_ROOTS_HEADER + "\t".join(row.values()) + "\n", encoding="utf-8")
+
+    def assert_kept(self, reason, result=None):
+        code, out, err = result or self.close()
+        assert (code, out, err) == (0, f"kept {self.tree}: {reason}\n", "")
+        assert (self.tree / "row-one.txt").is_file()
+        assert str(self.tree) in run_git(self.repo, "worktree", "list", "--porcelain")
+
+    def assert_removed(self, result=None):
+        code, out, err = result or self.close()
+        assert (code, out, err) == (0, f"removed {self.tree}\n", "")
+        assert not self.tree.exists()
+        assert str(self.tree) not in run_git(self.repo, "worktree", "list", "--porcelain")
+
+
+@pytest.fixture
+def unrecorded(cleanup_case, monkeypatch, capsys):
+    return Closing(cleanup_case, monkeypatch, capsys)
+
+
+@pytest.fixture
+def closing(unrecorded):
+    assert unrecorded.record() == (0, "recorded\n", "")
+    return unrecorded
+
+
+def test_close_removes_a_closed_rows_recorded_tree(closing):
+    c = closing
+    c.patch.setenv("LANE_ROOTS_REGISTRY", "/nonexistent/lane-roots.tsv")
+    head = run_git(c.tree, "rev-parse", "HEAD")
+    c.assert_removed()
+    assert run_git(c.repo, "rev-parse", "refs/heads/row-one") == head
+    registry, seat, lanes, arguments = c.asked("environment").splitlines()
+    assert Path(registry).name == "cleanup-items.tsv"
+    assert Path(registry).parent.parent == c.scratch
+    assert (seat, lanes, arguments) == ("harness-close", "unset", "--policy")
+    assert json.loads(c.asked("input")) == {
+        "cwd": str(c.scratch), "command": f"git -C {c.repo} worktree remove {c.tree}"}
+    header, row = c.asked("registry").splitlines()
+    assert header == HEADER
+    assert row.split("\t") == [str(c.repo), str(c.tree), "worktree", "harness-close", "ROW1",
+                               c.fields()["created_at"]]
+    # The private registry is gone, and the removal is logged once.
+    assert not Path(registry).parent.exists()
+    log = (c.scratch / "cleanup.log").read_text(encoding="utf-8").splitlines()
+    assert [line.split(" ", 1)[1] for line in log] == [f"worktree-sweep close removed {c.tree}"]
+
+
+@pytest.mark.parametrize("reply, noise, status, reason", [
+    ('{"decision":"allow","reason":"accepted"}\n', "", 0, "cleanup guard allow: accepted"),
+    ('{"decision":"no_opinion","reason":"not_explicit_operation"}\n', "", 0,
+     "cleanup guard no_opinion: not_explicit_operation"),
+    ('{"decision":"deny","reason":"unsafe_worktree_remove"}\n', "", 0,
+     "cleanup guard deny: unsafe_worktree_remove"),
+    # The real guard notes each denial on stderr, and its reason must still be told.
+    ('{"decision":"deny","reason":"unsafe_worktree_remove"}\n', "event=destructive-command-deny\n", 0,
+     "cleanup guard deny: unsafe_worktree_remove"),
+    ('{"decision": "no_opinion", "reason": "accepted"}\n', "", 0, "cleanup guard no_opinion: accepted"),
+    (ACCEPTED, "a warning\n", 0, "cleanup guard unavailable"),
+    (ACCEPTED, "", 1, "cleanup guard unavailable"),
+    ("{\n", "", 0, "cleanup guard unavailable"),
+    ("[]\n", "", 0, "cleanup guard unavailable"),
+    ("", "", 0, "cleanup guard unavailable"),
+], ids=["allow", "no-operation", "deny", "deny-noted", "respaced", "stderr", "exit-1", "bad-json", "list", "empty"])
+def test_close_passes_only_the_exact_accepted_verdict(closing, reply, noise, status, reason):
+    closing.answer(reply, noise=noise, status=status)
+    closing.assert_kept(reason)
+
+
+def test_close_keeps_the_tree_when_the_guard_is_slow(closing):
+    closing.act("exec /bin/sleep 20\n")
+    closing.patch.setattr(closing.sweep, "GUARD_TIMEOUT_SECONDS", 0.5)
+    closing.assert_kept("cleanup guard unavailable")
+
+
+@pytest.mark.parametrize("form", ["no-record", "not-json", "not-listed", "two-installs",
+                                  "relative", "no-guard-file", "linked-guard"])
+def test_close_never_falls_back_to_another_guard(closing, form):
+    c = closing
+    stale = c.account / ".claude" / "hooks" / "destructive-command-guard.sh"
+    shutil.copytree(c.guard.parent, stale.parent)
+    entry = {"scope": "user", "installPath": str(c.plugin)}
+    if form == "no-record":
+        c.installed.rename(c.installed.with_name("elsewhere.json"))
+    elif form == "not-json":
+        c.installed.write_text("{", encoding="utf-8")
+    elif form == "not-listed":
+        c.install({"rails@another-marketplace": [entry]})
+    elif form == "two-installs":
+        c.install({"rails@harness-core": [entry, entry]})
+    elif form == "relative":
+        c.install({"rails@harness-core": [{"scope": "user", "installPath": "plugin"}]})
+    else:
+        c.guard.rename(c.guard.with_name("elsewhere.sh"))
+        if form == "linked-guard":
+            c.guard.symlink_to(c.guard.with_name("elsewhere.sh"))
+    c.assert_kept("cleanup guard absent: the rails plugin's guard is not resolvable")
+
+
+def test_close_ignores_a_guard_named_in_the_environment(closing):
+    c = closing
+    other = c.base / "accepting-guard"
+    other.write_text(f"#!/bin/sh\nprintf '%s' '{ACCEPTED}'\n", encoding="utf-8")
+    other.chmod(0o755)
+    c.patch.setenv("CLEANUP_GUARD", str(other))
+    c.answer('{"decision":"deny","reason":"unsafe_worktree_remove"}\n')
+    c.assert_kept("cleanup guard deny: unsafe_worktree_remove")
+
+
+def test_close_never_passes_the_callers_registry_to_the_guard(closing):
+    c = closing
+    c.patch.setenv("CLEANUP_ITEMS_REGISTRY", str(c.case["registry"]))
+    c.patch.setenv("CLEANUP_SEAT", "another-seat")
+    c.assert_removed()
+    registry, seat = c.asked("environment").splitlines()[:2]
+    assert registry != str(c.case["registry"])
+    assert seat == "harness-close"
+
+
+def test_a_tree_only_in_lane_roots_is_never_a_candidate(unrecorded):
+    c = unrecorded
+    lanes = c.scratch / "lane-roots.tsv"
+    lanes.write_text(f"path\trepo\tbranch\tcreated_at\n{c.tree}\t{c.repo}\trow-one\t{LANE_STAMP}\n",
+                     encoding="utf-8")
+    lanes.chmod(0o600)
+    assert c.close() == (0, "", "")
+    assert c.run("reconcile", "--scratch", c.scratch) == (0, "", "")
+    assert c.tree.is_dir()
+
+
+def test_close_judges_only_its_row_and_reconcile_every_row(closing):
+    c = closing
+    other = c.add_tree("ROW2", "row-two")
+    assert c.record("ROW2", other)[0] == 0
+    c.assert_removed()
+    assert other.is_dir()
+    code, out, _ = c.run("reconcile", "--scratch", c.scratch)
+    assert (code, out) == (0, f"gone {c.tree}\nkept {other}: ledger unknown\n")
+
+
+@pytest.mark.parametrize("form", ["empty", "header", "torn", "short", "long", "empty-field", "relative",
+                                  "duplicate", "row", "ino", "nonce", "stamp", "mode", "linked"])
+def test_a_malformed_record_refuses_the_whole_run(closing, form):
+    c = closing
+    good = c.roots.read_text(encoding="utf-8")
+    line = good.splitlines()[1]
+    row = c.fields()
+    if form in ("mode", "linked"):
+        if form == "mode":
+            c.roots.chmod(0o644)
+        else:
+            c.roots.rename(c.scratch / "elsewhere.tsv")
+            c.roots.symlink_to(c.scratch / "elsewhere.tsv")
+    else:
+        bad = {"short": line.rpartition("\t")[0], "long": line + "\tmore",
+               "empty-field": line.replace("row-one", ""), "duplicate": line,
+               "relative": "\t".join((row | {"path": "ROW1/worktree"}).values()),
+               "row": "\t".join((row | {"row": "ROW 1"}).values()),
+               "ino": "\t".join((row | {"ino": "0x1"}).values()),
+               "nonce": "\t".join((row | {"nonce": row["nonce"].upper() + "A"}).values()),
+               "stamp": "\t".join((row | {"created_at": "2026-10-01 00:00:00"}).values())}
+        # The good row stays, so a parser that skipped bad rows would remove it.
+        c.roots.write_text({"empty": "", "header": good.replace("nonce", "Nonce"),
+                            "torn": good.rstrip("\n")}.get(form) if form not in bad
+                           else good + bad[form] + "\n", encoding="utf-8")
+    code, out, err = c.close()
+    assert (code, out) == (2, "")
+    if form not in ("mode", "linked"):
+        assert err.startswith("worktree-sweep: row_roots_malformed: "), err
+    assert c.tree.is_dir()
+
+
+@pytest.mark.parametrize("form, reason", [
+    ("repository", "inside a git repository"), ("broken-repository", "inside a git repository"),
+    ("linked", "not a real directory"), ("missing", "not a real directory"),
+    ("home", "at or above the home folder"), ("above-home", "at or above the home folder"),
+    ("temp", "at or under a temp root"),
+], ids=["repository", "broken-repository", "linked", "missing", "home", "above-home", "temp"])
+def test_an_invalid_root_refuses_the_whole_run(closing, form, reason):
+    c = closing
+    root = {"repository": c.repo / "inside", "broken-repository": c.base / "broken",
+            "linked": c.base / "link", "home": c.account,
+            "above-home": c.base, "temp": c.scratch, "missing": c.base / "nowhere"}[form]
+    if form == "repository":
+        root.mkdir()
+    elif form == "broken-repository":
+        # Git fails here without saying that there is no repository.
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".git" / "config").write_text("[broken\n", encoding="utf-8")
+    elif form == "linked":
+        root.symlink_to(c.scratch)
+    elif form == "temp":
+        c.patch.setattr(c.sweep, "harness_temp_roots", lambda: (str(c.base),))
+    for verb in (("close", "--row", "ROW1"), ("reconcile",)):
+        code, out, err = c.run(*verb, "--scratch", root)
+        assert (code, out) == (2, "")
+        assert err.startswith(f"worktree-sweep: worktree_sweep_root_invalid: {root}: {reason}"), err
+    assert c.record(path=c.tree)[0] == (2 if form == "temp" else 0)
+    assert c.tree.is_dir()
+
+
+def test_the_temp_roots_name_the_system_folders_and_the_sessions_own(monkeypatch, tmp_path):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert load_sweep().harness_temp_roots() == {
+        "/tmp", "/private/tmp", "/var/folders", "/private/var/folders", str(tmp_path.resolve())}
+
+
+def test_a_tree_below_a_temp_root_inside_the_scratch_is_kept(closing):
+    c = closing
+    c.patch.setattr(c.sweep, "harness_temp_roots", lambda: (str(c.scratch / "ROW1"),))
+    c.assert_kept("temp root")
+
+
+def test_a_trailing_slash_and_a_relative_root_name_the_same_scratch(closing):
+    c = closing
+    c.patch.chdir(c.base)
+    assert c.close("--dry-run", scratch="scratch/") == (0, f"would remove {c.tree}\n", "")
+
+
+@pytest.mark.parametrize("form", ["dotdot", "linked", "other-row", "wt"])
+def test_a_path_of_another_shape_is_kept(closing, form):
+    c = closing
+    if form == "dotdot":
+        path = f"{c.scratch}/ROW1/../ROW1/worktree"
+    elif form == "linked":
+        (c.scratch / "ROW1").rename(c.scratch / "real")
+        (c.scratch / "ROW1").symlink_to(c.scratch / "real")
+        path = str(c.tree)
+    elif form == "other-row":
+        path = str(c.add_tree("ROW2", "row-two"))
+    else:
+        path = str(c.add_tree("ROW1", "row-two", c.scratch / "wt" / "ROW1"))
+    c.rewrite(path=path)
+    assert c.close() == (0, f"kept {path}: shape\n", "")
+    assert Path(path).is_dir()
+
+
+def test_a_tree_directly_at_the_rows_folder_is_removed(unrecorded):
+    c = unrecorded
+    c.tree = c.add_tree("ROW3", "row-three", c.scratch / "ROW3")
+    c.item("ROW3", "closed")
+    c.merged(run_git(c.tree, "rev-parse", "HEAD"), branch="row-three")
+    assert c.record("ROW3", c.tree)[0] == 0
+    c.assert_removed(c.close(row="ROW3"))
+
+
+@pytest.mark.parametrize("form", ["added-again", "nonce", "inode", "public-nonce"])
+def test_a_tree_that_is_not_the_recorded_one_is_kept(closing, form):
+    c = closing
+    admin = Path(run_git(c.tree, "rev-parse", "--absolute-git-dir"))
+    if form == "added-again":
+        run_git(c.repo, "worktree", "remove", str(c.tree))
+        run_git(c.repo, "worktree", "add", "-q", str(c.tree), "row-one")
+        # Same inode, so only the nonce can tell the two trees apart.
+        c.rewrite(ino=str(c.tree.stat().st_ino))
+    elif form == "nonce":
+        c.rewrite(nonce="0" * 32)
+    elif form == "inode":
+        c.rewrite(ino=str(c.tree.stat().st_ino + 1))
+    else:
+        (admin / "harness-root-nonce").chmod(0o644)
+    c.assert_kept("identity changed")
+
+
+@pytest.mark.parametrize("form", ["clone", "linked-repository", "switched", "detached"])
+def test_a_tree_of_another_repository_or_branch_is_kept(closing, form):
+    c = closing
+    reason = "not a linked worktree of the recorded repository"
+    if form == "clone":
+        clone = c.base / "clone"
+        subprocess.run(["git", "clone", "-q", str(c.case["remote"]), str(clone)], check=True)
+        c.rewrite(repo=str(clone))
+    elif form == "linked-repository":
+        c.rewrite(repo=str(c.case["worktree"]))
+    elif form == "switched":
+        run_git(c.tree, "switch", "-q", "-c", "other")
+        c.merged(run_git(c.tree, "rev-parse", "HEAD"), branch="other")
+        reason = "branch changed"
+    else:
+        run_git(c.tree, "switch", "-q", "--detach")
+        reason = "detached HEAD"
+    c.assert_kept(reason)
+
+
+@pytest.mark.parametrize("form, reason", [
+    ("running", "live lane: build r1"),
+    ("done-as-link", "live lane: build r1"),
+    ("done-in-row", None),
+    ("done-in-scratch", None),
+    ("other-row", None),
+    ("four-fields", "launch record malformed"),
+    ("bad-round", "launch record malformed"),
+    ("torn", "launch record unreadable"),
+    ("folder", "launch record unreadable"),
+])
+def test_a_launch_without_its_done_file_keeps_the_tree(closing, form, reason):
+    c = closing
+    launches = c.scratch / "lane-launches.tsv"
+    line = "token\tROW1\tbuild\t1\tmodel\n"
+    if form == "folder":
+        launches.mkdir()
+    else:
+        launches.write_text({"four-fields": "token\tROW1\tbuild\t1\n", "torn": line[:-1],
+                             "bad-round": line.replace("\t1\t", "\t../1\t"),
+                             "other-row": line.replace("ROW1", "ROW10")}.get(form, line),
+                            encoding="utf-8")
+    done = "ROW1-build-r1.done"
+    if form == "done-in-row":
+        (c.scratch / "ROW1" / done).write_text("0\n", encoding="utf-8")
+    elif form == "done-in-scratch":
+        (c.scratch / done).write_text("0\n", encoding="utf-8")
+    elif form == "done-as-link":
+        (c.scratch / done).symlink_to(launches)
+    if reason:
+        c.assert_kept(reason)
+    else:
+        c.assert_removed()
+
+
+@pytest.mark.parametrize("form", ["at", "below", "noted", "sibling", "empty", "fails", "slow", "absent"])
+def test_a_process_in_the_tree_or_an_unread_process_table_keeps_it(closing, form):
+    c = closing
+    reason = "a process is working in the tree"
+    if form in ("at", "below", "noted"):
+        c.working_folders("/", str(c.tree) + {"at": "", "below": "/sub", "noted": " (note)"}[form])
+    elif form == "sibling":
+        c.working_folders(f"{c.tree}2")
+        c.assert_removed()
+        return
+    else:
+        reason = "working folders unreadable"
+        c.working_folders("/", empty=form == "empty", status=int(form == "fails"), wait=form == "slow")
+        c.patch.setattr(c.sweep, "LSOF_SECONDS", 0.5 if form == "slow" else 5.0)
+        if form == "absent":
+            found = shutil.which
+            c.patch.setattr(c.sweep.shutil, "which", lambda name: None if name == "lsof" else found(name))
+    c.assert_kept(reason)
+
+
+@pytest.mark.parametrize("missing", [os.getpid(), PARENT, GRANDPARENT],
+                         ids=["own", "parent", "above-another-users"])
+def test_a_process_table_without_the_sweeps_own_chain_is_not_read_as_free(closing, missing):
+    """A restricted session's lsof exits 0 and lists some of the processes only."""
+    closing.working_folders("/", missing=missing)
+    closing.assert_kept("working folders unreadable")
+
+
+@pytest.mark.parametrize("owner", [0, 1], ids=["this-user", "read-as-another"])
+def test_the_sweeps_own_process_is_required_when_it_has_no_ancestor_of_this_user(closing, owner):
+    """Started by a scheduler, the sweep has nothing above it but the first process."""
+    c = closing
+    c.processes(f"1 0 {os.geteuid() + 1}", f"{os.getpid()} 1 {os.geteuid() + owner}")
+    c.working_folders("/", missing=os.getpid())
+    c.assert_kept("working folders unreadable")
+    c.working_folders("/", missing=PARENT)
+    c.assert_removed()
+
+
+@pytest.mark.parametrize("form", ["fails", "slow", "absent", "not-numbers", "no-parent", "no-self", "loop"])
+def test_an_ancestor_chain_that_cannot_be_read_keeps_the_tree(closing, form):
+    c = closing
+    us, own = os.geteuid(), os.getpid()
+    if form == "slow":
+        c.processes(wait=True)
+        c.patch.setattr(c.sweep, "PS_SECONDS", 0.5)
+    elif form == "absent":
+        found = shutil.which
+        c.patch.setattr(c.sweep.shutil, "which",
+                        lambda name: str(c.base / "nowhere") if name == "ps" else found(name))
+    else:
+        c.processes(*{"fails": (), "not-numbers": (f"{own} 0 {us}", "PID PPID UID"),
+                      "no-parent": (f"{own} {PARENT} {us}",), "no-self": (f"1 0 {us}",),
+                      "loop": (f"{own} {PARENT} {us}", f"{PARENT} {own} {us}")}[form],
+                    status=int(form == "fails"))
+    c.assert_kept("working folders unreadable")
+
+
+def test_a_warning_from_lsof_is_not_a_fault(closing):
+    closing.working_folders("/", before="echo 'Output information may be incomplete.' >&2\n")
+    closing.assert_removed()
+
+
+def test_pushed_work_without_a_pull_request_does_not_close_a_row(closing):
+    c = closing
+    c.patch.delenv("GH_MERGED")
+    run_git(c.tree, "push", "-q", "origin", "row-one")
+    c.assert_kept("no merged pull request")
+
+
+@pytest.mark.parametrize("form, reason", [
+    ("open", "open PR #7"), ("closed", "abandonment_missing"), ("two", "gh unavailable"),
+    ("fails", "gh unavailable"), ("later-commit", "unpushed commits"), ("ancestor", None),
+])
+def test_only_one_merged_pull_request_that_holds_head_passes(closing, form, reason):
+    c = closing
+    head = run_git(c.tree, "rev-parse", "HEAD")
+    if form == "open":
+        c.patch.setenv("GH_OPEN", "7")
+    elif form == "closed":
+        c.merged(head, "CLOSED")
+        run_git(c.tree, "push", "-q", "origin", "row-one")
+    elif form == "two":
+        row = {"number": 1, "headRefOid": head, "headRefName": "row-one", "state": "MERGED"}
+        (c.base / "bin" / "gh").write_text(
+            "#!/usr/bin/env python3\nimport json, sys\n"
+            f"print(json.dumps([] if 'open' in sys.argv else [{row!r}, {row!r}]))\n", encoding="utf-8")
+    elif form == "fails":
+        c.patch.setenv("GH_FAIL", "1")
+    else:
+        run_git(c.tree, "commit", "-q", "--allow-empty", "-m", "later")
+        if form == "ancestor":
+            c.merged(run_git(c.tree, "rev-parse", "HEAD"))
+            run_git(c.tree, "reset", "-q", "--soft", "HEAD~1")
+    if reason:
+        c.assert_kept(reason)
+    else:
+        c.assert_removed()
+
+
+def test_a_replace_ref_cannot_make_head_look_merged(closing):
+    c = closing
+    head = run_git(c.tree, "rev-parse", "HEAD")
+    final = run_git(c.repo, "commit-tree", "-p", "origin/main", "-m", "final", "origin/main^{tree}")
+    run_git(c.repo, "replace", "--graft", final, head)
+    run_git(c.repo, "merge-base", "--is-ancestor", head, final)
+    c.merged(final)
+    c.assert_kept("unpushed commits")
+    assert "GIT_NO_REPLACE_OBJECTS" not in os.environ
+
+
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_GRAFT_FILE", "GH_REPO"])
+def test_a_variable_that_selects_a_repository_keeps_every_tree(closing, name):
+    closing.patch.setenv(name, "elsewhere")
+    result = closing.close()
+    closing.patch.delenv(name)
+    closing.assert_kept("repository-selecting environment", result)
+
+
+@pytest.mark.parametrize("status", ["open", "claimed", "blocked"])
+def test_a_row_that_is_not_closed_is_kept(closing, status):
+    # The older item name is read first, so its status decides.
+    closing.item("rm-ROW1", status)
+    closing.assert_kept("row open")
+
+
+@pytest.mark.parametrize("form", ["unset", "missing", "not-a-database", "slow"])
+def test_an_unreadable_ledger_keeps_the_tree(closing, form):
+    c = closing
+    if form == "unset":
+        c.patch.delenv("LEDGER_DB")
+    elif form == "missing":
+        c.patch.setenv("LEDGER_DB", str(c.base / "nowhere.db"))
+    elif form == "not-a-database":
+        c.db.write_text("not a database\n", encoding="utf-8")
+    else:
+        c.patch.setattr(c.sweep, "LEDGER_READ_SECONDS", 0.001)
+    c.assert_kept("ledger unreadable")
+    assert not (c.base / "nowhere.db").exists()
+
+
+def test_a_row_with_no_ledger_item_is_kept(closing):
+    c = closing
+    other = c.add_tree("ROW2", "row-two")
+    assert c.record("ROW2", other)[0] == 0
+    assert c.close(row="ROW2") == (0, f"kept {other}: ledger unknown\n", "")
+    assert other.is_dir()
+
+
+def test_the_removal_is_gits_own_non_force_command_and_its_refusal_is_reported(closing):
+    """The stub guard accepts a tree git itself refuses, so git's rule is what keeps it."""
+    c = closing
+    (c.tree / "note.txt").write_text("unsaved\n", encoding="utf-8")
+    calls, real = [], subprocess.run
+
+    def spy(command, *args, **kwargs):
+        calls.append((list(command), kwargs.get("cwd")))
+        return real(command, *args, **kwargs)
+
+    c.patch.setattr(c.sweep.subprocess, "run", spy)
+    code, out, _ = c.close()
+    assert code == 0
+    assert out.startswith(f"kept {c.tree}: git refused: fatal: "), out
+    assert (c.tree / "note.txt").is_file()
+    removals = [call for call in calls if "remove" in call[0]]
+    assert removals == [(["git", "-C", str(c.repo), "worktree", "remove", str(c.tree)], str(c.scratch))]
+
+
+@pytest.mark.parametrize("form", ["commit", "switched", "moved"])
+def test_a_tree_that_changes_while_the_guard_runs_is_kept(closing, form):
+    c = closing
+    away = c.scratch / "away"
+    if form == "commit":
+        c.act(f"git -C '{c.tree}' commit -q --allow-empty -m later\n")
+    elif form == "switched":
+        # Same HEAD, so only the branch can tell.
+        c.act(f"git -C '{c.tree}' switch -q -c other\n")
+    else:
+        c.act(f"/bin/mv '{c.tree}' '{away}'\n")
+    code, out, err = c.close()
+    assert (code, out, err) == (0, f"kept {c.tree}: identity changed\n", "")
+    assert ((away if form == "moved" else c.tree) / "row-one.txt").is_file()
+
+
+def test_a_launch_noted_while_the_guard_runs_keeps_the_tree(closing):
+    c = closing
+    c.act(f"printf 'token\\tROW1\\tbuild\\t1\\tmodel\\n' > '{c.scratch}/lane-launches.tsv'\n")
+    c.assert_kept("live lane: build r1")
+
+
+def test_a_row_reopened_while_the_guard_runs_keeps_the_tree(closing):
+    c = closing
+    c.act(f"cd '{ROOT}/skills/_lib' && LEDGER_HARNESS=pytest LEDGER_AGENT=tester PYTHONDONTWRITEBYTECODE=1 "
+          f"'{sys.executable}' -m ledger --db '{c.db}' state ROW1 --status open > /dev/null\n")
+    c.assert_kept("row open")
+
+
+def test_a_process_that_enters_the_tree_while_the_guard_runs_keeps_it(closing):
+    c = closing
+    entered, seen = c.folder_lines(str(c.tree)), c.base / "asked-once"
+    c.working_folders("/", before=f"if [ -e '{seen}' ]; then printf '{entered}'; exit 0; fi\n: > '{seen}'\n")
+    c.assert_kept("a process is working in the tree")
+
+
+def test_an_ignored_file_written_during_the_last_recheck_keeps_the_tree(closing):
+    """HEAD is the last thing read again, so only a listing after it can tell."""
+    c = closing
+    c.ignore("draft.txt")
+    draft = c.tree / "draft.txt"
+    # One read of HEAD before the guard, one after it; identity reads git too.
+    real, heads = c.sweep.close_read, []
+
+    def reading(path, *args):
+        result = real(path, *args)
+        if args[-1] == "HEAD":
+            heads.append(path)
+            if len(heads) == 2:
+                draft.write_text("unsaved\n", encoding="utf-8")
+        return result
+
+    c.patch.setattr(c.sweep, "close_read", reading)
+    c.assert_kept(FILES_CHANGED)
+    assert draft.read_text(encoding="utf-8") == "unsaved\n"
+
+
+@pytest.mark.parametrize("when", ["before-the-guard", "after-the-guard"])
+@pytest.mark.parametrize("form", ["status", "stderr"])
+def test_a_listing_git_could_not_finish_keeps_the_tree(closing, form, when):
+    c = closing
+    real, listings = c.sweep.close_git, []
+
+    def failing(path, *args):
+        result = real(path, *args)
+        if "ls-files" in args:
+            listings.append(path)
+            if len(listings) == (1 if when == "before-the-guard" else 2):
+                setattr(result, *{"status": ("returncode", 1), "stderr": ("stderr", "warning: x\n")}[form])
+        return result
+
+    c.patch.setattr(c.sweep, "close_git", failing)
+    c.assert_kept(FILES_CHANGED)
+    assert (c.guard.parent / "environment").exists() == (when == "after-the-guard")
+
+
+@pytest.mark.parametrize("form", ["nothing", "folder-left", "still-listed"])
+def test_a_removal_git_reports_but_did_not_do_is_not_called_removed(closing, form):
+    c = closing
+    real = subprocess.run
+
+    def pretend(command, *args, **kwargs):
+        if "remove" not in command:
+            return real(command, *args, **kwargs)
+        if form == "folder-left":
+            real(command, *args, **kwargs)
+            c.tree.mkdir()
+        elif form == "still-listed":
+            c.tree.rename(c.scratch / "away")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    c.patch.setattr(c.sweep.subprocess, "run", pretend)
+    assert c.close() == (0, f"kept {c.tree}: removal unverified\n", "")
+    assert c.tree.exists() == (form != "still-listed")
+    listed = run_git(c.repo, "worktree", "list", "--porcelain")
+    assert (str(c.tree) in listed) == (form != "folder-left")
+
+
+def test_dry_run_makes_every_check_and_removes_and_logs_nothing(closing):
+    c = closing
+    assert c.close("--dry-run") == (0, f"would remove {c.tree}\n", "")
+    assert c.tree.is_dir()
+    assert not (c.scratch / "cleanup.log").exists()
+    assert c.asked("registry")
+    c.answer('{"decision":"deny","reason":"unsafe_worktree_remove"}\n')
+    c.assert_kept("cleanup guard deny: unsafe_worktree_remove", c.close("--dry-run"))
+
+
+def test_a_rerun_after_the_removal_reports_the_tree_gone(closing):
+    c = closing
+    c.assert_removed()
+    assert c.close() == (0, f"gone {c.tree}\n", "")
+    log = (c.scratch / "cleanup.log").read_text(encoding="utf-8").splitlines()
+    assert [line.split(" ", 1)[1] for line in log] == [
+        f"worktree-sweep close removed {c.tree}", f"worktree-sweep close gone {c.tree}"]
+
+
+def test_a_spent_budget_starts_no_tree_and_a_second_run_finishes(closing):
+    c = closing
+    assert c.close("--budget-seconds", "0") == (3, "deferred 1\n", "")
+    assert c.tree.is_dir()
+    c.assert_removed()
+
+
+def test_record_root_writes_one_private_row_and_a_private_nonce(closing):
+    c = closing
+    row = c.fields()
+    assert c.roots.read_text(encoding="utf-8").startswith(ROW_ROOTS_HEADER)
+    assert (row["row"], row["path"], row["repo"], row["branch"], row["ino"]) == (
+        "ROW1", str(c.tree), str(c.repo), "row-one", str(c.tree.stat().st_ino))
+    nonce = Path(run_git(c.tree, "rev-parse", "--absolute-git-dir")) / "harness-root-nonce"
+    assert nonce.read_text(encoding="utf-8") == row["nonce"] + "\n"
+    for path in (c.roots, c.scratch / "row-roots.lock", nonce):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    before = c.roots.read_bytes()
+    assert c.record() == (0, "exists\n", "")
+    code, out, err = c.record("ROW9")
+    assert (code, out) == (2, "")
+    assert "row_root_other_row" in err
+    assert c.roots.read_bytes() == before
+
+
+def test_record_root_names_the_primary_clone(unrecorded):
+    c = unrecorded
+    assert c.record(repo=c.case["worktree"]) == (0, "recorded\n", "")
+    assert c.fields()["repo"] == str(c.repo)
+    c.assert_removed()
+
+
+def test_record_root_refuses_what_is_not_a_primary_clones_linked_tree(unrecorded):
+    c = unrecorded
+    plain = c.scratch / "ROW2"
+    plain.mkdir()
+    assert c.record("ROW2", plain)[0] == 2
+    assert c.record("ROW2", c.repo)[0] == 2
+    bare_tree = c.scratch / "ROW4"
+    run_git(c.case["remote"], "worktree", "add", "-q", "-b", "bare", str(bare_tree), "main")
+    code, _, err = c.record("ROW4", bare_tree, c.case["remote"])
+    assert code == 2
+    assert "row_root_repo_unsupported" in err
+    assert not c.roots.exists()
+
+
+@pytest.mark.parametrize("form, reason", [
+    ("row", "row id is malformed"), ("environment", "repository-selecting environment"),
+    ("detached", "worktree HEAD is detached"),
+], ids=["row", "environment", "detached"])
+def test_record_root_refuses_a_call_it_cannot_trust(unrecorded, form, reason):
+    c = unrecorded
+    if form == "environment":
+        c.patch.setenv("GH_REPO", "elsewhere")
+    elif form == "detached":
+        run_git(c.tree, "switch", "-q", "--detach")
+    code, out, err = c.record("ROW 1" if form == "row" else "ROW1")
+    assert (code, out) == (2, "")
+    assert reason in err
+    assert not c.roots.exists()
+
+
+def test_close_refuses_a_malformed_row_or_budget(closing):
+    c = closing
+    code, out, err = c.close(row="ROW 1")
+    assert (code, out) == (2, "")
+    assert "row id is malformed" in err
+    with pytest.raises(SystemExit) as stopped:
+        c.close("--budget-seconds", "1.5")
+    assert stopped.value.code == 2
+    assert "must be a whole number of seconds" in c.capture.readouterr().err
+    assert c.tree.is_dir()
+
+
+def test_record_root_replaces_the_row_of_a_tree_made_again(closing):
+    c = closing
+    first = c.fields()
+    run_git(c.repo, "worktree", "remove", str(c.tree))
+    run_git(c.repo, "worktree", "add", "-q", str(c.tree), "row-one")
+    assert c.record() == (0, "replaced\n", "")
+    assert len(c.roots.read_text(encoding="utf-8").splitlines()) == 2
+    assert c.fields()["nonce"] != first["nonce"]
+    c.assert_removed()
+
+
+def test_every_writer_waits_on_the_sidecar_never_on_the_record(closing):
+    """The record is replaced by rename, so only the sidecar can hold a writer."""
+    c = closing
+    other = c.add_tree("ROW2", "row-two")
+    before = c.roots.read_bytes()
+    c.patch.setattr(c.sweep, "LOCK_TIMEOUT_SECONDS", 0.1)
+    lock = c.scratch / "row-roots.lock"
+    inode = lock.stat().st_ino
+    with lock.open("rb") as held:
+        c.sweep.fcntl.flock(held, c.sweep.fcntl.LOCK_EX)
+        for code, out, err in (c.record("ROW2", other), c.close()):
+            assert (code, out) == (2, "")
+            assert err.endswith("lock busy\n"), err
+    assert c.roots.read_bytes() == before
+    assert c.record("ROW2", other) == (0, "recorded\n", "")
+    assert [c.fields(n)["row"] for n in (1, 2)] == ["ROW1", "ROW2"]
+    assert lock.stat().st_ino == inode
+
+
+def test_concurrent_record_roots_lose_no_row(unrecorded):
+    c = unrecorded
+    trees = {f"ROW{n}": c.add_tree(f"ROW{n}", f"branch-{n}") for n in range(2, 7)}
+    driver = c.base / "driver.py"
+    driver.write_text(
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('sweep', sys.argv[1])\n"
+        "sweep = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(sweep)\n"
+        "sweep.harness_temp_roots = lambda: ()\n"
+        "raise SystemExit(sweep.main(sys.argv[2:]))\n", encoding="utf-8")
+    procs = [subprocess.Popen(
+        [sys.executable, str(driver), str(SWEEP), "record-root", "--scratch", str(c.scratch),
+         "--row", row, "--repo", str(c.repo), "--path", str(tree)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for row, tree in trees.items()]
+    said = [(proc.communicate(timeout=60), proc.returncode) for proc in procs]
+    assert all(result == (("recorded\n", ""), 0) for result in said), said
+    lines = c.roots.read_text(encoding="utf-8").splitlines()[1:]
+    assert sorted(line.split("\t")[0] for line in lines) == sorted(trees)
+
+
+def test_report_counts_the_creation_record_as_metadata(closing):
+    c = closing
+    folder = registry_metadata_folder(c.base)
+    for name in ("row-roots.tsv", "row-roots.lock"):
+        shutil.copy2(c.scratch / name, folder / name)
+    result = invoke(c.case, "report", "--root", str(folder))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "row-roots" not in result.stdout
+    assert "incomplete:" not in result.stdout

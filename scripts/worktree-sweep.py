@@ -12,7 +12,8 @@ successor (see ``require_acceptance``) and refuses before opening either
 registry otherwise. ``reconcile-gone`` and transfer
 with ``--volume-proof`` discharge only verified absent, unregistered paths.
 These are metadata transitions, never authority to remove a tree. ``plan``
-prints commands for separate execution and never changes ownership.
+prints commands for separate execution and never changes ownership. Only
+``close`` and ``reconcile``, below, remove a tree.
 ``record-lane-scratch`` writes only the seat's own ``lane-scratches.tsv``
 beside its registry (see ``record_lane_scratch``); it never writes the
 registry.
@@ -28,6 +29,23 @@ registry, so the row stays until reconciliation.
 reserves one attempt; ONLY the owner issues the literal Git call, immediately
 while users remain quiescent. ``finish-remove`` records that result and
 independently checks both absences. No lock excludes external editors.
+``close`` and ``reconcile`` are the one exception to that owner rule.
+
+``record-root`` writes the dispatcher's own creation record,
+``<scratch>/row-roots.tsv``, for a tree it has just created, and a nonce in the
+tree's admin folder. ``close --row ID`` and ``reconcile`` (every row) take
+candidates from that record alone. They remove a tree, with git's own non-force
+command, only when its path, identity, repository and branch match the record,
+no lane or process is using it, its ledger item reads closed, its one pull
+request is merged and holds HEAD, and the installed rails guard accepts that
+exact command through a private one-row registry. The checks that can change
+meanwhile are made again after the guard accepts, and last of all the tree must
+hold the same untracked and ignored files as before the guard ran. Any other
+tree is kept, with the reason on its line; nothing is retried and nothing is
+asked. ``--dry-run`` makes every check and removes nothing. Exit 2 means a
+refusal before any tree is judged (an invalid root or a malformed record), or
+an error that stopped the run part way, when the lines already printed stand;
+3 means the time budget ran out.
 
 Context input (v1): volume {root,id}, repository, branch, purpose,
 review_id, pr, coverage, consumers. The private owner descriptor is an
@@ -45,7 +63,7 @@ means incomplete. Byte totals exclude unknown sizes and symbolic links.
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import defaultdict, namedtuple
 from contextlib import ExitStack, contextmanager
 import datetime as dt
 import fcntl
@@ -2044,7 +2062,8 @@ def report_inputs(roots, errors):
     """Keep maximal artifact subtrees, not every file in a handback."""
     metadata = {REGISTRY_BASENAME, INHERITED_ROOTS_BASENAME, "cleanup.log",
                 LANE_ROOTS_BASENAME, LIFECYCLE_BASENAME, JOURNAL, OUTCOMES,
-                REMOVALS, RESERVATION, LANE_SCRATCHES_BASENAME}
+                REMOVALS, RESERVATION, LANE_SCRATCHES_BASENAME,
+                ROW_ROOTS_BASENAME, ROW_ROOTS_LOCK_BASENAME}
     records, trees, children = set(), set(), {}
     pending = list(roots)
     while pending:
@@ -2084,7 +2103,8 @@ def report_records(records, errors):
     complete = True
     for file in sorted(records):
         if file.name in (LIFECYCLE_BASENAME, JOURNAL, OUTCOMES, REMOVALS,
-                         RESERVATION, LANE_SCRATCHES_BASENAME):
+                         RESERVATION, LANE_SCRATCHES_BASENAME,
+                         ROW_ROOTS_BASENAME, ROW_ROOTS_LOCK_BASENAME):
             continue
         before = len(errors)
         registry_rows = []
@@ -2981,6 +3001,545 @@ def recover_attempt(store, proof, attempt=None, result=None):
     return int(bool(rows) or state != "removed")
 
 
+# --- record-root, close and reconcile ---------------------------------------
+#
+# The one place this module removes a tree. Ownership rests on the creation
+# record, the path shape, the identity stamp and the closed row. The guard
+# reads a registry row this code wrote, so its acceptance is a check of the
+# command, the binding and the tree's contents, never a proof of ownership.
+
+ROW_ROOTS_BASENAME = "row-roots.tsv"
+ROW_ROOTS_LOCK_BASENAME = "row-roots.lock"
+ROW_ROOTS_HEADER = "row\tpath\trepo\tbranch\tino\tnonce\tcreated_at"
+ROOT_NONCE_BASENAME = "harness-root-nonce"
+LAUNCHES_BASENAME = "lane-launches.tsv"
+CLOSE_SEAT = "harness-close"
+RAILS_PLUGIN = "rails@harness-core"
+GUARD_ACCEPTED = '{"decision":"no_opinion","reason":"accepted"}'
+ROW_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
+ROOT_INO = re.compile(r"\A[1-9][0-9]*\Z")
+ROOT_NONCE = re.compile(r"\A[0-9a-f]{32}\Z")
+CLOSE_BUDGET_SECONDS = 60
+LSOF_SECONDS = 5.0
+PS_SECONDS = 5.0
+LEDGER_READ_SECONDS = 10.0
+# The variables the guard refuses, the two that rewrite ancestry, and gh's own.
+SELECTING_ENVIRONMENT = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GH_REPO",
+)
+LEDGER_LIB = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "skills", "_lib"
+)
+# The ledger's own query verb, with its writable open replaced by the ledger's
+# read-only one, so this read can neither create nor migrate a database.
+LEDGER_READ = """\
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+from ledger import cli
+from ledger.store import open_ledger_readonly
+from ledger.verbs import query
+query.open_db = lambda ctx, *, write: open_ledger_readonly(ctx.db)
+raise SystemExit(cli.main(sys.argv[1:]))
+"""
+
+RowRoot = namedtuple("RowRoot", ROW_ROOTS_HEADER.split("\t"))
+
+
+def without_git_environment():
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def close_git(path, *args):
+    env = without_git_environment()
+    env.update(LC_ALL="C", GIT_NO_REPLACE_OBJECTS="1")
+    return subprocess.run(["git", "-C", path, *args], env=env, capture_output=True, text=True,
+                          errors="surrogateescape", check=False, timeout=GIT_REMOTE_TIMEOUT_SECONDS)
+
+
+def close_read(path, *args):
+    result = close_git(path, *args)
+    if result.returncode != 0:
+        raise ProbeFailed("git state unavailable")
+    return result.stdout.removesuffix("\n")
+
+
+def git_folder(path, which):
+    return os.path.realpath(close_read(path, "rev-parse", "--path-format=absolute", which))
+
+
+def checked_out_branch(path):
+    """The branch checked out at ``path``, or ``None`` when HEAD is detached."""
+    result = close_git(path, "symbolic-ref", "--quiet", "HEAD")
+    if result.returncode == 1:
+        return None
+    ref = result.stdout.removesuffix("\n")
+    if result.returncode != 0 or not ref.startswith("refs/heads/"):
+        raise ProbeFailed("git state unavailable")
+    return ref.removeprefix("refs/heads/")
+
+
+def harness_temp_roots():
+    roots = {"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
+    if os.environ.get("TMPDIR"):
+        roots.add(os.path.realpath(os.environ["TMPDIR"]))
+    return roots
+
+
+def harness_root(value):
+    """The declared root as an absolute path, or a refusal of the whole run."""
+    root = os.path.abspath(field(value, "scratch"))
+    reason = None
+    if root.startswith("//") or os.path.realpath(root) != root or not os.path.isdir(root):
+        reason = "not a real directory, or reached through a symlink"
+    elif under(os.path.realpath(os.path.expanduser("~")), root):
+        reason = "at or above the home folder"
+    elif any(under(root, temp) for temp in harness_temp_roots()):
+        reason = "at or under a temp root"
+    else:
+        found = close_git(root, "rev-parse", "--git-dir")
+        if found.returncode == 0 or "not a git repository" not in found.stderr:
+            reason = "inside a git repository, or git could not say"
+    if reason:
+        raise Refused(f"worktree_sweep_root_invalid: {root}: {reason}")
+    return root
+
+
+def trusted_text(path):
+    """The text of this user's private 0600 regular file; anything else refuses."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(descriptor)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600, f"{path}: not a private regular file")
+        return read_descriptor(descriptor, str(path))
+    finally:
+        os.close(descriptor)
+
+
+def parse_row_roots(text):
+    """The creation record, or a refusal of the whole file.
+
+    The header, then one line per tree: ``row``, ``path``, ``repo`` (the
+    primary clone), ``branch``, ``ino`` (decimal), ``nonce`` (32 lowercase hex)
+    and ``created_at`` (UTC ``YYYY-MM-DDTHH:MM:SSZ``), all non-empty and
+    separated by single tabs. Every line ends in a newline and no path appears
+    twice. A path of another shape is well formed here; ``close`` keeps it.
+    """
+    lines = text.split("\n")
+    if lines[0] != ROW_ROOTS_HEADER or lines[-1] != "":
+        raise Refused("row_roots_malformed: header or last line")
+    items, seen = [], set()
+    for number, line in enumerate(lines[1:-1], start=2):
+        parts = line.split("\t")
+        if len(parts) != len(RowRoot._fields) or not all(parts) or "\r" in line or "\0" in line:
+            raise Refused(f"row_roots_malformed: line {number}: fields")
+        item = RowRoot(*parts)
+        if (not ROW_ID.fullmatch(item.row) or not os.path.isabs(item.path)
+                or not os.path.isabs(item.repo) or not ROOT_INO.fullmatch(item.ino)
+                or not ROOT_NONCE.fullmatch(item.nonce) or not STAMP.fullmatch(item.created_at)):
+            raise Refused(f"row_roots_malformed: line {number}: value")
+        if item.path in seen:
+            raise Refused(f"row_roots_malformed: line {number}: duplicate path")
+        seen.add(item.path)
+        items.append(item)
+    return items
+
+
+@contextmanager
+def row_roots_locked(scratch, operation):
+    """Hold the sidecar lock. The record is replaced by rename, so a lock on
+    the record itself would not stop a writer waiting on the old file."""
+    lock = os.path.join(scratch, ROW_ROOTS_LOCK_BASENAME)
+    name = f"row-roots lock {lock}"
+    descriptor = open_metadata(lock, name)
+    try:
+        lock_registry(descriptor, operation, name)
+        yield os.path.join(scratch, ROW_ROOTS_BASENAME)
+    finally:
+        os.close(descriptor)
+
+
+def load_row_roots(scratch):
+    # The record is never removed, so its absence means nothing was recorded.
+    if path_missing(os.path.join(scratch, ROW_ROOTS_BASENAME)):
+        return []
+    with row_roots_locked(scratch, fcntl.LOCK_SH) as record_path:
+        return parse_row_roots(trusted_text(record_path))
+
+
+def identity_changed(item):
+    """True unless the tree is the one recorded.
+
+    The nonce lives in the tree's admin folder, which git deletes with the
+    tree, so a tree added again at the same path never matches. Neither value
+    depends on how the volume is mounted.
+    """
+    try:
+        nonce = os.path.join(git_folder(item.path, "--git-dir"), ROOT_NONCE_BASENAME)
+        return (str(os.lstat(item.path).st_ino) != item.ino
+                or trusted_text(nonce) != item.nonce + "\n")
+    except (OSError, ValueError, ProbeFailed, subprocess.SubprocessError):
+        return True
+
+
+def record_root(args):
+    """Record one tree its dispatcher just created. The record removes nothing."""
+    scratch = harness_root(args.scratch)
+    if any(name in os.environ for name in SELECTING_ENVIRONMENT):
+        raise Refused("repository-selecting environment")
+    row = args.row
+    if not ROW_ID.fullmatch(row):
+        raise Refused("row id is malformed")
+    repo = absolute_real(args.repo, "repo")
+    path = absolute_real(args.path, "path")
+    if not is_linked_worktree(repo, path):
+        raise Refused("worktree path is not a linked worktree of repo")
+    common = git_folder(path, "--git-common-dir")
+    if os.path.basename(common) != ".git":
+        raise Refused(f"row_root_repo_unsupported: {common} is not a primary clone's .git")
+    branch = checked_out_branch(path)
+    if branch is None:
+        raise Refused("worktree HEAD is detached")
+    with row_roots_locked(scratch, fcntl.LOCK_EX) as record_path:
+        items = [] if path_missing(record_path) else parse_row_roots(trusted_text(record_path))
+        prior = next((item for item in items if item.path == path), None)
+        if prior and not identity_changed(prior):
+            if prior.row != row:
+                raise Refused(f"row_root_other_row: {path} is recorded for {prior.row}")
+            print("exists", flush=True)
+            return 0
+        item = RowRoot(row, path, os.path.dirname(common), branch, str(os.lstat(path).st_ino),
+                       os.urandom(16).hex(),
+                       dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        # Nonce first: a stop between the two writes leaves a tree no record
+        # row matches, which is kept, and a rerun records it afresh.
+        publish_private(Path(git_folder(path, "--git-dir")) / ROOT_NONCE_BASENAME,
+                        (item.nonce + "\n").encode())
+        text = "".join("\t".join(line) + "\n" for line in
+                       [ROW_ROOTS_HEADER.split("\t"), *(i for i in items if i.path != path), item])
+        parse_row_roots(text)
+        publish_private(Path(record_path), text.encode())
+    print("replaced" if prior else "recorded", flush=True)
+    return 0
+
+
+def repository_reason(item):
+    if (not is_linked_worktree(item.repo, item.path)
+            or os.path.realpath(os.path.join(item.repo, ".git"))
+            != git_folder(item.path, "--git-common-dir")):
+        return "not a linked worktree of the recorded repository"
+    branch = checked_out_branch(item.path)
+    if branch is None:
+        return "detached HEAD"
+    return None if branch == item.branch else "branch changed"
+
+
+def launch_reason(scratch, row):
+    """Keep the tree while any launch of ``row`` has no done file.
+
+    ``lane-launches.tsv`` holds ``token``, ``id``, ``kind``, ``round`` and
+    ``model`` per line, tab separated. A line of another form keeps the tree.
+    """
+    path = os.path.join(scratch, LAUNCHES_BASENAME)
+    if path_missing(path):
+        return None
+    text = read_private_text(path)
+    if text is None or (text and not text.endswith("\n")):
+        return "launch record unreadable"
+    for line in text.split("\n")[:-1]:
+        parts = line.split("\t")
+        if len(parts) != 5 or not ROW_KIND.fullmatch(parts[2]) or not ROW_ID.fullmatch(parts[3]):
+            return "launch record malformed"
+        if parts[1] != row:
+            continue
+        done = f"{row}-{parts[2]}-r{parts[3]}.done"
+        if not any(regular_file(os.path.join(folder, done))
+                   for folder in (os.path.join(scratch, row), scratch)):
+            return f"live lane: {parts[2]} r{parts[3]}"
+    return None
+
+
+def regular_file(path):
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def required_processes():
+    """The processes a complete listing must hold: this one and its ancestors.
+
+    A restricted session is shown only part of the process table, and lsof
+    still succeeds. An ancestor of another user is skipped, since lsof need not
+    show it, and the walk goes on above it. Raises when the chain is not whole.
+    """
+    listing = subprocess.run([shutil.which("ps") or "ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "uid="],
+                             capture_output=True, text=True, check=True, timeout=PS_SECONDS)
+    parents = {}
+    for line in listing.stdout.splitlines():
+        pid, parent, owner = map(int, line.split())
+        parents[pid] = parent, owner
+    pid = os.getpid()
+    required = {pid}
+    while pid:
+        # Taken out as it is read, so a chain that loops is not whole either.
+        parent, owner = parents.pop(pid)
+        if owner == os.geteuid():
+            required.add(pid)
+        pid = parent
+    return required
+
+
+def process_reason(path):
+    """Keep the tree unless lsof lists working folders and none is in it.
+
+    The listing must hold every process ``required_processes`` names.
+    """
+    unknown = "working folders unreadable"
+    lsof = shutil.which("lsof")
+    # lsof escapes other characters, so such a path could not be matched.
+    if lsof is None or not path.isascii() or not path.isprintable():
+        return unknown
+    try:
+        required = required_processes()
+        result = subprocess.run([lsof, "-a", "-d", "cwd", "-Fn"], capture_output=True, text=True,
+                                errors="replace", check=False, timeout=LSOF_SECONDS)
+        names, listed, pid = [], set(), None
+        for line in result.stdout.splitlines():
+            if line.startswith("p"):
+                pid = int(line[1:])
+            elif line.startswith("n"):
+                names.append(line[1:])
+                listed.add(pid)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return unknown
+    # lsof's stderr is no fault: an unreachable mount makes it warn on every run.
+    if result.returncode != 0 or not required <= listed:
+        return unknown
+    # A name may carry a trailing note after a space.
+    if any(name == path or name.startswith((path + "/", path + " ")) for name in names):
+        return "a process is working in the tree"
+    return None
+
+
+def ledger_reason(row):
+    """Keep the tree unless the row's ledger item reads exactly ``closed``."""
+    database = os.environ.get("LEDGER_DB")
+    if not database:
+        return "ledger unreadable"
+    for name in (f"rm-{row}", row):
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-c", LEDGER_READ, LEDGER_LIB, "--json",
+                 f"--db={database}", "query", f"--item={name}"],
+                capture_output=True, text=True, check=False, timeout=LEDGER_READ_SECONDS)
+            reply = strict_json(result.stdout)
+            if result.returncode == 1 and reply["ok"] is False and reply["error"]["code"] == "empty":
+                continue
+            (item,) = reply["data"]["items"]
+            require(result.returncode == 0 and reply["ok"] is True and item["item_id"] == name
+                    and isinstance(item["status"], str))
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            return "ledger unreadable"
+        return None if item["status"] == "closed" else "row open"
+    return "ledger unknown"
+
+
+def merged_reason(item):
+    """Keep the tree unless its one pull request is merged and holds HEAD.
+
+    ``policy_reason`` also passes a branch with no pull request whose HEAD a
+    remote holds; it sets ``remote`` in the evidence only on that path, and
+    pushed work alone does not close a row.
+    """
+    evidence = {}
+    reason = policy_reason(item.repo, item.path, None, evidence)
+    return "no merged pull request" if reason is None and "remote" in evidence else reason
+
+
+def rails_guard():
+    """The installed rails plugin's guard, or ``None`` when it is not certain.
+
+    There is no fallback, and no environment variable names another guard.
+    """
+    plugins = os.path.join(os.path.expanduser("~"), ".claude", "plugins")
+    try:
+        record = strict_json(read_private_text(os.path.join(plugins, "installed_plugins.json")) or "")
+        (entry,) = record["plugins"][RAILS_PLUGIN]
+        guard = os.path.join(entry["installPath"], "hooks", "destructive-command-guard.sh")
+    except (ValueError, TypeError, KeyError):
+        return None
+    return guard if os.path.isabs(guard) and regular_file(guard) else None
+
+
+def close_guard_reason(scratch, item):
+    """Ask the guard about the exact command, through a private one-row registry.
+
+    A registry folder left by a hard stop grants nothing: no process holds its
+    path in its environment.
+    """
+    guard = rails_guard()
+    if guard is None:
+        return "cleanup guard absent: the rails plugin's guard is not resolvable"
+    unavailable = "cleanup guard unavailable"
+    command = shlex.join(("git", "-C", item.repo, "worktree", "remove", item.path))
+    row = (item.repo, item.path, "worktree", CLOSE_SEAT, item.row, item.created_at)
+    folder = tempfile.mkdtemp(prefix=".harness-close-", dir=scratch)
+    registry = os.path.join(folder, REGISTRY_BASENAME)
+    try:
+        descriptor = os.open(registry, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(descriptor, 0o600)
+            append_block(descriptor, (HEADER + "\n" + "\t".join(row) + "\n").encode(), registry)
+        finally:
+            os.close(descriptor)
+        env = without_git_environment()
+        env.pop("LANE_ROOTS_REGISTRY", None)
+        env.update(CLEANUP_ITEMS_REGISTRY=registry, CLEANUP_SEAT=CLOSE_SEAT)
+        # As the plugin starts it: the installed file is not executable.
+        result = subprocess.run(
+            ["/usr/bin/env", "-u", "BASH_ENV", "-u", "ENV", "/bin/bash", "--noprofile", "--norc",
+             "-p", guard, "--policy"],
+            input=json.dumps({"cwd": scratch, "command": command}), env=env, cwd=scratch,
+            capture_output=True, text=True, check=False, timeout=GUARD_TIMEOUT_SECONDS)
+        if result.returncode != 0:
+            return unavailable
+        # The guard notes every denial on stderr; beside an accept it is a fault.
+        if result.stdout.removesuffix("\n") == GUARD_ACCEPTED:
+            return unavailable if result.stderr else None
+        verdict = strict_json(result.stdout)
+        return f"cleanup guard {verdict['decision']}: {verdict['reason']}"
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return unavailable
+    finally:
+        for discard, target in ((os.unlink, registry), (os.rmdir, folder)):
+            try:
+                discard(target)
+            except OSError:
+                pass
+
+
+def other_files(path):
+    """Every untracked and ignored file, or ``None`` when git could not list all."""
+    result = close_git(path, "-c", "core.fsmonitor=false", "ls-files", "--others", "-z")
+    # Git exits 0 past a folder it cannot open, and says so on stderr only.
+    return None if result.returncode != 0 or result.stderr else result.stdout
+
+
+def keep_reason(scratch, item):
+    """The first reason to keep the tree, or ``None`` when every check passed."""
+    if any(name in os.environ for name in SELECTING_ENVIRONMENT):
+        return "repository-selecting environment"
+    if any(under(item.path, temp) for temp in harness_temp_roots()):
+        return "temp root"
+    if identity_changed(item):
+        return "identity changed"
+    reason = repository_reason(item)
+    if reason:
+        return reason
+    head = close_read(item.path, "rev-parse", "--verify", "HEAD")
+    reason = (launch_reason(scratch, item.row) or process_reason(item.path)
+              or ledger_reason(item.row) or merged_reason(item))
+    if reason:
+        return reason
+    files_changed = "untracked or ignored files changed, or could not be listed"
+    files = other_files(item.path)
+    if files is None:
+        return files_changed
+    # The verdict is about the tree as it stood, so what can change is read again.
+    reason = (close_guard_reason(scratch, item) or launch_reason(scratch, item.row)
+              or ledger_reason(item.row) or process_reason(item.path))
+    if reason:
+        return reason
+    if (identity_changed(item) or checked_out_branch(item.path) != item.branch
+            or close_read(item.path, "rev-parse", "--verify", "HEAD") != head):
+        return "identity changed"
+    # Last, because git's removal deletes ignored files without a word.
+    return None if other_files(item.path) == files else files_changed
+
+
+def remove_tree(scratch, item):
+    """Git's own non-force removal, run once, then checked. The branch stays.
+
+    It has no time limit: stopping git part way would leave half a tree.
+    """
+    result = subprocess.run(
+        ["git", "-C", item.repo, "worktree", "remove", item.path], cwd=scratch,
+        env=without_git_environment(), capture_output=True, text=True, errors="replace", check=False)
+    if result.returncode != 0:
+        said = result.stderr.strip().splitlines()
+        return f"git refused: {said[0] if said else f'exit {result.returncode}'}"
+    try:
+        unlisted = item.path not in listed_worktrees(item.repo)
+    except (OSError, ValueError, ProbeFailed):
+        unlisted = False
+    return None if unlisted and path_missing(item.path) else "removal unverified"
+
+
+def close_item(scratch, item, dry_run):
+    """Judge one recorded tree, remove it if every check passes, return its line."""
+    if path_missing(item.path):
+        return f"gone {item.path}"
+    shapes = (os.path.join(scratch, item.row, "worktree"), os.path.join(scratch, item.row))
+    if item.path not in shapes or os.path.realpath(item.path) != item.path:
+        return f"kept {item.path}: shape"
+    try:
+        reason = keep_reason(scratch, item)
+    except (OSError, ValueError, ProbeFailed, subprocess.SubprocessError):
+        reason = "a check could not be completed"
+    if reason is None:
+        if dry_run:
+            return f"would remove {item.path}"
+        reason = remove_tree(scratch, item)
+    return f"kept {item.path}: {reason}" if reason else f"removed {item.path}"
+
+
+@contextmanager
+def no_replace_objects():
+    """Stop a replace ref from faking ancestry in every git this run starts."""
+    name = "GIT_NO_REPLACE_OBJECTS"
+    before = os.environ.get(name)
+    os.environ[name] = "1"
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ[name]
+        else:
+            os.environ[name] = before
+
+
+def close_rows(args):
+    """``close`` judges one row's recorded trees, ``reconcile`` every row's."""
+    scratch = harness_root(args.scratch)
+    items = load_row_roots(scratch)
+    if args.command == "close":
+        if not ROW_ID.fullmatch(args.row):
+            raise Refused("row id is malformed")
+        items = [item for item in items if item.row == args.row]
+    started = time.monotonic()
+    with no_replace_objects():
+        for index, item in enumerate(items):
+            # Between trees only: a tree that is started is finished.
+            if time.monotonic() - started >= args.budget_seconds:
+                print(f"deferred {len(items) - index}", flush=True)
+                return 3
+            line = close_item(scratch, item, args.dry_run)
+            print(line.replace("\r", "\\r").replace("\n", "\\n"), flush=True)
+            if not args.dry_run:
+                cleanup_log(os.path.join(scratch, "cleanup.log"), f"{args.command} {line}")
+    return 0
+
+
+def budget_seconds(value):
+    if not re.fullmatch(r"[0-9]{1,6}", value):
+        raise argparse.ArgumentTypeError("must be a whole number of seconds")
+    return int(value)
+
+
 METADATA = {"record-context": record_context, "lifecycle": lifecycle,
             "prepare-remove": prepare_remove, "finish-remove": finish_remove}
 
@@ -3029,6 +3588,20 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     lanes.add_argument("--registry", required=True)
     lanes.add_argument("--seat", required=True)
     lanes.add_argument("--scratch", required=True)
+    root = commands.add_parser("record-root", allow_abbrev=False,
+                               help="record a tree its dispatcher just created")
+    for option in ("scratch", "row", "repo", "path"):
+        root.add_argument("--" + option, required=True)
+    for verb, summary in (("close", "remove a closed row's recorded trees"),
+                          ("reconcile", "remove every closed row's recorded trees")):
+        closing = commands.add_parser(verb, allow_abbrev=False, help=summary)
+        closing.add_argument("--scratch", required=True)
+        if verb == "close":
+            closing.add_argument("--row", required=True)
+        closing.add_argument("--dry-run", action="store_true",
+                             help="make every check, print would remove, remove and log nothing")
+        closing.add_argument("--budget-seconds", type=budget_seconds, default=CLOSE_BUDGET_SECONDS,
+                             help="stop starting new trees after this long (exit 3)")
     for verb, options in (
         ("record-context", "registry seat path input"),
         ("lifecycle", "owner-file event-id"),
@@ -3070,6 +3643,10 @@ def main(argv: list[str] | None = None) -> int:
             return record_lane_scratch(args)
         if args.command == "plan":
             return plan(args)
+        if args.command == "record-root":
+            return record_root(args)
+        if args.command in ("close", "reconcile"):
+            return close_rows(args)
         raise Refused("unknown command")
     except (ValueError, OSError, ProbeFailed, subprocess.SubprocessError,
             ExpatError, plistlib.InvalidFileException) as exc:
