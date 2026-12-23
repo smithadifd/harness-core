@@ -2932,10 +2932,11 @@ cleanup_nested_git_absent() {
 # objects, refs, ...) refuses. In MODE build the four build folders are judged
 # too. Packages ship plain folders named refs or objects there, so only a real
 # repository refuses: a .git, a packed-refs, or a HEAD beside an objects, refs,
-# commondir or gitdir in one directory. A line that is no such entry (part of a
-# name that holds a newline) refuses unnamed.
+# commondir or gitdir in one directory, each name in any letter case. A line
+# that is no such entry (part of a name that holds a newline) and a folder that
+# cannot be listed refuse unnamed.
 cleanup_cache_markers_absent() { # TARGET [MODE: cache|build]
-  local target="$1" mode="${2:-cache}" entry folder sibling
+  local target="$1" mode="${2:-cache}" entry siblings
   read_cleanup_markers "$target" || return 1
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
@@ -2954,13 +2955,10 @@ cleanup_cache_markers_absent() { # TARGET [MODE: cache|build]
       */[Hh][Ee][Aa][Dd]) ;;
       *) name_failed_check nested_repository; return 1 ;;
     esac
-    folder="${entry%/*}"
-    for sibling in objects refs commondir gitdir; do
-      if [ -e "$folder/$sibling" ] || [ -L "$folder/$sibling" ]; then
-        name_failed_check nested_repository
-        return 1
-      fi
-    done
+    siblings="$(/usr/bin/find -P "${entry%/*}" -mindepth 1 -maxdepth 1 \
+      \( -iname objects -o -iname refs -o -iname commondir -o -iname gitdir \) \
+      -print 2>/dev/null)" || return 1
+    [ -z "$siblings" ] || { name_failed_check nested_repository; return 1; }
   done < <(printf '%s\n' "$CLEANUP_MARKERS")
 }
 
@@ -3023,15 +3021,18 @@ cleanup_tracked_files_match_index() {
 #   * anything below a folder named node_modules, dist, .astro or .next (a file
 #     or link of that name is not a folder);
 #   * a file named next-env.d.ts or ending in .tsbuildinfo.
-# Outside the four folders the path must be a regular file, not a link. The
-# program exits 3, a refusal, on a path no kind may hold, a Python cache
-# included: one with an empty, . or .. component, one with a component that
-# starts with .env, any other path with a .mut component (a mutation copy), or a
-# database file by name; the last three in any letter case. It prints every
-# other path, a name git quotes included, for the Python-cache rule to judge.
-# The four folder names and the two file names are the whole proof there: what
-# is inside is not read. The listing is read to its end before any answer; the
-# program runs nothing and writes no file.
+# Outside the four folders the path must be a regular file, not a link, that can
+# be read. A file below the four folders is allowed by its name and never read,
+# so no test asks whether it can be read. The program exits 3, a refusal, on a
+# path no kind may hold, a Python cache included: one with an empty, . or ..
+# component, one with a component that starts with .env, any other path with a
+# .mut component (a mutation copy), or a database by these file endings: .db,
+# .db3, .sqlite, .sqlite3 and .duckdb, each also followed by -wal, -shm or
+# -journal; the last three in any letter case. It prints every other path, a
+# name git quotes included, for the Python-cache rule to judge. The four folder
+# names and the two file names are the whole proof there: no content is judged.
+# The listing is read to its end before any answer; the program runs nothing and
+# writes no file.
 # The single-quoted Perl program must retain Perl's own $ variables.
 # shellcheck disable=SC2016
 CLEANUP_KINDS_PROGRAM='
@@ -3042,11 +3043,12 @@ my $signature = "Signature: 8a477f597d28d172789f06886806bc55";
 sub regular { return lstat("$tree/$_[0]") && -f _ }
 sub first_bytes {
   my ($path, $length) = @_;
-  sysopen(my $file, "$tree/$path", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return "";
+  sysopen(my $file, "$tree/$path", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
   my $text = "";
-  return "" unless -f $file && defined sysread($file, $text, $length);
+  return undef unless -f $file && defined sysread($file, $text, $length);
   return $text;
 }
+sub readable { return regular($_[0]) && defined first_bytes($_[0], 1) }
 my (%tagged, @rest);
 my @paths = <STDIN>;
 for my $path (@paths) {
@@ -3056,18 +3058,18 @@ for my $path (@paths) {
   my $parts = "/$path/";
   exit 3 if $parts =~ m{/\.{0,2}/};
   exit 3 if $parts =~ m{/\.env}i;
-  exit 3 if $path =~ /\.(?:db|sqlite3?)(?:-(?:wal|shm|journal))?\z/i;
+  exit 3 if $path =~ /\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal))?\z/i;
   if ($parts =~ m{/\.mut/}i) {
     exit 3 unless $path eq ".mut/.gitignore" && regular($path) && first_bytes($path, 3) eq "*\n";
     next;
   }
   next if $parts =~ m{/(?:node_modules|dist|\.astro|\.next)/[^/]};
-  next if $path =~ m{(?:(?:\A|/)next-env\.d\.ts|\.tsbuildinfo)\z} && regular($path);
+  next if $path =~ m{(?:(?:\A|/)next-env\.d\.ts|\.tsbuildinfo)\z} && readable($path);
   if ($path =~ m{\A((?:.*/)?\.ruff_cache)/(?:CACHEDIR\.TAG|\.gitignore|[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)\z}) {
     my $folder = $1;
     $tagged{$folder} = first_bytes("$folder/CACHEDIR.TAG", length $signature) eq $signature
       unless exists $tagged{$folder};
-    next if $tagged{$folder} && regular($path);
+    next if $tagged{$folder} && readable($path);
   }
   push @rest, $path;
 }
@@ -3175,9 +3177,9 @@ validate_registered_cleanup_worktree_remove() {
   cleanup_worktree_is_clean any || return 1
   cleanup_worktree_head_is_safe || return 1
   # Python caches and the kinds of CLEANUP_KINDS_PROGRAM are the only ignored
-  # paths allowed. Any other ignored path (.env, a database, a mutation copy, a
-  # virtual environment, a local note) refuses: the removal is then the person's
-  # to run by hand.
+  # paths allowed. Any other ignored path (.env, a database by the file endings
+  # listed there, a mutation copy, a virtual environment, a local note) refuses:
+  # the removal is then the person's to run by hand.
   cleanup_ignored_paths_allowed build
 }
 

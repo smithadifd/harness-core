@@ -50,6 +50,16 @@ def links(relative):
     return make
 
 
+def unreadable(make, relative):
+    """MAKE, then no permission left on RELATIVE."""
+    def broken(world):
+        make(world)
+        (world.tree / relative).chmod(0)
+        with pytest.raises(PermissionError):
+            (world.tree / relative).read_bytes()
+    return broken
+
+
 def ruff(*extra, tag=SIGNATURE + "\n# a cache folder\n", folder="sub/.ruff_cache"):
     def make(world):
         files(f"{folder}/.gitignore", text="*\n")(world)
@@ -75,22 +85,22 @@ def both(*makes):
 
 # The engine's lines, and the edits that make one of them wrong.
 BUILD_RULE = "  next if $parts =~ m{/(?:node_modules|dist|\\.astro|\\.next)/[^/]};\n"
-NAME_RULE = "  next if $path =~ m{(?:(?:\\A|/)next-env\\.d\\.ts|\\.tsbuildinfo)\\z} && regular($path);\n"
+NAME_RULE = "  next if $path =~ m{(?:(?:\\A|/)next-env\\.d\\.ts|\\.tsbuildinfo)\\z} && readable($path);\n"
 RUFF_PATTERN = "/(?:CACHEDIR\\.TAG|\\.gitignore|[0-9]+\\.[0-9]+\\.[0-9]+/[0-9]+)\\z}"
-RUFF_PROOF = "    next if $tagged{$folder} && regular($path);\n"
+RUFF_PROOF = "    next if $tagged{$folder} && readable($path);\n"
 NO_RUFF = (RUFF_PROOF, "")
-NO_TAG = (RUFF_PROOF, "    next if regular($path);\n")
+NO_TAG = (RUFF_PROOF, "    next if readable($path);\n")
 MUT_PROOF = '    exit 3 unless $path eq ".mut/.gitignore" && regular($path) && first_bytes($path, 3) eq "*\\n";\n'
 NO_MUT_PROOF = (MUT_PROOF, "")
 NO_ENV_RULE = ("  exit 3 if $parts =~ m{/\\.env}i;\n", "")
-NO_DATABASE_RULE = ("  exit 3 if $path =~ /\\.(?:db|sqlite3?)(?:-(?:wal|shm|journal))?\\z/i;\n", "")
+NO_DATABASE_RULE = ("  exit 3 if $path =~ /\\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal))?\\z/i;\n", "")
 # A path of no kind reaches the Python-cache rule; this drops it instead.
 NO_REST = ("  push @rest, $path;\n}\nprint", "}\nprint")
 NO_NESTED_CHECK = ('  cleanup_nested_git_absent "$CLEANUP_GIT_WORK_TREE" || return 1\n', "")
 NO_MARKER_CHECK = ('  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" "$mode" || return 1\n', "")
 NO_COMPONENT_RULE = ("  exit 3 if $parts =~ m{/\\.{0,2}/};\n", "")
-SIBLINGS = "    for sibling in objects refs commondir gitdir; do\n"
-NO_SIBLINGS = (SIBLINGS, "    for sibling in none; do\n")
+SIBLINGS = "\\( -iname objects -o -iname refs -o -iname commondir -o -iname gitdir \\)"
+NO_SIBLINGS = (SIBLINGS, "-iname none")
 BUILD_NAMES = "\\( -iname HEAD -o -iname packed-refs \\) \\( \"${build[@]}\" \\)"
 
 
@@ -125,6 +135,21 @@ def test_a_rebuildable_kind_is_allowed(case, world):
 
 PLAIN_NAMES = files("node_modules/ajv/lib/refs/a.json", "node_modules/ajv/lib/objects/b.js", "dist/HEAD",
                     ".next/gitdir/x", ".astro/commondir")
+
+
+def test_a_file_below_the_four_folders_is_never_read(world):
+    """Its name is the whole proof, so one that cannot be read is allowed too."""
+    unreadable(files("node_modules/a/index.js"), "node_modules/a/index.js")(world)
+    assert world.policy() == ACCEPTED
+    reads = world.engine((BUILD_RULE, BUILD_RULE.replace(";\n", " && readable($path);\n")))
+    assert world.policy(reads) == named("ignored_path")
+
+
+def test_an_empty_generated_file_is_allowed(world):
+    files("next-env.d.ts", "a.tsbuildinfo", text="")(world)
+    assert world.policy() == ACCEPTED
+    by_size = world.engine(("defined first_bytes($_[0], 1) }", "first_bytes($_[0], 1) }"))
+    assert world.policy(by_size) == named("ignored_path")
 
 
 def test_package_folders_named_like_a_repository_part_are_allowed(world):
@@ -167,14 +192,15 @@ BUILD = files("node_modules/a/index.js")
 OTHER_NAMES = (NAME_RULE, "  next if $path =~ m{(?:next-env\\.d\\.ts|\\.tsbuildinfo)};\n")
 ANY_NAME = (BUILD_RULE, "  next if $parts =~ m{(?:node_modules|dist)};\n")
 UNTRACKED_RULE = '  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check untracked_file; return 1; }\n'
-DATABASES = ["a.db", "a.DB", "a.sqlite", "a.sqlite3", "a.SQLITE3", "a.db-wal", "a.sqlite-shm", "a.sqlite3-journal"]
+DATABASES = ["a.DB", "a.SQLITE3", "a.DuckDB-WAL", *(f"a.{ending}{companion}" for ending in ("db", "db3", "sqlite", "sqlite3", "duckdb")
+                                                    for companion in ("", "-wal", "-shm", "-journal"))]
 
 REFUSED = {
     "a .env file": (files(".env"), "ignored_path", [NO_ENV_RULE, NO_REST]),
     "a .env file inside node_modules": (files("node_modules/a/.env"), "ignored_path", [NO_ENV_RULE]),
     "a .ENV.local folder inside dist": (files("dist/.ENV.local/x"), "ignored_path", [NO_ENV_RULE]),
     "a .env file inside a Python cache": (files("sub/__pycache__/.env"), "ignored_path", [NO_ENV_RULE]),
-    "a database file": (files("data.db"), "ignored_path", [NO_DATABASE_RULE, NO_REST]),
+    "a data.db file": (files("data.db"), "ignored_path", [NO_DATABASE_RULE, NO_REST]),
     **{f"{name} inside .next": (files(f".next/{name}"), "ignored_path", [NO_DATABASE_RULE]) for name in DATABASES},
     "a mutation copy": (mut("m1/f.txt"), "ignored_path", [NO_MUT_PROOF]),
     "a mutation copy holding only node_modules": (mut("m1/node_modules/a.js"), "ignored_path", [NO_MUT_PROOF]),
@@ -189,8 +215,13 @@ REFUSED = {
     "a bare repository with a tracked HEAD": (tracked_head, "nested_repository", [NO_SIBLINGS]),
     "a bare repository of empty folders": (empty_repository, "nested_repository", [NO_SIBLINGS]),
     **{f"HEAD beside {name} alone": (files("dist/s/HEAD", f"dist/s/{name}"), "nested_repository",
-                                     [(SIBLINGS, SIBLINGS.replace(f" {name}", ""))])
+                                     [(SIBLINGS, SIBLINGS.replace(f"-iname {name}", "-iname none"))])
        for name in ("objects", "refs", "commondir", "gitdir")},
+    **{f"HEAD beside {name} in other letters": (files("dist/s/HEAD", f"dist/s/{name}"), "nested_repository",
+                                                [(SIBLINGS, SIBLINGS.replace(f"-iname {name.lower()}", f"-name {name.lower()}"))])
+       for name in ("Objects", "REFS", "CommonDir", "gitDir")},
+    **{f"a bare repository in a nested {name}": (files(f"sub/{name}/s/HEAD", f"sub/{name}/s/objects/x"), "nested_repository",
+                                                 [(f' -o -path "$target/*/{name}/*"', "")]) for name in FOLDERS},
     "a packed-refs file": (files(".astro/s/packed-refs"), "nested_repository",
                            [(BUILD_NAMES, BUILD_NAMES.replace(" -o -iname packed-refs", ""))]),
     "a plain refs folder in a Python cache below node_modules": (
@@ -215,11 +246,16 @@ REFUSED = {
     **{f"a link named {name}": (links(name), "ignored_path", [(BUILD_RULE, BUILD_RULE.replace("[^/]", ""))]) for name in FOLDERS},
     "a file named dist": (files("dist"), "ignored_path", [(BUILD_RULE, BUILD_RULE.replace("[^/]", ""))]),
     "a link named next-env.d.ts": (links("next-env.d.ts"), "ignored_path",
-                                   [(NAME_RULE, NAME_RULE.replace(" && regular($path)", ""))]),
+                                   [(NAME_RULE, NAME_RULE.replace(" && readable($path)", ""))]),
     "a link named a.tsbuildinfo": (links("a.tsbuildinfo"), "ignored_path",
-                                   [(NAME_RULE, NAME_RULE.replace(" && regular($path)", ""))]),
+                                   [(NAME_RULE, NAME_RULE.replace(" && readable($path)", ""))]),
     **{f"a file named {name}": (files(name), "ignored_path", [OTHER_NAMES])
        for name in ("my-next-env.d.ts", "next-env.d.ts.bak", "a.tsbuildinfo.old")},
+    "a ruff cache file that cannot be read": (unreadable(ruff(), "sub/.ruff_cache/0.14.10/1234567890"), "ignored_path",
+                                              [(RUFF_PROOF, RUFF_PROOF.replace("readable", "regular"))]),
+    **{f"a {name} that cannot be read": (unreadable(files(name), name), "ignored_path",
+                                         [(NAME_RULE, NAME_RULE.replace("readable", "regular"))])
+       for name in ("next-env.d.ts", "a.tsbuildinfo")},
     "a virtual environment": (files(".venv/pyvenv.cfg"), "ignored_path", [NO_REST]),
     "a name git quotes inside node_modules": (files("node_modules/caf\u00e9.js"), "unnamed",
                                               [('  if ($path =~ /\\A"/) { push @rest, $path; next }\n', '  next if $path =~ /\\A"/;\n')]),
@@ -248,12 +284,15 @@ FAULTS = {
     "the walk fails": (
         ('  found="$(/usr/bin/find -P "$target" -mindepth 2 \\\n', '  found="$(/usr/bin/find -P "$target/absent" -mindepth 2 \\\n'),
         ('  [ "$status" -eq 0 ] || return 1\n  CLEANUP_MARKERS="$found"\n', '  CLEANUP_MARKERS="$found"\n')),
+    "the listing beside a HEAD fails": (
+        ('find -P "${entry%/*}" -mindepth 1', 'find -P "${entry%/*}/absent" -mindepth 1'),
+        ('      -print 2>/dev/null)" || return 1\n', '      -print 2>/dev/null)"\n')),
 }
 
 
 @pytest.mark.parametrize("fault", FAULTS)
 def test_a_check_that_cannot_finish_refuses(fault, world):
-    BUILD(world)
+    both(BUILD, files("dist/HEAD"))(world)
     broken, ignored = FAULTS[fault]
     assert world.policy() == ACCEPTED
     failing = world.engine(broken)
