@@ -2,8 +2,7 @@
 
 Repository-only: the sweep's own tests are vendored to places that do not hold
 the guard, so they use a stub. The guard here is a copy of the shipped file
-with its temp roots emptied, since every fixture lives in a temp folder and the
-guard accepts a throwaway tree there on location alone.
+with its temp roots emptied, since every fixture lives in a temp folder.
 """
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ import re
 import pytest
 
 from test_worktree_sweep import (  # noqa: F401 (the fixtures are used by name)
-    ROOT, cleanup_case, closing, run_git, unrecorded,
+    FILES_CHANGED, ROOT, cleanup_case, closing, run_git, unrecorded,
 )
 
 GUARD = ROOT / "plugins" / "rails" / "hooks" / "destructive-command-guard.sh"
@@ -61,9 +60,7 @@ def test_the_real_guard_keeps_a_tree_that_holds_anything_unsaved(guarded, form):
     c = guarded
     if form == "ignored":
         # Git alone would remove this one: only the guard keeps it.
-        (c.repo / ".git" / "info").mkdir(exist_ok=True)
-        with (c.repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as stream:
-            stream.write("node_modules/\n")
+        c.ignore("node_modules/")
         path = c.tree / "node_modules" / "package.json"
         path.parent.mkdir()
     else:
@@ -71,3 +68,20 @@ def test_the_real_guard_keeps_a_tree_that_holds_anything_unsaved(guarded, form):
     path.write_text("unsaved\n", encoding="utf-8")
     c.assert_kept(DENIED)
     assert path.read_text(encoding="utf-8") == "unsaved\n"
+
+
+def test_an_ignored_file_written_after_the_real_guard_accepts_is_kept(guarded):
+    c = guarded
+    c.ignore("draft.txt")
+    draft, verdicts = c.tree / "draft.txt", []
+    asked = c.sweep.close_guard_reason
+
+    def asking(*args):
+        verdicts.append(asked(*args))
+        draft.write_text("unsaved\n", encoding="utf-8")
+        return verdicts[-1]
+
+    c.patch.setattr(c.sweep, "close_guard_reason", asking)
+    c.assert_kept(FILES_CHANGED)
+    assert verdicts == [None]
+    assert draft.read_text(encoding="utf-8") == "unsaved\n"

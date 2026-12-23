@@ -4180,6 +4180,10 @@ exit "$(/bin/cat "$here/status")"
 """
 
 
+PARENT, OTHER_USERS, GRANDPARENT = 99980001, 99980002, 99980003
+FILES_CHANGED = "untracked or ignored files changed, or could not be listed"
+
+
 class Closing:
     """One scratch, one home with an installed plugin, one ledger, row ROW1."""
 
@@ -4194,12 +4198,14 @@ class Closing:
         self.installed = self.account / ".claude" / "plugins" / "installed_plugins.json"
         self.db = self.base / "ledger.db"
         self.lsof = self.base / "bin" / "lsof"
+        self.ps = self.base / "bin" / "ps"
         self.scratch.mkdir()
         self.guard.parent.mkdir(parents=True)
         self.installed.parent.mkdir(parents=True)
         self.guard.write_text(STUB_GUARD, encoding="utf-8")
         self.answer(ACCEPTED)
         self.install({"rails@harness-core": [{"scope": "user", "installPath": str(self.plugin)}]})
+        self.processes()
         self.working_folders("/")
         self.sweep = load_sweep()
         patch.setattr(self.sweep, "harness_temp_roots", lambda: ())
@@ -4226,12 +4232,27 @@ class Closing:
     def asked(self, name):
         return (self.guard.parent / name).read_text(encoding="utf-8")
 
-    def working_folders(self, *paths, status=0, wait=False):
-        lines = "".join(f"p{n}\\nfcwd\\nn{path}\\n" for n, path in enumerate(paths, 1))
-        self.lsof.write_text(
-            "#!/bin/sh\n" + ("exec /bin/sleep 20\n" if wait else "")
-            + f"printf '{lines}'\nexit {status}\n", encoding="utf-8")
-        self.lsof.chmod(0o755)
+    def program(self, path, text, *, status=0, wait=False, before=""):
+        path.write_text("#!/bin/sh\n" + ("exec /bin/sleep 20\n" if wait else "") + before
+                        + f"printf '{text}'\nexit {status}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def processes(self, *lines, status=0, wait=False):
+        """What ps answers. By default PARENT and, above another user's
+        process, GRANDPARENT are this user's ancestors of the test process."""
+        us, them = os.geteuid(), os.geteuid() + 1
+        lines = lines or (f"1 0 {them}", f"{GRANDPARENT} 1 {us}", f"{OTHER_USERS} {GRANDPARENT} {them}",
+                          f"{PARENT} {OTHER_USERS} {us}", f"{os.getpid()} {PARENT} {us}")
+        self.program(self.ps, "".join(f"{line}\\n" for line in lines), status=status, wait=wait)
+
+    def folder_lines(self, *paths, missing=None):
+        """lsof's lines: the ancestors at the root, then one process per path."""
+        chain = [pid for pid in (os.getpid(), PARENT, GRANDPARENT) if pid != missing]
+        shown = [(pid, "/") for pid in chain] + list(enumerate(paths, 99990001))
+        return "".join(f"p{pid}\\nfcwd\\nn{path}\\n" for pid, path in shown)
+
+    def working_folders(self, *paths, missing=None, empty=False, **answer):
+        self.program(self.lsof, "" if empty else self.folder_lines(*paths, missing=missing), **answer)
 
     def add_tree(self, row, branch, path=None):
         tree = path or self.scratch / row / "worktree"
@@ -4246,6 +4267,12 @@ class Closing:
                    PYTHONDONTWRITEBYTECODE="1")
         subprocess.run([sys.executable, "-m", "ledger", "--db", str(self.db), *args],
                        cwd=ROOT / "skills" / "_lib", env=env, check=True, capture_output=True)
+
+    def ignore(self, pattern):
+        """Have git ignore ``pattern`` in every tree, as a note outside the trees."""
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        with (self.repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as stream:
+            stream.write(pattern + "\n")
 
     def item(self, name, status):
         self.ledger("new", "--type", "ticket", "--title", name, "--id", name, "--status", status)
@@ -4610,13 +4637,55 @@ def test_a_process_in_the_tree_or_an_unread_process_table_keeps_it(closing, form
         return
     else:
         reason = "working folders unreadable"
-        c.working_folders(*(() if form == "empty" else ("/",)), status=int(form == "fails"),
-                          wait=form == "slow")
+        c.working_folders("/", empty=form == "empty", status=int(form == "fails"), wait=form == "slow")
         c.patch.setattr(c.sweep, "LSOF_SECONDS", 0.5 if form == "slow" else 5.0)
         if form == "absent":
             found = shutil.which
             c.patch.setattr(c.sweep.shutil, "which", lambda name: None if name == "lsof" else found(name))
     c.assert_kept(reason)
+
+
+@pytest.mark.parametrize("missing", [os.getpid(), PARENT, GRANDPARENT],
+                         ids=["own", "parent", "above-another-users"])
+def test_a_process_table_without_the_sweeps_own_chain_is_not_read_as_free(closing, missing):
+    """A restricted session's lsof exits 0 and lists some of the processes only."""
+    closing.working_folders("/", missing=missing)
+    closing.assert_kept("working folders unreadable")
+
+
+@pytest.mark.parametrize("owner", [0, 1], ids=["this-user", "read-as-another"])
+def test_the_sweeps_own_process_is_required_when_it_has_no_ancestor_of_this_user(closing, owner):
+    """Started by a scheduler, the sweep has nothing above it but the first process."""
+    c = closing
+    c.processes(f"1 0 {os.geteuid() + 1}", f"{os.getpid()} 1 {os.geteuid() + owner}")
+    c.working_folders("/", missing=os.getpid())
+    c.assert_kept("working folders unreadable")
+    c.working_folders("/", missing=PARENT)
+    c.assert_removed()
+
+
+@pytest.mark.parametrize("form", ["fails", "slow", "absent", "not-numbers", "no-parent", "no-self", "loop"])
+def test_an_ancestor_chain_that_cannot_be_read_keeps_the_tree(closing, form):
+    c = closing
+    us, own = os.geteuid(), os.getpid()
+    if form == "slow":
+        c.processes(wait=True)
+        c.patch.setattr(c.sweep, "PS_SECONDS", 0.5)
+    elif form == "absent":
+        found = shutil.which
+        c.patch.setattr(c.sweep.shutil, "which",
+                        lambda name: str(c.base / "nowhere") if name == "ps" else found(name))
+    else:
+        c.processes(*{"fails": (), "not-numbers": (f"{own} 0 {us}", "PID PPID UID"),
+                      "no-parent": (f"{own} {PARENT} {us}",), "no-self": (f"1 0 {us}",),
+                      "loop": (f"{own} {PARENT} {us}", f"{PARENT} {own} {us}")}[form],
+                    status=int(form == "fails"))
+    c.assert_kept("working folders unreadable")
+
+
+def test_a_warning_from_lsof_is_not_a_fault(closing):
+    closing.working_folders("/", before="echo 'Output information may be incomplete.' >&2\n")
+    closing.assert_removed()
 
 
 def test_pushed_work_without_a_pull_request_does_not_close_a_row(closing):
@@ -4738,6 +4807,66 @@ def test_a_tree_that_changes_while_the_guard_runs_is_kept(closing, form):
     code, out, err = c.close()
     assert (code, out, err) == (0, f"kept {c.tree}: identity changed\n", "")
     assert ((away if form == "moved" else c.tree) / "row-one.txt").is_file()
+
+
+def test_a_launch_noted_while_the_guard_runs_keeps_the_tree(closing):
+    c = closing
+    c.act(f"printf 'token\\tROW1\\tbuild\\t1\\tmodel\\n' > '{c.scratch}/lane-launches.tsv'\n")
+    c.assert_kept("live lane: build r1")
+
+
+def test_a_row_reopened_while_the_guard_runs_keeps_the_tree(closing):
+    c = closing
+    c.act(f"cd '{ROOT}/skills/_lib' && LEDGER_HARNESS=pytest LEDGER_AGENT=tester PYTHONDONTWRITEBYTECODE=1 "
+          f"'{sys.executable}' -m ledger --db '{c.db}' state ROW1 --status open > /dev/null\n")
+    c.assert_kept("row open")
+
+
+def test_a_process_that_enters_the_tree_while_the_guard_runs_keeps_it(closing):
+    c = closing
+    entered, seen = c.folder_lines(str(c.tree)), c.base / "asked-once"
+    c.working_folders("/", before=f"if [ -e '{seen}' ]; then printf '{entered}'; exit 0; fi\n: > '{seen}'\n")
+    c.assert_kept("a process is working in the tree")
+
+
+def test_an_ignored_file_written_during_the_last_recheck_keeps_the_tree(closing):
+    """HEAD is the last thing read again, so only a listing after it can tell."""
+    c = closing
+    c.ignore("draft.txt")
+    draft = c.tree / "draft.txt"
+    # One read of HEAD before the guard, one after it; identity reads git too.
+    real, heads = c.sweep.close_read, []
+
+    def reading(path, *args):
+        result = real(path, *args)
+        if args[-1] == "HEAD":
+            heads.append(path)
+            if len(heads) == 2:
+                draft.write_text("unsaved\n", encoding="utf-8")
+        return result
+
+    c.patch.setattr(c.sweep, "close_read", reading)
+    c.assert_kept(FILES_CHANGED)
+    assert draft.read_text(encoding="utf-8") == "unsaved\n"
+
+
+@pytest.mark.parametrize("when", ["before-the-guard", "after-the-guard"])
+@pytest.mark.parametrize("form", ["status", "stderr"])
+def test_a_listing_git_could_not_finish_keeps_the_tree(closing, form, when):
+    c = closing
+    real, listings = c.sweep.close_git, []
+
+    def failing(path, *args):
+        result = real(path, *args)
+        if "ls-files" in args:
+            listings.append(path)
+            if len(listings) == (1 if when == "before-the-guard" else 2):
+                setattr(result, *{"status": ("returncode", 1), "stderr": ("stderr", "warning: x\n")}[form])
+        return result
+
+    c.patch.setattr(c.sweep, "close_git", failing)
+    c.assert_kept(FILES_CHANGED)
+    assert (c.guard.parent / "environment").exists() == (when == "after-the-guard")
 
 
 @pytest.mark.parametrize("form", ["nothing", "folder-left", "still-listed"])

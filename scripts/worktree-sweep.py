@@ -38,10 +38,14 @@ candidates from that record alone. They remove a tree, with git's own non-force
 command, only when its path, identity, repository and branch match the record,
 no lane or process is using it, its ledger item reads closed, its one pull
 request is merged and holds HEAD, and the installed rails guard accepts that
-exact command through a private one-row registry. Any other tree is kept, with
-the reason on its line; nothing is retried and nothing is asked. ``--dry-run``
-makes every check and removes nothing. Exit 2 means an invalid root or a
-malformed record, with nothing removed; 3 means the time budget ran out.
+exact command through a private one-row registry. The checks that can change
+meanwhile are made again after the guard accepts, and last of all the tree must
+hold the same untracked and ignored files as before the guard ran. Any other
+tree is kept, with the reason on its line; nothing is retried and nothing is
+asked. ``--dry-run`` makes every check and removes nothing. Exit 2 means a
+refusal before any tree is judged (an invalid root or a malformed record), or
+an error that stopped the run part way, when the lines already printed stand;
+3 means the time budget ran out.
 
 Context input (v1): volume {root,id}, repository, branch, purpose,
 review_id, pr, coverage, consumers. The private owner descriptor is an
@@ -3017,6 +3021,7 @@ ROOT_INO = re.compile(r"\A[1-9][0-9]*\Z")
 ROOT_NONCE = re.compile(r"\A[0-9a-f]{32}\Z")
 CLOSE_BUDGET_SECONDS = 60
 LSOF_SECONDS = 5.0
+PS_SECONDS = 5.0
 LEDGER_READ_SECONDS = 10.0
 # The variables the guard refuses, the two that rewrite ancestry, and gh's own.
 SELECTING_ENVIRONMENT = (
@@ -3264,20 +3269,55 @@ def regular_file(path):
         return False
 
 
+def required_processes():
+    """The processes a complete listing must hold: this one and its ancestors.
+
+    A restricted session is shown only part of the process table, and lsof
+    still succeeds. An ancestor of another user is skipped, since lsof need not
+    show it, and the walk goes on above it. Raises when the chain is not whole.
+    """
+    listing = subprocess.run([shutil.which("ps") or "ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "uid="],
+                             capture_output=True, text=True, check=True, timeout=PS_SECONDS)
+    parents = {}
+    for line in listing.stdout.splitlines():
+        pid, parent, owner = map(int, line.split())
+        parents[pid] = parent, owner
+    pid = os.getpid()
+    required = {pid}
+    while pid:
+        # Taken out as it is read, so a chain that loops is not whole either.
+        parent, owner = parents.pop(pid)
+        if owner == os.geteuid():
+            required.add(pid)
+        pid = parent
+    return required
+
+
 def process_reason(path):
-    """Keep the tree unless lsof lists working folders and none is in it."""
+    """Keep the tree unless lsof lists working folders and none is in it.
+
+    The listing must hold every process ``required_processes`` names.
+    """
     unknown = "working folders unreadable"
     lsof = shutil.which("lsof")
     # lsof escapes other characters, so such a path could not be matched.
     if lsof is None or not path.isascii() or not path.isprintable():
         return unknown
     try:
+        required = required_processes()
         result = subprocess.run([lsof, "-a", "-d", "cwd", "-Fn"], capture_output=True, text=True,
                                 errors="replace", check=False, timeout=LSOF_SECONDS)
-    except (OSError, subprocess.SubprocessError):
+        names, listed, pid = [], set(), None
+        for line in result.stdout.splitlines():
+            if line.startswith("p"):
+                pid = int(line[1:])
+            elif line.startswith("n"):
+                names.append(line[1:])
+                listed.add(pid)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         return unknown
-    names = [line[1:] for line in result.stdout.splitlines() if line.startswith("n")]
-    if result.returncode != 0 or not names:
+    # lsof's stderr is no fault: an unreachable mount makes it warn on every run.
+    if result.returncode != 0 or not required <= listed:
         return unknown
     # A name may carry a trailing note after a space.
     if any(name == path or name.startswith((path + "/", path + " ")) for name in names):
@@ -3382,6 +3422,13 @@ def close_guard_reason(scratch, item):
                 pass
 
 
+def other_files(path):
+    """Every untracked and ignored file, or ``None`` when git could not list all."""
+    result = close_git(path, "-c", "core.fsmonitor=false", "ls-files", "--others", "-z")
+    # Git exits 0 past a folder it cannot open, and says so on stderr only.
+    return None if result.returncode != 0 or result.stderr else result.stdout
+
+
 def keep_reason(scratch, item):
     """The first reason to keep the tree, or ``None`` when every check passed."""
     if any(name in os.environ for name in SELECTING_ENVIRONMENT):
@@ -3395,14 +3442,23 @@ def keep_reason(scratch, item):
         return reason
     head = close_read(item.path, "rev-parse", "--verify", "HEAD")
     reason = (launch_reason(scratch, item.row) or process_reason(item.path)
-              or ledger_reason(item.row) or merged_reason(item) or close_guard_reason(scratch, item))
+              or ledger_reason(item.row) or merged_reason(item))
     if reason:
         return reason
-    # The verdict was about the tree as it stood; the removal comes next.
+    files_changed = "untracked or ignored files changed, or could not be listed"
+    files = other_files(item.path)
+    if files is None:
+        return files_changed
+    # The verdict is about the tree as it stood, so what can change is read again.
+    reason = (close_guard_reason(scratch, item) or launch_reason(scratch, item.row)
+              or ledger_reason(item.row) or process_reason(item.path))
+    if reason:
+        return reason
     if (identity_changed(item) or checked_out_branch(item.path) != item.branch
             or close_read(item.path, "rev-parse", "--verify", "HEAD") != head):
         return "identity changed"
-    return None
+    # Last, because git's removal deletes ignored files without a word.
+    return None if other_files(item.path) == files else files_changed
 
 
 def remove_tree(scratch, item):
