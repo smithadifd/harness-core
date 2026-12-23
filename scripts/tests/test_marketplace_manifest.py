@@ -11,9 +11,9 @@ resolver is given a fake fetch, and the default fetch is driven through
 urllib's own opener with its transport replaced by a local handler that
 answers from a table, so this runs offline on the runner's own python3.
 
-The pytest job runs with GITHUB_ACTIONS set. A test that expects the local
-behaviour (no tripwire, no anchor required) deletes it; a test of the CI
-behaviour sets it.
+The pytest-suites job runs with GITHUB_ACTIONS set. A test that expects the
+local behaviour (no tripwire, no anchor required) deletes it; a test of the
+CI behaviour sets it.
 
 The CI job `plugin-validate` in `.github/workflows/ci.yml` is read as text:
 Claude Code is installed at one exact version, both validate commands run
@@ -65,7 +65,7 @@ def no_proxy_or_ca_variable(monkeypatch):
 
 @pytest.fixture
 def local(monkeypatch):
-    """A local run: GITHUB_ACTIONS deleted (the pytest job runs with it set)."""
+    """A local run: GITHUB_ACTIONS deleted (the pytest-suites job runs with it set)."""
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
 
