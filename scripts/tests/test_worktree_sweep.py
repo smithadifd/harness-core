@@ -4188,10 +4188,10 @@ class Closing:
         self.base = case["tmp"].resolve()
         self.repo = case["repo"]
         self.scratch = self.base / "scratch"
-        self.home = self.base / "home"
-        self.plugin = self.home / "plugin"
+        self.account = self.base / "home"
+        self.plugin = self.account / "plugin"
         self.guard = self.plugin / "hooks" / "destructive-command-guard.sh"
-        self.installed = self.home / ".claude" / "plugins" / "installed_plugins.json"
+        self.installed = self.account / ".claude" / "plugins" / "installed_plugins.json"
         self.db = self.base / "ledger.db"
         self.lsof = self.base / "bin" / "lsof"
         self.scratch.mkdir()
@@ -4207,7 +4207,7 @@ class Closing:
                      "CLEANUP_ITEMS_REGISTRY", "LANE_ROOTS_REGISTRY"):
             patch.delenv(name, raising=False)
         patch.setenv("PATH", case["env"]["PATH"])
-        patch.setenv("HOME", str(self.home))
+        patch.setenv("HOME", str(self.account))
         patch.setenv("LEDGER_DB", str(self.db))
         self.tree = self.add_tree("ROW1", "row-one")
         self.item("ROW1", "closed")
@@ -4358,7 +4358,7 @@ def test_close_keeps_the_tree_when_the_guard_is_slow(closing):
                                   "relative", "no-guard-file", "linked-guard"])
 def test_close_never_falls_back_to_another_guard(closing, form):
     c = closing
-    stale = c.home / ".claude" / "hooks" / "destructive-command-guard.sh"
+    stale = c.account / ".claude" / "hooks" / "destructive-command-guard.sh"
     shutil.copytree(c.guard.parent, stale.parent)
     entry = {"scope": "user", "installPath": str(c.plugin)}
     if form == "no-record":
@@ -4460,7 +4460,7 @@ def test_a_malformed_record_refuses_the_whole_run(closing, form):
 def test_an_invalid_root_refuses_the_whole_run(closing, form, reason):
     c = closing
     root = {"repository": c.repo / "inside", "broken-repository": c.base / "broken",
-            "linked": c.base / "link", "home": c.home,
+            "linked": c.base / "link", "home": c.account,
             "above-home": c.base, "temp": c.scratch, "missing": c.base / "nowhere"}[form]
     if form == "repository":
         root.mkdir()
