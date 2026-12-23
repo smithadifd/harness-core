@@ -15,9 +15,12 @@ marker <unrecorded>. Three writers append it: the shell adapter
 * Mixed logs. A five-key record from the pre-word writer and six-key records
   parse together, and a missing word stays distinct from <unrecorded>.
 * Decision equivalence. Each writer's pre-word baseline is rebuilt from the
-  current bytes by reversing FORWARD_DIFF, the changes that added the word and
-  then the default log, and must hash to its PRE_WORD_SHA256 pin, the bytes
-  before both. Every
+  current bytes by reversing FORWARD_DIFF, the changes that added the word,
+  then the default log, then the detail of a refused worktree removal, and must
+  hash to its PRE_WORD_SHA256 pin, the bytes before all three. The runs here
+  leave CLEANUP_ITEMS_REGISTRY unset or refuse no worktree removal under it, so
+  that detail shows in none of them; test_destructive_guard_removal_detail.py
+  covers it. Every
   adapter-mode guard call of the shell suites (the guard log is written only
   in adapter mode; suites that call only the --policy seam are listed in
   POLICY_ONLY_SUITES and checked to make no adapter call), and a fixture list
@@ -328,15 +331,44 @@ def test_derivations_have_no_locale_or_unicode_dependence():
 # The pre-word baseline, rebuilt by reversing FORWARD_DIFF
 
 FORWARD_DIFF = r'''diff --git a/plugins/rails/adapters/omp/destructive-command-guard.mjs b/plugins/rails/adapters/omp/destructive-command-guard.mjs
-index d146ec3..4ab67de 100644
+index d146ec3..308a4a4 100644 100644
 --- a/plugins/rails/adapters/omp/destructive-command-guard.mjs
 +++ b/plugins/rails/adapters/omp/destructive-command-guard.mjs
 @@ -11,3 +11,3 @@ import { fileURLToPath } from 'node:url';
  const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
 -const ENGINE_SHA256 = '248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391';
-+const ENGINE_SHA256 = '44185dc6a51687330d75f3f3411ce1fdbe67fcf05ae17ceb2d2f0281772312d4';
++const ENGINE_SHA256 = '95cbcc8e11010b17ed79ec8567959c2b787243ef8e084f380da67b635acef3ee';
  const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
-@@ -39,4 +39,37 @@ function logClass(code) {
+@@ -29,4 +29,26 @@ const HINTS = {
+ };
+-function denial(code) {
+-  return { block: true, reason: `Destructive command guard denied the command (reason=${code}): ${Object.hasOwn(HINTS, code) ? HINTS[code] : 'see the reason code'}.` };
++// The checks the policy can name for a refused worktree removal, a closed list
++// with the same sentences as the shell adapter's check_sentence.
++const CHECKS = {
++  not_whole_command: 'run the six-word removal as the whole command, with every word, paths included, spelled plainly',
++  path_not_literal: 'spell both paths as the registry records them, with no symlink',
++  registry_untrusted: 'the cleanup registry file could not be trusted or read',
++  no_registry_row: 'no cleanup row is registered for this worktree',
++  other_seat: 'the cleanup row for this worktree belongs to another seat',
++  cwd_inside: 'the tree to remove is the repository itself, or the command runs inside it',
++  locked: 'the worktree is locked',
++  gitdir_mismatch: "the worktree's git pointers do not match this repository",
++  tracked_change: 'tracked files differ from HEAD or are hidden from status',
++  nested_repository: 'the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache',
++  untracked_file: 'the tree holds an untracked file',
++  head_not_on_a_branch: 'the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs',
++  ignored_path: 'an ignored file that is not a Python cache is present; git status --ignored lists it',
++  unnamed: 'no single check is named',
++};
++// refused is what refusal() read below, or undefined.
++function refusedBy(refused) {
++  return refused ? `. Refused by check ${refused.name}: ${CHECKS[refused.name]}` : '';
++}
++function denial(code, refused) {
++  return { block: true, reason: `Destructive command guard denied the command (reason=${code}): ${Object.hasOwn(HINTS, code) ? HINTS[code] : 'see the reason code'}${refusedBy(refused)}.` };
+ }
+@@ -39,4 +61,37 @@ function logClass(code) {
  
 -// Armed, deny-only audit. No fallback, no raw capture. The writer's child owns
 -// filesystem I/O; its parent and the caller each impose an independent bound.
@@ -376,28 +408,33 @@ index d146ec3..4ab67de 100644
 +// shell adapter's GUARD_DEFAULT_LOG_WRITER, appends to the default log when
 +// there is no such folder; that program is described there.
  const WRITER = String.raw`
-@@ -46,5 +79,6 @@ use POSIX qw(strftime WNOHANG);
+@@ -46,5 +101,8 @@ use POSIX qw(strftime WNOHANG);
  use Time::HiRes ();
 -my ($base, $code, $class, $cwd) = @ARGV;
-+my ($base, $code, $class, $cwd, $word) = @ARGV;
++my ($base, $code, $class, $cwd, $word, $detail) = @ARGV;
++$detail = "" unless defined $detail;
++exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
  exit 1 unless defined $cwd && $base =~ m{\A/} && -d $base;
  exit 1 unless $code =~ /\A[a-z_]{1,64}\z/ && $class =~ /\A(?:git-worktree-remove|rm|redirect|other)\z/;
 +exit 1 unless defined $word && ($word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/);
  my %short = ("\x08" => "\\b", "\t" => "\\t", "\n" => "\\n", "\x0c" => "\\f", "\r" => "\\r");
-@@ -64,3 +98,4 @@ if ($pid == 0) {
+@@ -64,3 +122,5 @@ if ($pid == 0) {
      . ",\"event\":\"deny\",\"code\":" . json_string($code)
 -    . ",\"class\":" . json_string($class) . ",\"cwd\":" . json_string($cwd) . "}\n";
 +    . ",\"class\":" . json_string($class) . ",\"cwd\":" . json_string($cwd)
-+    . ",\"word\":" . json_string($word) . "}\n";
++    . ",\"word\":" . json_string($word)
++    . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail)) . "}\n";
    sysopen(my $fh, "$base/guard.log", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or POSIX::_exit(1);
-@@ -81,2 +116,62 @@ exit 1;
+@@ -81,2 +141,65 @@ exit 1;
  `;
 +const DEFAULT_WRITER = String.raw`
 +use strict;
 +use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK LOCK_EX S_ISREG S_ISDIR);
 +use POSIX qw(strftime WNOHANG);
 +use Time::HiRes ();
-+my ($base, $sub, $code, $word, $session) = @ARGV;
++my ($base, $sub, $code, $word, $session, $detail) = @ARGV;
++$detail = "" unless defined $detail;
++exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 +exit 1 unless defined $session && $session =~ /\A[A-Za-z0-9._-]{0,64}\z/;
 +exit 1 unless $word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/;
 +exit 1 unless $code =~ /\A[a-z_]+\z/ && $base =~ m{\A/};
@@ -429,7 +466,8 @@ index d146ec3..4ab67de 100644
 +  refuse_target() unless @here && $here[0] == $folder[0] && $here[1] == $folder[1];
 +  flock($lock, LOCK_EX) or refuse_target();
 +  my $line = "{\"timestamp\":\"" . strftime("%Y-%m-%dT%H:%M:%SZ", gmtime)
-+    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\"}\n";
++    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\""
++    . ($detail eq "" ? "" : ",\"detail\":\"$detail\"") . "}\n";
 +  my ($fh, $size) = open_log();
 +  if ($size + length($line) > $limit) {
 +    my @old = lstat("$name.1");
@@ -453,7 +491,7 @@ index d146ec3..4ab67de 100644
 +exit 1;
 +`;
  
-@@ -142,8 +237,25 @@ function childRun(executable, args, options, input, budget, complete) {
+@@ -142,8 +265,27 @@ function childRun(executable, args, options, input, budget, complete) {
  }
 -async function appendLog(code, cwd) {
 +function absolute(value) { return typeof value === 'string' && value.startsWith('/') && !value.includes('\0'); }
@@ -462,16 +500,18 @@ index d146ec3..4ab67de 100644
 +}
 +// The writer and its arguments. SEAT_SCRATCH wins; otherwise the default log
 +// under XDG_STATE_HOME, else HOME/.local/state, unless RAILS_GUARD_LOG is off.
-+// An OMP tool call carries no session id, so that field is empty.
-+function logTarget(code, cwd, word) {
++// An OMP tool call carries no session id, so that field is empty. A refused
++// worktree removal adds the name of its failed check.
++function logTarget(code, cwd, word, refused) {
 +  const { SEAT_SCRATCH: scratch, RAILS_GUARD_LOG: setting, XDG_STATE_HOME: state, HOME: home } = process.env;
-+  if (seatScratch(scratch)) return [WRITER, '--', scratch, code, logClass(code), cwd, word];
++  const detail = refused ? [refused.name] : [];
++  if (seatScratch(scratch)) return [WRITER, '--', scratch, code, logClass(code), cwd, word, ...detail];
 +  if (setting === 'off') return null;
-+  if (absolute(state)) return [DEFAULT_WRITER, '--', '/', state, code, word, ''];
-+  if (absolute(home)) return [DEFAULT_WRITER, '--', home, '.local/state', code, word, ''];
++  if (absolute(state)) return [DEFAULT_WRITER, '--', '/', state, code, word, '', ...detail];
++  if (absolute(home)) return [DEFAULT_WRITER, '--', home, '.local/state', code, word, '', ...detail];
 +  return null;
 +}
-+async function appendLog(code, cwd, command) {
++async function appendLog(code, cwd, command, refused) {
    try {
      if (process.env.CLAUDE_SEAT_UNATTENDED === '1') return;
 -    const scratch = process.env.SEAT_SCRATCH;
@@ -479,18 +519,35 @@ index d146ec3..4ab67de 100644
 -    await childRun('/usr/bin/perl', ['-e', WRITER, '--', scratch, code, logClass(code), cwd],
 +    let word = UNRECORDED;
 +    try { word = logWord(command); } catch { /* A recovery fault keeps the record, with the marker. */ }
-+    const target = logTarget(code, cwd, word);
++    const target = logTarget(code, cwd, word, refused);
 +    if (!target) return;
 +    await childRun('/usr/bin/perl', ['-e', ...target],
        { env: {}, detached: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] }, '', 500, () => undefined);
-@@ -151,4 +263,4 @@ async function appendLog(code, cwd) {
+@@ -151,5 +293,5 @@ async function appendLog(code, cwd) {
  }
 -async function blocked(code, cwd) {
 -  await appendLog(code, cwd);
-+async function blocked(code, cwd, command) {
-+  await appendLog(code, cwd, command);
-   return denial(code);
-@@ -222,18 +334,20 @@ export default function register(pi) {
+-  return denial(code);
++async function blocked(code, cwd, command, refused) {
++  await appendLog(code, cwd, command, refused);
++  return denial(code, refused);
+ }
+@@ -205,4 +347,14 @@ function dependency() {
+ const VERDICT = /^[ \t]*\{[ \t]*(?:"decision"[ \t]*:[ \t]*"(no_opinion|deny)"[ \t]*,[ \t]*"reason"[ \t]*:[ \t]*"([a-z_]{1,64})"|"reason"[ \t]*:[ \t]*"([a-z_]{1,64})"[ \t]*,[ \t]*"decision"[ \t]*:[ \t]*"(no_opinion|deny)")[ \t]*\}[ \t]*(?:\n)?(?![\s\S])/;
++// The one longer verdict: a refused worktree removal with the name of the
++// failed check. The policy prints these three keys, in this order, and no other.
++const DETAILED = /^[ \t]*\{[ \t]*"decision"[ \t]*:[ \t]*"deny"[ \t]*,[ \t]*"reason"[ \t]*:[ \t]*"(unsafe_worktree_remove)"[ \t]*,[ \t]*"detail"[ \t]*:[ \t]*"([a-z_]{1,32})"[ \t]*\}[ \t]*(?:\n)?(?![\s\S])/;
++function refusal(report) {
++  if (report.fault) return undefined;
++  const match = DETAILED.exec(report.stdout.toString('utf8'));
++  return match && Object.hasOwn(CHECKS, match[2]) ? { code: match[1], name: match[2] } : undefined;
++}
+ function verdict(report) {
+   if (report.fault) return report.fault;
++  const refused = refusal(report);
++  if (refused) return refused.code;
+   const match = VERDICT.exec(report.stdout.toString('utf8'));
+@@ -222,18 +374,20 @@ export default function register(pi) {
    pi.on('tool_call', async (event, context) => {
 -    let logCwd = '';
 +    // The audit word comes only from the single command snapshot below, the
@@ -519,7 +576,7 @@ index d146ec3..4ab67de 100644
 -      if (judged.code) return await blocked(judged.code, logCwd);
 +      if (judged.code) return await blocked(judged.code, logCwd, command);
        logCwd = judged.cwd;
-@@ -242,5 +356,5 @@ export default function register(pi) {
+@@ -242,5 +396,5 @@ export default function register(pi) {
        const metadataCode = metadata(event, session, input, snapshots) || metadata(context, session, input, snapshots);
 -      if (metadataCode) return await blocked(metadataCode, logCwd);
 +      if (metadataCode) return await blocked(metadataCode, logCwd, command);
@@ -527,23 +584,80 @@ index d146ec3..4ab67de 100644
 -      if (dependencyCode) return await blocked(dependencyCode, logCwd);
 +      if (dependencyCode) return await blocked(dependencyCode, logCwd, command);
        return await childRun('/bin/bash', ['--noprofile', '--norc', '-p', ENGINE, '--policy'],
-@@ -249,5 +363,5 @@ export default function register(pi) {
+@@ -249,5 +403,5 @@ export default function register(pi) {
            const code = verdict(report);
 -          return code ? blocked(code, logCwd) : undefined;
-+          return code ? blocked(code, logCwd, command) : undefined;
++          return code ? blocked(code, logCwd, command, refusal(report)) : undefined;
          });
 -    } catch { return await blocked('adapter_input_invalid', logCwd); }
 +    } catch { return await blocked('adapter_input_invalid', logCwd, command); }
    });
 diff --git a/plugins/rails/hooks/destructive-command-guard.omp-hook.mjs b/plugins/rails/hooks/destructive-command-guard.omp-hook.mjs
-index b772763..cb82cc9 100644
+index b772763..85b84de 100644 100644
 --- a/plugins/rails/hooks/destructive-command-guard.omp-hook.mjs
 +++ b/plugins/rails/hooks/destructive-command-guard.omp-hook.mjs
 @@ -102,2 +102,3 @@ const HINT_GROUPS = [
    [["engine_failed", "engine_output_invalid", "engine_stderr_on_allow"], "the guard's engine failed; retry once and report the code if it repeats"],
 +  [["ledger_capture"], "the ledger capture verb belongs to the harness hooks, not to an agent Bash call"],
  ];
-@@ -165,4 +166,29 @@ export function guardLogClass(code) {
+@@ -108,2 +109,21 @@ const DEFAULT_HINT = "see the reason code";
+ 
++// The checks the engine can name for a refused worktree removal: a closed list
++// with the same sentences as the Claude adapter's check_sentence.
++export const CHECK_SENTENCES = Object.freeze({
++  not_whole_command: "run the six-word removal as the whole command, with every word, paths included, spelled plainly",
++  path_not_literal: "spell both paths as the registry records them, with no symlink",
++  registry_untrusted: "the cleanup registry file could not be trusted or read",
++  no_registry_row: "no cleanup row is registered for this worktree",
++  other_seat: "the cleanup row for this worktree belongs to another seat",
++  cwd_inside: "the tree to remove is the repository itself, or the command runs inside it",
++  locked: "the worktree is locked",
++  gitdir_mismatch: "the worktree's git pointers do not match this repository",
++  tracked_change: "tracked files differ from HEAD or are hidden from status",
++  nested_repository: "the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache",
++  untracked_file: "the tree holds an untracked file",
++  head_not_on_a_branch: "the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs",
++  ignored_path: "an ignored file that is not a Python cache is present; git status --ignored lists it",
++  unnamed: "no single check is named",
++});
++
+ const CWD_LIKE_KEYS = new Set(["cwd", "workingDirectory", "working_directory", "dir"]);
+@@ -132,12 +152,29 @@ function hasExactKeys(value, expected) {
+ 
+-/** The denial text for a reason code: a fixed template plus the code's hint. */
+-export function denyReason(code) {
++/**
++ * The name of the failed check in a deny for unsafe_worktree_remove, or null
++ * when the verdict is not exactly decision, reason and a detail from the list.
++ */
++function readRefusal(parsed) {
++  if (!hasExactKeys(parsed, ["decision", "reason", "detail"])) return null;
++  if (parsed.decision !== "deny" || parsed.reason !== "unsafe_worktree_remove") return null;
++  const name = parsed.detail;
++  return typeof name === "string" && Object.prototype.hasOwnProperty.call(CHECK_SENTENCES, name) ? name : null;
++}
++
++/**
++ * The denial text for a reason code: a fixed template plus the code's hint,
++ * and the failed check when the engine named one.
++ */
++export function denyReason(code, refused = null) {
+   const named = typeof code === "string" && REASON.test(code) ? code : "engine_output_invalid";
+   const hint = Object.prototype.hasOwnProperty.call(DENY_HINTS, named) ? DENY_HINTS[named] : DEFAULT_HINT;
+-  return `Destructive command guard denied the command (reason=${named}): ${hint}.`;
++  const check = refused === null ? "" : `. Refused by check ${refused}: ${CHECK_SENTENCES[refused]}`;
++  return `Destructive command guard denied the command (reason=${named}): ${hint}${check}.`;
+ }
+ 
+-function deny(code) {
++function deny(code, refused = null) {
+   const named = typeof code === "string" && REASON.test(code) ? code : "engine_output_invalid";
+-  return { decision: "deny", reason: denyReason(named), code: named };
++  const denial = { decision: "deny", reason: denyReason(named, refused), code: named };
++  if (refused !== null) denial.detail = refused;
++  return denial;
+ }
+@@ -165,4 +202,29 @@ export function guardLogClass(code) {
  
 -// The guard log writer (core Perl only, the same record as the Claude
 -// adapter's GUARD_LOG_WRITER). Arguments: SCRATCH HOME EVENT CODE CLASS CWD.
@@ -573,20 +687,23 @@ index b772763..cb82cc9 100644
 +}
 +
 +// The guard log writer (core Perl only).
-+// Arguments: SCRATCH HOME EVENT CODE CLASS CWD WORD.
++// Arguments: SCRATCH HOME EVENT CODE CLASS CWD WORD [DETAIL].
  // The writer forks: the child picks the target, creates missing folders 0700,
-@@ -179,3 +205,3 @@ use POSIX qw(strftime WNOHANG);
+@@ -179,3 +241,5 @@ use POSIX qw(strftime WNOHANG);
  use Time::HiRes ();
 -my ($scratch, $home, $event, $code, $class, $cwd) = @ARGV;
-+my ($scratch, $home, $event, $code, $class, $cwd, $word) = @ARGV;
++my ($scratch, $home, $event, $code, $class, $cwd, $word, $detail) = @ARGV;
++$detail = "" unless defined $detail;
++exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
  exit 1 unless defined $cwd;
-@@ -214,3 +240,4 @@ if ($pid == 0) {
+@@ -214,3 +278,5 @@ if ($pid == 0) {
      . ",\"class\":" . json_string($class)
 -    . ",\"cwd\":" . json_string($cwd) . "}\n";
 +    . ",\"cwd\":" . json_string($cwd)
-+    . ",\"word\":" . json_string($word) . "}\n";
++    . ",\"word\":" . json_string($word)
++    . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail)) . "}\n";
    sysopen(my $fh, "$dir/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or POSIX::_exit(1);
-@@ -237,9 +264,10 @@ export const GUARD_LOG_TIMEOUT_MS = 500;
+@@ -237,9 +303,11 @@ export const GUARD_LOG_TIMEOUT_MS = 500;
  /**
 - * The persistent guard log, the same record the Claude adapter writes. In an
 - * attended session (CLAUDE_SEAT_UNATTENDED is not "1") a denial appends one
@@ -594,7 +711,8 @@ index b772763..cb82cc9 100644
 + * The persistent guard log adds the outer executable basename or <unrecorded>
 + * to the Claude adapter's fields. In an attended session
 + * (CLAUDE_SEAT_UNATTENDED is not "1") a denial appends one
-+ * JSON line with exactly the keys timestamp, event, code, class, cwd, word to
++ * JSON line with exactly the keys timestamp, event, code, class, cwd, word
++ * (and detail, the failed check's name, when the engine named one) to
   * $SEAT_SCRATCH/guard.log when SEAT_SCRATCH is an existing absolute directory,
   * else to $HOME/.local/state/guard/guard.jsonl (missing folders created 0700,
 - * the file 0600). The line never holds the command or any argument text. The
@@ -602,21 +720,21 @@ index b772763..cb82cc9 100644
 + * the file 0600). The line never holds argument text. The file is opened
 + * no-follow and non-blocking and written only when it is a
   * regular file. Every failure is swallowed: the log never changes a decision.
-@@ -258,3 +286,3 @@ export const GUARD_LOG_TIMEOUT_MS = 500;
+@@ -258,3 +326,3 @@ export const GUARD_LOG_TIMEOUT_MS = 500;
   */
 -export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PERL } = {}) {
-+export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PERL, word = UNRECORDED } = {}) {
++export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PERL, word = UNRECORDED, detail = "" } = {}) {
    try {
-@@ -269,5 +297,7 @@ export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PER
+@@ -269,5 +337,7 @@ export function appendGuardLog(env, event, code, cwd, { perlPath = GUARD_LOG_PER
      if (logCwd.includes("\0")) return;
 +    // Direct callers also get the marker for anything but a safe basename.
 +    if (typeof word !== "string" || !BASENAME.test(word) || RESERVED_HEADS.has(word)) word = UNRECORDED;
      const result = spawnSync(
        perlPath,
 -      ["-e", GUARD_LOG_WRITER, "--", scratch, home, event, code, guardLogClass(code), logCwd],
-+      ["-e", GUARD_LOG_WRITER, "--", scratch, home, event, code, guardLogClass(code), logCwd, word],
++      ["-e", GUARD_LOG_WRITER, "--", scratch, home, event, code, guardLogClass(code), logCwd, word, ...(detail ? [detail] : [])],
        {
-@@ -388,13 +418,10 @@ function readInputCwd(input) {
+@@ -388,13 +458,10 @@ function readInputCwd(input) {
  
 -function classifyToolCall(event) {
 -  if (!isObject(event) || event.type !== "tool_call") return "malformed";
@@ -638,27 +756,32 @@ index b772763..cb82cc9 100644
 +  const command = event.input.command;
 +  return typeof command === "string" ? command : null;
  }
-@@ -477,3 +504,2 @@ export function createDestructiveCommandGuardHook({
+@@ -445,2 +512,4 @@ export function runDestructiveCommandPolicy(
+   }
++  const refused = readRefusal(parsed);
++  if (refused !== null) return deny(parsed.reason, refused);
+   if (
+@@ -477,3 +546,2 @@ export function createDestructiveCommandGuardHook({
  } = {}) {
 -  const logOptions = { perlPath: guardLogPerl };
    return function destructiveCommandGuardHook(pi) {
-@@ -484,4 +510,14 @@ export function createDestructiveCommandGuardHook({
+@@ -484,4 +552,14 @@ export function createDestructiveCommandGuardHook({
        let logCwd = "";
 +      let command;
-+      const logDeny = (code) => {
++      const logDeny = (code, detail = "") => {
 +        let word = UNRECORDED;
 +        try {
 +          word = guardLogWord(command);
 +        } catch {
 +          // Missing metadata must not cost the record or change the decision.
 +        }
-+        appendGuardLog(env, "deny", code, logCwd, { perlPath: guardLogPerl, word });
++        appendGuardLog(env, "deny", code, logCwd, { perlPath: guardLogPerl, word, detail });
 +      };
        const block = (code) => {
 -        appendGuardLog(env, "deny", code, logCwd, logOptions);
 +        logDeny(code);
          return { block: true, reason: denyReason(code) };
-@@ -489,5 +525,5 @@ export function createDestructiveCommandGuardHook({
+@@ -489,5 +567,5 @@ export function createDestructiveCommandGuardHook({
        try {
 -        const classification = classifyToolCall(event);
 -        if (classification === "non_bash") return;
@@ -667,7 +790,7 @@ index b772763..cb82cc9 100644
 +        if (command === undefined) return;
 +        if (command === null) return block("adapter_input_invalid");
  
-@@ -517,4 +553,6 @@ export function createDestructiveCommandGuardHook({
+@@ -517,4 +595,6 @@ export function createDestructiveCommandGuardHook({
  
 +        // A getter can return a different value from the classification read.
 +        command = event.input.command;
@@ -675,13 +798,13 @@ index b772763..cb82cc9 100644
 -          event.input.command,
 +          command,
            judgedCwd,
-@@ -530,3 +568,3 @@ export function createDestructiveCommandGuardHook({
+@@ -530,3 +610,3 @@ export function createDestructiveCommandGuardHook({
          if (result.decision === "no_opinion") return;
 -        appendGuardLog(env, "deny", result.code, judgedCwd, logOptions);
-+        logDeny(result.code);
++        logDeny(result.code, result.detail);
          return { block: true, reason: result.reason };
 diff --git a/plugins/rails/hooks/destructive-command-guard.sh b/plugins/rails/hooks/destructive-command-guard.sh
-index b27bc2a..ad2e80c 100644
+index b27bc2a..a08a1a9 100644 100644
 --- a/plugins/rails/hooks/destructive-command-guard.sh
 +++ b/plugins/rails/hooks/destructive-command-guard.sh
 @@ -258,5 +258,7 @@ TIMEOUT_SECONDS=8
@@ -694,13 +817,43 @@ index b27bc2a..ad2e80c 100644
  GUARD_LOG_INPUT=""
 +GUARD_LOG_SESSION=""
  
-@@ -319,3 +321,4 @@ policy_deny_dependency() {
+@@ -287,5 +289,28 @@ emit_policy() {
+ 
++# The name of the check that refused a worktree removal, always one of the fixed
++# names check_sentence lists. It is text for a person: it is set only where a
++# check has already failed, it is read only to print, and no decision reads it.
++# It never holds a path or a file name: a repository chooses those, and a denial
++# is read by a model. The first name set stands until judge_worktree_segment
++# clears it for the next segment. A failure that sets no name prints as unnamed;
++# a check whose own helper failed (a git call, a find) is one of those, because
++# the state it asks about is not known. A git pointer that does not resolve is a
++# gitdir_mismatch.
++REMOVE_DETAIL=""
++name_failed_check() { # NAME
++  REMOVE_DETAIL="${REMOVE_DETAIL:-$1}"
++}
++
++# While the cleanup registry is armed, a refused worktree removal prints
++# emit_policy's two keys and then detail. With CLEANUP_ITEMS_REGISTRY unset or
++# empty no detail is printed, so an install that never arms the registry prints
++# exactly what it printed before the detail existed. No other reason ever
++# carries one.
+ policy_deny() {
+   redacted_log "$1"
+-  emit_policy deny "$1"
++  if [ "$1" = unsafe_worktree_remove ] && [ -n "${CLEANUP_ITEMS_REGISTRY:-}" ]; then
++    printf '{"decision":"deny","reason":"%s","detail":"%s"}\n' "$1" "${REMOVE_DETAIL:-unnamed}"
++  else
++    emit_policy deny "$1"
++  fi
+   exit 0
+@@ -319,3 +344,4 @@ policy_deny_dependency() {
  # protocol. The persistent guard log below is separate: it opens its file only
 -# through the no-follow writer and adds the cwd.
 +# through a no-follow writer and adds the outer command word, and the cwd or
 +# the session id.
  audit_record() {
-@@ -332,19 +335,28 @@ redacted_log() {
+@@ -332,19 +358,32 @@ redacted_log() {
  
 -# The persistent guard log, armed only. In an attended session
 -# (CLAUDE_SEAT_UNATTENDED is not 1) whose SEAT_SCRATCH is an existing absolute
@@ -727,7 +880,9 @@ index b27bc2a..ad2e80c 100644
 +# word. Otherwise it goes to the default log, harness-rails/guard-denials.jsonl
 +# in the user's state folder (guard_default_log_base), and holds only the time,
 +# the reason code, the outer command word and the session id; RAILS_GUARD_LOG
-+# set to exactly off turns the default log off. A line never holds an argument
++# set to exactly off turns the default log off. In either log, a refused
++# worktree removal whose failed check the engine named also holds that name.
++# A line never holds an argument
 +# or any other command text. The class is a pure function of the reason code
 +# (guard_log_class), never a re-parse of the command. The word is the basename
 +# of the command's first literal word, or the marker <unrecorded>
@@ -738,32 +893,37 @@ index b27bc2a..ad2e80c 100644
 +# deny line is printed. The two fixed lines of the crash trap are not logged:
 +# it runs builtins only.
 +# The SEAT_SCRATCH log's writer (core Perl only). Arguments: BASE NAME EVENT
-+# CODE CLASS CWD WORD. BASE must be an existing absolute directory. WORD must
-+# be <unrecorded> or a safe basename (the caller substitutes the marker for
-+# anything else); any other value exits 1. The file is opened for append with
++# CODE CLASS CWD WORD [DETAIL]. BASE must be an existing absolute directory.
++# WORD must be <unrecorded> or a safe basename (the caller substitutes the
++# marker for anything else), and DETAIL at most 32 characters of [a-z_]; any
++# other value exits 1. The file is opened for append with
 +# O_NOFOLLOW and O_NONBLOCK, created 0600, and written only when it is a
 +# regular file, so a symlink, FIFO or directory planted at the log path is
 +# never followed, waited on or written. One JSON object per line with exactly
-+# the keys timestamp, event, code, class, cwd, word, in that order; strings are
++# the keys timestamp, event, code, class, cwd, word, in that order, then detail
++# when DETAIL is not empty; strings are
  # escaped the way JSON.stringify escapes them. The whole append is bounded by
-@@ -361,4 +373,5 @@ $SIG{ALRM} = sub { exit 1 };
+@@ -361,4 +400,7 @@ $SIG{ALRM} = sub { exit 1 };
  Time::HiRes::alarm(0.5);
 -my ($base, $name, $event, $code, $class, $cwd) = @ARGV;
-+my ($base, $name, $event, $code, $class, $cwd, $word) = @ARGV;
++my ($base, $name, $event, $code, $class, $cwd, $word, $detail) = @ARGV;
  exit 1 unless defined $cwd;
++$detail = "" unless defined $detail;
++exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 +exit 1 unless defined $word && ($word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/);
  exit 1 unless $event eq "deny" && $code =~ /\A[a-z_]+\z/;
-@@ -378,3 +391,4 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
+@@ -378,3 +420,5 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
    . ",\"class\":" . json_string($class)
 -  . ",\"cwd\":" . json_string($cwd) . "}\n";
 +  . ",\"cwd\":" . json_string($cwd)
-+  . ",\"word\":" . json_string($word) . "}\n";
++  . ",\"word\":" . json_string($word)
++  . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail)) . "}\n";
  sysopen(my $fh, "$base/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
-@@ -386,2 +400,98 @@ exit((defined $wrote && $wrote == length $line) ? 0 : 1);
+@@ -386,2 +430,101 @@ exit((defined $wrote && $wrote == length $line) ? 0 : 1);
  
 +# The default log's writer (core Perl only), the same program as the optional
-+# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION. The log
-+# folder is BASE/SUB/harness-rails. BASE must exist; each missing folder below
++# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION [DETAIL].
++# The log folder is BASE/SUB/harness-rails. BASE must exist; each missing folder below
 +# it is created 0700, and those above the log folder are followed normally. The
 +# log folder must be a real folder, not a symlink, owned by this user with no
 +# group or other permission bit; the writer enters it, checks it is still that
@@ -773,8 +933,8 @@ index b27bc2a..ad2e80c 100644
 +# on the folder covers the size check, the rotation and the append: a line that
 +# would take the file past 1 MiB first renames it to guard-denials.jsonl.1,
 +# replacing the older one, and a short write is cut back. One JSON object per
-+# line with exactly the keys timestamp, code, word, session, in that order;
-+# each value is checked against its grammar, so none needs escaping. A child
++# line with exactly the keys timestamp, code, word, session, in that order,
++# then detail when DETAIL is not empty; each value is checked against its grammar, so none needs escaping. A child
 +# does the file work under a 0.5 s alarm and the parent stops it after 0.45 s,
 +# so a lock not had in time drops only this line. Any other doubt writes
 +# nothing. Exit 0 means the line was written; the caller ignores the status.
@@ -785,7 +945,9 @@ index b27bc2a..ad2e80c 100644
 +use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK LOCK_EX S_ISREG S_ISDIR);
 +use POSIX qw(strftime WNOHANG);
 +use Time::HiRes ();
-+my ($base, $sub, $code, $word, $session) = @ARGV;
++my ($base, $sub, $code, $word, $session, $detail) = @ARGV;
++$detail = "" unless defined $detail;
++exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 +exit 1 unless defined $session && $session =~ /\A[A-Za-z0-9._-]{0,64}\z/;
 +exit 1 unless $word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/;
 +exit 1 unless $code =~ /\A[a-z_]+\z/ && $base =~ m{\A/};
@@ -817,7 +979,8 @@ index b27bc2a..ad2e80c 100644
 +  refuse_target() unless @here && $here[0] == $folder[0] && $here[1] == $folder[1];
 +  flock($lock, LOCK_EX) or refuse_target();
 +  my $line = "{\"timestamp\":\"" . strftime("%Y-%m-%dT%H:%M:%SZ", gmtime)
-+    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\"}\n";
++    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\""
++    . ($detail eq "" ? "" : ",\"detail\":\"$detail\"") . "}\n";
 +  my ($fh, $size) = open_log();
 +  if ($size + length($line) > $limit) {
 +    my @old = lstat("$name.1");
@@ -858,8 +1021,10 @@ index b27bc2a..ad2e80c 100644
 +}
 +
  # Sets GUARD_LOG_CLASS for a reason code. Codes that more than one branch
-@@ -398,17 +508,66 @@ guard_log_class() {
+@@ -398,17 +541,66 @@ guard_log_class() {
  
+-guard_log_append() { # EVENT CODE
+-  local cwd=""
 +# The guard log's word, the same derivation as both OMP adapters. Only the
 +# first 4096 characters of the command are read. Leading spaces, tabs and LFs
 +# are skipped; the head is the run of [A-Za-z0-9_./+-] that follows, and it
@@ -896,8 +1061,7 @@ index b27bc2a..ad2e80c 100644
 +  printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j "$GUARD_LOG_WORD_FILTER"
 +}
 +
- guard_log_append() { # EVENT CODE
--  local cwd=""
++guard_log_append() { # EVENT CODE [DETAIL]
 +  local cwd="" word="<unrecorded>" seat=""
    [ "${CLAUDE_SEAT_UNATTENDED:-}" = "1" ] && return 0
    [ -x /usr/bin/perl ] || return 0
@@ -927,32 +1091,289 @@ index b27bc2a..ad2e80c 100644
 +  esac
 +  if [ -n "$seat" ]; then
 +    guard_log_class "$2"
-+    /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$seat" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" </dev/null >/dev/null 2>&1 || :
++    /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$seat" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" "${3:-}" </dev/null >/dev/null 2>&1 || :
 +  else
-+    /usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" -- "$GUARD_LOG_BASE" "$GUARD_LOG_SUB" "$2" "$word" "$GUARD_LOG_SESSION" </dev/null >/dev/null 2>&1 || :
++    /usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" -- "$GUARD_LOG_BASE" "$GUARD_LOG_SUB" "$2" "$word" "$GUARD_LOG_SESSION" "${3:-}" </dev/null >/dev/null 2>&1 || :
    fi
 -  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" </dev/null >/dev/null 2>&1 || :
    return 0
-@@ -485,4 +644,5 @@ deny_hint() {
+@@ -483,10 +675,39 @@ deny_hint() {
+ 
+-# Denies with a reason code: the fixed template, the code's hint and the fixed
++# Sets CHECK_SENTENCE to the one fixed sentence for a failed check of a
++# worktree removal; returns 1 for a name that is not in this closed list. A
++# sentence says only what its check establishes, for every cause that sets the
++# name, and holds no character that needs JSON escaping.
++CHECK_SENTENCE=""
++check_sentence() { # NAME
++  case "$1" in
++    not_whole_command) CHECK_SENTENCE='run the six-word removal as the whole command, with every word, paths included, spelled plainly' ;;
++    path_not_literal) CHECK_SENTENCE='spell both paths as the registry records them, with no symlink' ;;
++    registry_untrusted) CHECK_SENTENCE='the cleanup registry file could not be trusted or read' ;;
++    no_registry_row) CHECK_SENTENCE='no cleanup row is registered for this worktree' ;;
++    other_seat) CHECK_SENTENCE='the cleanup row for this worktree belongs to another seat' ;;
++    cwd_inside) CHECK_SENTENCE='the tree to remove is the repository itself, or the command runs inside it' ;;
++    locked) CHECK_SENTENCE='the worktree is locked' ;;
++    gitdir_mismatch) CHECK_SENTENCE="the worktree's git pointers do not match this repository" ;;
++    tracked_change) CHECK_SENTENCE='tracked files differ from HEAD or are hidden from status' ;;
++    nested_repository) CHECK_SENTENCE='the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache' ;;
++    untracked_file) CHECK_SENTENCE='the tree holds an untracked file' ;;
++    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs' ;;
++    ignored_path) CHECK_SENTENCE='an ignored file that is not a Python cache is present; git status --ignored lists it' ;;
++    unnamed) CHECK_SENTENCE='no single check is named' ;;
++    *) return 1 ;;
++  esac
++}
++
++# Denies with a reason code: the fixed template, the code's hint (then, for a
++# refused worktree removal the engine gave a detail for, the check's name and
++# the CHECK_SENTENCE run_adapter set) and the fixed
  # no-bypass sentence, printed by one builtin printf between the two verdict
 -# flags, then the audit record and the guard log, which fork. The hints hold
 -# no characters that need JSON escaping.
+-emit_claude_deny() {
+-  local code="${1:-}"
 +# flags, then the audit record and the guard log, which fork; the guard log
 +# runs with stderr discarded, so no fault of it prints. The hints hold no
 +# characters that need JSON escaping.
- emit_claude_deny() {
-@@ -495,3 +655,3 @@ emit_claude_deny() {
++emit_claude_deny() { # CODE [DETAIL]
++  local code="${1:-}" detail="${2:-}"
+   case "$code" in ''|*[!a-z_]*) code=engine_output_invalid ;; esac
+   deny_hint "$code"
++  [ -z "$detail" ] || DENY_HINT="$DENY_HINT. Refused by check $detail: $CHECK_SENTENCE"
+   VERDICT_STARTED=1
+@@ -495,3 +716,3 @@ emit_claude_deny() {
    redacted_log "$code"
 -  guard_log_append deny "$code"
-+  guard_log_append deny "$code" 2>/dev/null
++  guard_log_append deny "$code" "$detail" 2>/dev/null
    exit 0
-@@ -4922,2 +5082,5 @@ run_adapter() {
+@@ -2462,2 +2683,3 @@ validate_cleanup_registry_file() {
+ 
++# Returns 1 when it refuses the spelling, 2 when the path does not resolve.
+ literal_cleanup_dir() {
+@@ -2468,3 +2690,3 @@ literal_cleanup_dir() {
+   has_symlink_component "$raw" && return 1
+-  resolved="$(canonical_dir "$raw")" || return 1
++  resolved="$(canonical_dir "$raw")" || return 2
+   [ "$resolved" = "$raw" ] || return 1
+@@ -2481,3 +2703,4 @@ literal_cleanup_dir() {
+ # registry row's stored repository with this result. The typed word is never
+-# used again.
++# used again. Returns 1 when it refuses the spelling, 2 when the path does not
++# resolve.
+ cleanup_repo_dir() { # WORD RAW-WORD
+@@ -2495,4 +2718,4 @@ cleanup_repo_dir() { # WORD RAW-WORD
+   case "/$path/" in */../*|*/./*) return 1 ;; esac
+-  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 1
+-  case "$resolved" in /*) ;; *) return 1 ;; esac
++  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 2
++  case "$resolved" in /*) ;; *) return 2 ;; esac
+   printf '%s' "$resolved"
+@@ -2515,3 +2738,4 @@ cleanup_git_raw_shape() {
+ # Reads every row before returning true. A malformed row anywhere cannot
+-# authorize a removal.
++# authorize a removal. Returns 2 when the file is not trusted or not well
++# formed, 1 when no row matches.
+ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
+@@ -2520,3 +2744,3 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
+   [ "$require_seat" -eq 0 ] || [ -n "$seat" ] || return 1
+-  trusted_cleanup_registry || return 1
++  trusted_cleanup_registry || return 2
+   while IFS= read -r line || [ -n "$line" ]; do
+@@ -2524,8 +2748,8 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
+       first=0
+-      [ "$line" = "$CLEANUP_REGISTRY_HEADER" ] || return 1
++      [ "$line" = "$CLEANUP_REGISTRY_HEADER" ] || return 2
+       continue
+     fi
+-    split_tsv_line "$line" 6 || return 1
+-    case "${TSV_FIELDS[0]}" in /*) ;; *) return 1 ;; esac
+-    case "${TSV_FIELDS[1]}" in /*) ;; *) return 1 ;; esac
++    split_tsv_line "$line" 6 || return 2
++    case "${TSV_FIELDS[0]}" in /*) ;; *) return 2 ;; esac
++    case "${TSV_FIELDS[1]}" in /*) ;; *) return 2 ;; esac
+     [ "${TSV_FIELDS[0]}" = "$want_repo" ] || continue
+@@ -2536,3 +2760,4 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
+   done < "$CLEANUP_ITEMS_REGISTRY"
+-  [ "$first" -eq 0 ] && [ "$matched" -eq 1 ]
++  [ "$first" -eq 0 ] || return 2
++  [ "$matched" -eq 1 ]
+ }
+@@ -2556,2 +2781,14 @@ cleanup_registry_mentions_worktree() { # REPO PATH
+ 
++# Names the registry check that failed, from cleanup_registry_worktree_row's
++# status. Runs only after that refusal, and decides nothing.
++name_registry_refusal() { # STATUS REPO PATH
++  if [ "$1" -ne 1 ]; then
++    name_failed_check registry_untrusted
++  elif cleanup_registry_mentions_worktree "$2" "$3"; then
++    name_failed_check other_seat
++  else
++    name_failed_check no_registry_row
++  fi
++}
++
+ CLEANUP_GIT_DIR=""
+@@ -2615,2 +2852,3 @@ read_cleanup_pointer() { # FILE PREFIX
+ # succeeds, so a swapped gitfile cannot select executable repository config.
++# Only the lock is named here; the caller names every other failure.
+ bind_cleanup_worktree_gitdir() { # TARGET REPO
+@@ -2632,3 +2870,3 @@ bind_cleanup_worktree_gitdir() { # TARGET REPO
+   [ "$repo_git" = "$common" ] || return 1
+-  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || return 1
++  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || { name_failed_check locked; return 1; }
+   CLEANUP_GIT_DIR="$admin"
+@@ -2653,4 +2891,5 @@
+   found="$(/usr/bin/find -P "$target" -mindepth 2 -iname .git \
+     -print -quit 2>/dev/null)" || status=$?
+-  [ "$status" -eq 0 ] && [ -z "$found" ]
++  [ "$status" -eq 0 ] || return 1
++  [ -z "$found" ] || { name_failed_check nested_repository; return 1; }
+ }
+@@ -2669,3 +2908,4 @@ cleanup_cache_markers_absent() { # TARGET
+     -print -quit 2>/dev/null)" || status=$?
+-  [ "$status" -eq 0 ] && [ -z "$found" ]
++  [ "$status" -eq 0 ] || return 1
++  [ -z "$found" ] || { name_failed_check nested_repository; return 1; }
+ }
+@@ -2680,8 +2920,14 @@ cleanup_symlink_matches_index() { # PATH OID
+   cleanup_git hash-object --stdin < <(printf '%s' "$link_text") || return 1
+-  [ "$CLEANUP_GIT_OUTPUT" = "$2" ]
++  [ "$CLEANUP_GIT_OUTPUT" = "$2" ] || { name_failed_check tracked_change; return 1; }
+ }
+ 
++# diff-index --quiet exits 1 for a difference; any other failure, a path this
++# check cannot read (one git quotes) and an entry it does not know (a submodule)
++# stay unnamed.
+ cleanup_tracked_files_match_index() {
+   local line meta mode rest oid stage path hash_paths="" expected=""
+-  cleanup_git diff-index --cached --quiet --no-ext-diff HEAD -- || return 1
++  if ! cleanup_git diff-index --cached --quiet --no-ext-diff HEAD --; then
++    [ "$CLEANUP_GIT_STATUS" -ne 1 ] || name_failed_check tracked_change
++    return 1
++  fi
+   cleanup_git ls-files --stage || return 1
+@@ -2695,10 +2941,10 @@ cleanup_tracked_files_match_index() {
+     oid="${rest%% *}"; stage="${rest#* }"
+-    [ "$stage" = 0 ] || return 1
++    [ "$stage" = 0 ] || { name_failed_check tracked_change; return 1; }
+     case "$mode" in
+       100644) [ -f "$CLEANUP_GIT_WORK_TREE/$path" ] && [ ! -L "$CLEANUP_GIT_WORK_TREE/$path" ] \
+-        && [ ! -x "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1 ;;
++        && [ ! -x "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; } ;;
+       100755) [ -f "$CLEANUP_GIT_WORK_TREE/$path" ] && [ ! -L "$CLEANUP_GIT_WORK_TREE/$path" ] \
+-        && [ -x "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1 ;;
++        && [ -x "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; } ;;
+       120000)
+-        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1
++        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; }
+         cleanup_symlink_matches_index "$CLEANUP_GIT_WORK_TREE/$path" "$oid" || return 1
+@@ -2713,3 +2959,3 @@ cleanup_tracked_files_match_index() {
+   cleanup_git -C "$CLEANUP_GIT_WORK_TREE" hash-object --no-filters --stdin-paths <<< "$hash_paths" || return 1
+-  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ]
++  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ] || { name_failed_check tracked_change; return 1; }
+ }
+@@ -2717,3 +2963,6 @@ cleanup_tracked_files_match_index() {
+ # Every ignored path must be a Python cache (cleanup_cache_path_allowed), and
+-# no allowed directory may hold a repository-shaped entry.
++# no allowed directory may hold a repository-shaped entry. A name git quotes is
++# refused unread, even below a cache. git's escapes never stand for a slash or a
++# plain letter, so a cache still shows in the quoted form; that refusal stays
++# unnamed, because ignored_path says the file is not a Python cache.
+ cleanup_ignored_paths_allowed() {
+@@ -2723,5 +2972,12 @@ cleanup_ignored_paths_allowed() {
+     [ -n "$path" ] || continue
+-    case "$path" in \"*) return 1 ;; esac
+-    case "/$path/" in *//*|*/./*|*/../*) return 1 ;; esac
+-    cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || return 1
++    case "$path" in
++      \"*)
++        case "/${path#?}" in
++          */__pycache__/*|*/.pytest_cache/*|*.pyc\") ;;
++          *) name_failed_check ignored_path ;;
++        esac
++        return 1 ;;
++    esac
++    case "/$path/" in *//*|*/./*|*/../*) name_failed_check ignored_path; return 1 ;; esac
++    cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || { name_failed_check ignored_path; return 1; }
+   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
+@@ -2740,3 +2996,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
+   cleanup_git ls-files --others --exclude-standard || return 1
+-  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
++  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check untracked_file; return 1; }
+   if [ "$mode" != any ]; then
+@@ -2748,3 +3004,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
+     tag="${line:0:1}"
+-    case "$tag" in [a-z]|S) return 1 ;; esac
++    case "$tag" in [a-z]|S) name_failed_check tracked_change; return 1 ;; esac
+   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
+@@ -2755,3 +3011,3 @@ cleanup_worktree_head_is_safe() {
+   cleanup_git for-each-ref --format='%(refname)' refs/worktree refs/bisect || return 1
+-  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
++  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
+   cleanup_git rev-parse --verify 'HEAD^{commit}' || return 1
+@@ -2764,3 +3020,3 @@ cleanup_worktree_head_is_safe() {
+   cleanup_git for-each-ref --contains="$head" --format='%(refname)' refs/remotes || return 1
+-  [ -n "$CLEANUP_GIT_OUTPUT" ]
++  [ -n "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
+ }
+@@ -2771,13 +3027,14 @@ validate_registered_cleanup_worktree_remove() {
+   local raw_segment="$1" repo target
+-  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] || return 1
+-  cleanup_git_raw_shape "$raw_segment" || return 1
++  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] || { name_failed_check not_whole_command; return 1; }
++  cleanup_git_raw_shape "$raw_segment" || { name_failed_check not_whole_command; return 1; }
+   [ "${#WORDS[@]}" -eq 6 ] && [ "${WORDS[0]}" = git ] && [ "${WORDS[1]}" = -C ] \
+-    && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || return 1
+-  repo="$(cleanup_repo_dir "${WORDS[2]}" "${SPLIT_RAW[2]}")" || return 1
+-  target="$(literal_cleanup_dir "${WORDS[5]}")" || return 1
+-  cleanup_registry_worktree_row "$repo" "$target" 1 || return 1
+-  [ "$target" != "$repo" ] || return 1
+-  [ "$target" != "$WORKTREE_ROOT" ] && [ "$target" != "$CWD_CANON" ] || return 1
+-  strict_descendant "$CWD_CANON" "$target" && return 1
+-  bind_cleanup_worktree_gitdir "$target" "$repo" || return 1
++    && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || { name_failed_check not_whole_command; return 1; }
++  repo="$(cleanup_repo_dir "${WORDS[2]}" "${SPLIT_RAW[2]}")" || { [ "$?" -ne 1 ] || name_failed_check path_not_literal; return 1; }
++  target="$(literal_cleanup_dir "${WORDS[5]}")" || { [ "$?" -ne 1 ] || name_failed_check path_not_literal; return 1; }
++  cleanup_registry_worktree_row "$repo" "$target" 1 || { name_registry_refusal "$?" "$repo" "$target"; return 1; }
++  [ "$target" != "$repo" ] || { name_failed_check cwd_inside; return 1; }
++  [ "$target" != "$WORKTREE_ROOT" ] && [ "$target" != "$CWD_CANON" ] || { name_failed_check cwd_inside; return 1; }
++  strict_descendant "$CWD_CANON" "$target" && { name_failed_check cwd_inside; return 1; }
++  # A lock has already named itself, and the first name stands.
++  bind_cleanup_worktree_gitdir "$target" "$repo" || { name_failed_check gitdir_mismatch; return 1; }
+   # Tracked state, untracked files, nested repositories and HEAD refuse first.
+@@ -3587,2 +3844,3 @@ judge_worktree_segment() {
+   TEMP_ONLY_REMOVE=0
++  REMOVE_DETAIL=""
+   # The two patterns below find the git word on the segment with its
+@@ -3612,3 +3870,3 @@ judge_worktree_segment() {
+     # therefore refuses every spelling except the exact six-word form.
+-    [ "$NORMALIZE_UNSAFE" -eq 0 ] || policy_deny unsafe_worktree_remove
++    [ "$NORMALIZE_UNSAFE" -eq 0 ] || { name_failed_check not_whole_command; policy_deny unsafe_worktree_remove; }
+     initialize_context
+@@ -3623,2 +3881,3 @@ judge_worktree_segment() {
+     # substitutions, repeated -C) is never left without a decision.
++    name_failed_check not_whole_command
+     policy_deny unsafe_worktree_remove
+@@ -3628,2 +3887,3 @@ judge_worktree_segment() {
+     # without a decision.
++    name_failed_check not_whole_command
+     policy_deny unsafe_worktree_remove
+@@ -4800,2 +5060,3 @@ run_policy() {
+   if [ "$saw_temp_only" -eq 1 ] && { [ "$all_accepted" -eq 0 ] || [ "$saw_rm" -eq 1 ]; }; then
++    name_failed_check not_whole_command
+     policy_deny unsafe_worktree_remove
+@@ -4914,2 +5175,3 @@ run_adapter() {
+   local runner_rc=0
++  local detail
+   local framing_re='^__GUARD_RUNNER__ status=([0-9]+) timed_out=([01]) stderr_lines=([0-9]+) stderr_other=([0-9]+) nul=([01])$'
+@@ -4922,2 +5184,5 @@ run_adapter() {
    [ -f "$POLICY_PATH" ] || emit_claude_deny dependency_missing_engine
 +  # Two output lines: the session id, only for the guard log, then the
 +  # normalized input. An absent session id, or one outside its grammar, is an
 +  # empty line and never a fault.
    normalized="$(HOME=/dev/null "$JQ_BIN" -cers '
-@@ -4930,4 +5093,8 @@ run_adapter() {
+@@ -4930,4 +5195,8 @@ run_adapter() {
          (.cwd | type == "string" and length > 0 and (test("[\u0000-\u0008\u000b-\u001f\u007f]") | not)))
 -    ) | .[0] | {cwd:.cwd,command:.tool_input.command}
 +    ) | .[0]
@@ -962,6 +1383,40 @@ index b27bc2a..ad2e80c 100644
 +  GUARD_LOG_SESSION="${normalized%%$'\n'*}"
 +  normalized="${normalized#*$'\n'}"
    [ -n "$normalized" ] || emit_claude_deny adapter_input_invalid
+@@ -4959,3 +5228,4 @@ run_adapter() {
+   # not_explicit_operation or accepted. Anything else, an allow included, is
+-  # invalid output and denies.
++  # invalid output and denies. Only a deny for unsafe_worktree_remove may hold
++  # a third key, detail, naming the failed check; no other key is read.
+   parsed="$(printf '%s' "$body" | HOME=/dev/null "$JQ_BIN" -ers '
+@@ -4963,6 +5233,10 @@ run_adapter() {
+       length == 1 and
+-      (.[0] | type == "object" and keys == ["decision","reason"] and
++      (.[0] | type == "object" and
+         (.decision == "deny" or .decision == "no_opinion") and
+-        (.reason | type == "string" and test("^[a-z_]+$")))
+-    ) | .[0] | [.decision,.reason] | @tsv
++        (.reason | type == "string" and test("^[a-z_]+$")) and
++        (keys == ["decision","reason"] or
++          (.decision == "deny" and .reason == "unsafe_worktree_remove" and
++            keys == ["decision","detail","reason"] and
++            (.detail | type == "string" and test("\\A[a-z_]+\\z")))))
++    ) | .[0] | [.decision,.reason,(.detail // "")] | @tsv
+   ' 2>/dev/null)" || emit_claude_deny engine_output_invalid
+@@ -4970,3 +5244,7 @@ run_adapter() {
+   decision="${parsed%%$'\t'*}"
+-  reason="${parsed#*$'\t'}"
++  parsed="${parsed#*$'\t'}"
++  reason="${parsed%%$'\t'*}"
++  detail="${parsed#*$'\t'}"
++  # A name outside the closed list is invalid output, like any other.
++  [ -z "$detail" ] || check_sentence "$detail" || emit_claude_deny engine_output_invalid
+   case "$decision/$reason" in
+@@ -4982,3 +5260,3 @@ run_adapter() {
+       exit 0 ;;
+-    deny/*) emit_claude_deny "$reason" ;;
++    deny/*) emit_claude_deny "$reason" "$detail" ;;
+   esac
 '''
 
 

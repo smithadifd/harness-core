@@ -136,9 +136,13 @@ Reviewed command text is never executed by the adapter.
 Engine stdout is one ASCII object line, optionally followed by one LF, with
 horizontal whitespace permitted around punctuation. Exactly two literal,
 unescaped keys, `decision` and `reason`, occur once each, in either order.
-Values are unescaped; reasons match `[a-z_]{1,64}`. Extra keys, duplicate keys,
-multiple values, multiline output, CR, NUL, escapes, unknown decisions and
-missing fields block `engine_output_invalid`.
+Values are unescaped; reasons match `[a-z_]{1,64}`. One longer form is read: a
+`deny` for `unsafe_worktree_remove` may add `detail`, the name of the check
+that refused the removal, from the closed list in the module's `CHECKS` table.
+Its keys stand in the policy's own order: `decision`, `reason`, `detail`. An
+unknown name, a `detail` on any other verdict, any other key (a `path`
+included), duplicate keys, multiple values, multiline output, CR, NUL, escapes,
+unknown decisions and missing fields block `engine_output_invalid`.
 
 | Engine result | Callback |
 |---|---|
@@ -147,10 +151,12 @@ missing fields block `engine_output_invalid`.
 | `no_opinion/accepted`, any stderr | block `engine_stderr_on_accept` |
 | `no_opinion/not_explicit_operation`, any stderr | block `engine_failed` |
 | `deny` with a valid reason | block with that code; bounded stderr is not echoed |
+| `deny/unsafe_worktree_remove` with a valid `detail` | block with that code, its hint, then `Refused by check <name>: <sentence>.` |
 | `allow`, unknown reason pairing or malformed framing | block `engine_output_invalid` |
 
 A block is exactly `{block:true,reason:<fixed template with validated code and
-fixed hint>}`. Unknown valid denial codes receive a generic hint. No command,
+fixed hint>}`, with the failed check's fixed sentence after the hint when the
+policy named one. Unknown valid denial codes receive a generic hint. No command,
 ID, cwd, stderr, caught message or stack is included in the outward reason.
 `undefined` means no objection, not permission or proof that another guard ran.
 The adapter never returns explicit allow or `block:false`.
@@ -173,7 +179,9 @@ cannot settle or append twice.
   code, class, cwd and word, in that order. Otherwise the default log,
   `harness-rails/guard-denials.jsonl` below an absolute `XDG_STATE_HOME`, else
   below `.local/state` in an absolute `HOME`, records exactly timestamp, code,
-  word and session; `RAILS_GUARD_LOG` set to exactly `off` disables it. The
+  word and session; `RAILS_GUARD_LOG` set to exactly `off` disables it. In
+  either log, a refused worktree removal whose failed check the policy named
+  adds that name as a last field, `detail`. The
   session is always empty here: an OMP tool call names none. The default log's
   writer is the shell adapter's own program, with its checks (a private folder
   and file owned by the effective uid, one link, no symlink at either), its
@@ -208,7 +216,7 @@ cannot settle or append twice.
   wrappers, other deleters and independent eval tools remain outside coverage.
   This is not historical source-policy parity.
 - **Races/bounds:** cwd and payload can change after checks. The engine digest
-  check at adapter line 310 precedes Bash reopening its pathname at line 360;
+  check at adapter line 340 precedes Bash reopening its pathname at line 400;
   a replacement between hash and run can execute unchecked bytes. No fd-bound
   engine execution or control over OMP's eventual spawn is provided. New
   sessions/groups can escape group kills; the policy has a separate cleanup
