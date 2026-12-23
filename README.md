@@ -936,9 +936,9 @@ v0.1.3 now reads as `ask`.
   its own tag proves, a top-level `.mut` folder whose only file is its
   `.gitignore`, files below `node_modules`, `dist`, `.astro` or `.next`,
   `next-env.d.ts` and `*.tsbuildinfo`. A `.env*` file, a database by
-  these file endings (`.db`, `.db3`, `.sqlite`, `.sqlite3`, `.duckdb` and their
-  `-wal`, `-shm` and `-journal` companions) or a repository refuses even
-  there. An
+  these file endings (`.db`, `.db3`, `.sqlite`, `.sqlite3` and `.duckdb`, each
+  also followed by `-wal`, `-shm`, `-journal` or `.wal`) or a repository
+  refuses even there. An
   output redirection into an existing path reached through a symlink. Any rm
   or `git worktree remove` that shares the command with a `$(...)` or
   backtick substitution, a process substitution, a heredoc or here-string,

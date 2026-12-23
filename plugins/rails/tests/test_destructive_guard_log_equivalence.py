@@ -332,13 +332,13 @@ def test_derivations_have_no_locale_or_unicode_dependence():
 # The pre-word baseline, rebuilt by reversing FORWARD_DIFF
 
 FORWARD_DIFF = r'''diff --git a/plugins/rails/adapters/omp/destructive-command-guard.mjs b/plugins/rails/adapters/omp/destructive-command-guard.mjs
-index d146ec3..ba5c130 100644
+index d146ec3..da90dc3 100644
 --- a/plugins/rails/adapters/omp/destructive-command-guard.mjs
 +++ b/plugins/rails/adapters/omp/destructive-command-guard.mjs
 @@ -11,3 +11,3 @@ const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh',
  const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
 -const ENGINE_SHA256 = '248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391';
-+const ENGINE_SHA256 = 'de1beab918a8b1699b9f63dca3a287bc68e13e03737200f64025d29b1f29bcfc';
++const ENGINE_SHA256 = '5bc7fdb518028aa1e1439990d3d61a0706c23e9fa70f3427265b07496e79094a';
  const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 @@ -29,4 +29,26 @@ const HINTS = {
  };
@@ -805,7 +805,7 @@ index b772763..c5927b1 100644
 +        logDeny(result.code, result.detail);
          return { block: true, reason: result.reason };
 diff --git a/plugins/rails/hooks/destructive-command-guard.sh b/plugins/rails/hooks/destructive-command-guard.sh
-index b27bc2a..b8ae1c1 100644
+index b27bc2a..0ec2d14 100644
 --- a/plugins/rails/hooks/destructive-command-guard.sh
 +++ b/plugins/rails/hooks/destructive-command-guard.sh
 @@ -52,4 +52,7 @@
@@ -1361,7 +1361,7 @@ index b27bc2a..b8ae1c1 100644
 -        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1
 +        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; }
          cleanup_symlink_matches_index "$CLEANUP_GIT_WORK_TREE/$path" "$oid" || return 1
-@@ -2713,3 +3011,80 @@ cleanup_tracked_files_match_index() {
+@@ -2713,3 +3011,83 @@ cleanup_tracked_files_match_index() {
    cleanup_git -C "$CLEANUP_GIT_WORK_TREE" hash-object --no-filters --stdin-paths <<< "$hash_paths" || return 1
 -  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ]
 +  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ] || { name_failed_check tracked_change; return 1; }
@@ -1376,16 +1376,19 @@ index b27bc2a..b8ae1c1 100644
 +#   * anything below a folder named node_modules, dist, .astro or .next (a file
 +#     or link of that name is not a folder);
 +#   * a file named next-env.d.ts or ending in .tsbuildinfo.
-+# Outside the four folders the path must be a regular file, not a link, that can
-+# be read. A file below the four folders is allowed by its name and never read,
-+# so no test asks whether it can be read. The program exits 3, a refusal, on a
++# A path of the other three kinds must be a regular file, not a link, and the
++# program has to read it: a file it has to read and cannot refuses. An ignored
++# file below the four folders is allowed by its name and is not read, so one
++# there that cannot be read is allowed too. The program exits 3, a refusal, on a
 +# path no kind may hold, a Python cache included: one with an empty, . or ..
 +# component, one with a component that starts with .env, any other path with a
 +# .mut component (a mutation copy), or a database by these file endings: .db,
-+# .db3, .sqlite, .sqlite3 and .duckdb, each also followed by -wal, -shm or
-+# -journal; the last three in any letter case. It prints every other path, a
-+# name git quotes included, for the Python-cache rule to judge. The four folder
-+# names and the two file names are the whole proof there: no content is judged.
++# .db3, .sqlite, .sqlite3 and .duckdb, each also followed by -wal, -shm,
++# -journal or .wal (DuckDB names its log x.duckdb.wal); the last three in any
++# letter case. A .wal with none of those endings before it is no database here.
++# It prints every other path, a name git quotes included, for the Python-cache
++# rule to judge. The four folder names and the two file names are the whole
++# proof there: no content is judged.
 +# The listing is read to its end before any answer; the program runs nothing and
 +# writes no file.
 +# The single-quoted Perl program must retain Perl's own $ variables.
@@ -1413,7 +1416,7 @@ index b27bc2a..b8ae1c1 100644
 +  my $parts = "/$path/";
 +  exit 3 if $parts =~ m{/\.{0,2}/};
 +  exit 3 if $parts =~ m{/\.env}i;
-+  exit 3 if $path =~ /\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal))?\z/i;
++  exit 3 if $path =~ /\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal)|\.wal)?\z/i;
 +  if ($parts =~ m{/\.mut/}i) {
 +    exit 3 unless $path eq ".mut/.gitignore" && regular($path) && first_bytes($path, 3) eq "*\n";
 +    next;
@@ -1443,7 +1446,7 @@ index b27bc2a..b8ae1c1 100644
 +  [ "$status" -ne 3 ] || name_failed_check ignored_path
 +  [ "$status" -eq 0 ]
  }
-@@ -2717,13 +3092,30 @@ cleanup_tracked_files_match_index() {
+@@ -2717,13 +3095,30 @@ cleanup_tracked_files_match_index() {
  # Every ignored path must be a Python cache (cleanup_cache_path_allowed), and
 -# no allowed directory may hold a repository-shaped entry.
 -cleanup_ignored_paths_allowed() {
@@ -1482,27 +1485,27 @@ index b27bc2a..b8ae1c1 100644
 +  done < <(printf '%s\n' "$CLEANUP_IGNORED_REST")
 +  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" "$mode" || return 1
  }
-@@ -2740,3 +3132,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
+@@ -2740,3 +3135,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
    cleanup_git ls-files --others --exclude-standard || return 1
 -  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
 +  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check untracked_file; return 1; }
    if [ "$mode" != any ]; then
-@@ -2748,3 +3140,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
+@@ -2748,3 +3143,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
      tag="${line:0:1}"
 -    case "$tag" in [a-z]|S) return 1 ;; esac
 +    case "$tag" in [a-z]|S) name_failed_check tracked_change; return 1 ;; esac
    done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
-@@ -2755,3 +3147,3 @@ cleanup_worktree_head_is_safe() {
+@@ -2755,3 +3150,3 @@ cleanup_worktree_head_is_safe() {
    cleanup_git for-each-ref --format='%(refname)' refs/worktree refs/bisect || return 1
 -  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
 +  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
    cleanup_git rev-parse --verify 'HEAD^{commit}' || return 1
-@@ -2764,3 +3156,3 @@ cleanup_worktree_head_is_safe() {
+@@ -2764,3 +3159,3 @@ cleanup_worktree_head_is_safe() {
    cleanup_git for-each-ref --contains="$head" --format='%(refname)' refs/remotes || return 1
 -  [ -n "$CLEANUP_GIT_OUTPUT" ]
 +  [ -n "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
  }
-@@ -2771,13 +3163,14 @@ validate_registered_cleanup_worktree_remove() {
+@@ -2771,13 +3166,14 @@ validate_registered_cleanup_worktree_remove() {
    local raw_segment="$1" repo target
 -  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] || return 1
 -  cleanup_git_raw_shape "$raw_segment" || return 1
@@ -1527,7 +1530,7 @@ index b27bc2a..b8ae1c1 100644
 +  # A lock has already named itself, and the first name stands.
 +  bind_cleanup_worktree_gitdir "$target" "$repo" || { name_failed_check gitdir_mismatch; return 1; }
    # Tracked state, untracked files, nested repositories and HEAD refuse first.
-@@ -2785,6 +3178,7 @@ validate_registered_cleanup_worktree_remove() {
+@@ -2785,6 +3181,7 @@ validate_registered_cleanup_worktree_remove() {
    cleanup_worktree_head_is_safe || return 1
 -  # Ignored Python caches are the only ignored paths allowed. Any other
 -  # ignored path (build output, .env, a local note) refuses: the removal is
@@ -1539,38 +1542,38 @@ index b27bc2a..b8ae1c1 100644
 +  # the removal is then the person's to run by hand.
 +  cleanup_ignored_paths_allowed build
  }
-@@ -3587,2 +3981,3 @@ judge_worktree_segment() {
+@@ -3587,2 +3984,3 @@ judge_worktree_segment() {
    TEMP_ONLY_REMOVE=0
 +  REMOVE_DETAIL=""
    # The two patterns below find the git word on the segment with its
-@@ -3612,3 +4007,3 @@ judge_worktree_segment() {
+@@ -3612,3 +4010,3 @@ judge_worktree_segment() {
      # therefore refuses every spelling except the exact six-word form.
 -    [ "$NORMALIZE_UNSAFE" -eq 0 ] || policy_deny unsafe_worktree_remove
 +    [ "$NORMALIZE_UNSAFE" -eq 0 ] || { name_failed_check not_whole_command; policy_deny unsafe_worktree_remove; }
      initialize_context
-@@ -3623,2 +4018,3 @@ judge_worktree_segment() {
+@@ -3623,2 +4021,3 @@ judge_worktree_segment() {
      # substitutions, repeated -C) is never left without a decision.
 +    name_failed_check not_whole_command
      policy_deny unsafe_worktree_remove
-@@ -3628,2 +4024,3 @@ judge_worktree_segment() {
+@@ -3628,2 +4027,3 @@ judge_worktree_segment() {
      # without a decision.
 +    name_failed_check not_whole_command
      policy_deny unsafe_worktree_remove
-@@ -4800,2 +5197,3 @@ run_policy() {
+@@ -4800,2 +5200,3 @@ run_policy() {
    if [ "$saw_temp_only" -eq 1 ] && { [ "$all_accepted" -eq 0 ] || [ "$saw_rm" -eq 1 ]; }; then
 +    name_failed_check not_whole_command
      policy_deny unsafe_worktree_remove
-@@ -4914,2 +5312,3 @@ run_adapter() {
+@@ -4914,2 +5315,3 @@ run_adapter() {
    local runner_rc=0
 +  local detail
    local framing_re='^__GUARD_RUNNER__ status=([0-9]+) timed_out=([01]) stderr_lines=([0-9]+) stderr_other=([0-9]+) nul=([01])$'
-@@ -4922,2 +5321,5 @@ run_adapter() {
+@@ -4922,2 +5324,5 @@ run_adapter() {
    [ -f "$POLICY_PATH" ] || emit_claude_deny dependency_missing_engine
 +  # Two output lines: the session id, only for the guard log, then the
 +  # normalized input. An absent session id, or one outside its grammar, is an
 +  # empty line and never a fault.
    normalized="$(HOME=/dev/null "$JQ_BIN" -cers '
-@@ -4930,4 +5332,8 @@ run_adapter() {
+@@ -4930,4 +5335,8 @@ run_adapter() {
          (.cwd | type == "string" and length > 0 and (test("[\u0000-\u0008\u000b-\u001f\u007f]") | not)))
 -    ) | .[0] | {cwd:.cwd,command:.tool_input.command}
 +    ) | .[0]
@@ -1580,13 +1583,13 @@ index b27bc2a..b8ae1c1 100644
 +  GUARD_LOG_SESSION="${normalized%%$'\n'*}"
 +  normalized="${normalized#*$'\n'}"
    [ -n "$normalized" ] || emit_claude_deny adapter_input_invalid
-@@ -4959,3 +5365,4 @@ run_adapter() {
+@@ -4959,3 +5368,4 @@ run_adapter() {
    # not_explicit_operation or accepted. Anything else, an allow included, is
 -  # invalid output and denies.
 +  # invalid output and denies. Only a deny for unsafe_worktree_remove may hold
 +  # a third key, detail, naming the failed check; no other key is read.
    parsed="$(printf '%s' "$body" | HOME=/dev/null "$JQ_BIN" -ers '
-@@ -4963,6 +5370,10 @@ run_adapter() {
+@@ -4963,6 +5373,10 @@ run_adapter() {
        length == 1 and
 -      (.[0] | type == "object" and keys == ["decision","reason"] and
 +      (.[0] | type == "object" and
@@ -1600,7 +1603,7 @@ index b27bc2a..b8ae1c1 100644
 +            (.detail | type == "string" and test("\\A[a-z_]+\\z")))))
 +    ) | .[0] | [.decision,.reason,(.detail // "")] | @tsv
    ' 2>/dev/null)" || emit_claude_deny engine_output_invalid
-@@ -4970,3 +5381,7 @@ run_adapter() {
+@@ -4970,3 +5384,7 @@ run_adapter() {
    decision="${parsed%%$'\t'*}"
 -  reason="${parsed#*$'\t'}"
 +  parsed="${parsed#*$'\t'}"
@@ -1609,7 +1612,7 @@ index b27bc2a..b8ae1c1 100644
 +  # A name outside the closed list is invalid output, like any other.
 +  [ -z "$detail" ] || check_sentence "$detail" || emit_claude_deny engine_output_invalid
    case "$decision/$reason" in
-@@ -4982,3 +5397,3 @@ run_adapter() {
+@@ -4982,3 +5400,3 @@ run_adapter() {
        exit 0 ;;
 -    deny/*) emit_claude_deny "$reason" ;;
 +    deny/*) emit_claude_deny "$reason" "$detail" ;;

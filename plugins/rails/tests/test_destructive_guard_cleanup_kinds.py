@@ -93,7 +93,9 @@ NO_TAG = (RUFF_PROOF, "    next if readable($path);\n")
 MUT_PROOF = '    exit 3 unless $path eq ".mut/.gitignore" && regular($path) && first_bytes($path, 3) eq "*\\n";\n'
 NO_MUT_PROOF = (MUT_PROOF, "")
 NO_ENV_RULE = ("  exit 3 if $parts =~ m{/\\.env}i;\n", "")
-NO_DATABASE_RULE = ("  exit 3 if $path =~ /\\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal))?\\z/i;\n", "")
+DATABASE_RULE = "  exit 3 if $path =~ /\\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal)|\\.wal)?\\z/i;\n"
+NO_DATABASE_RULE = (DATABASE_RULE, "")
+NO_DOT_WAL = (DATABASE_RULE, DATABASE_RULE.replace("|\\.wal", ""))
 # A path of no kind reaches the Python-cache rule; this drops it instead.
 NO_REST = ("  push @rest, $path;\n}\nprint", "}\nprint")
 NO_NESTED_CHECK = ('  cleanup_nested_git_absent "$CLEANUP_GIT_WORK_TREE" || return 1\n', "")
@@ -152,6 +154,13 @@ def test_an_empty_generated_file_is_allowed(world):
     assert world.policy(by_size) == named("ignored_path")
 
 
+def test_a_wal_file_with_no_database_ending_before_it_is_allowed(world):
+    files(".next/something.wal", ".next/db.wal")(world)
+    assert world.policy() == ACCEPTED
+    any_wal = world.engine((DATABASE_RULE, DATABASE_RULE.replace("|duckdb)", "|duckdb|wal)")))
+    assert world.policy(any_wal) == named("ignored_path")
+
+
 def test_package_folders_named_like_a_repository_part_are_allowed(world):
     PLAIN_NAMES(world)
     assert world.policy() == ACCEPTED
@@ -194,6 +203,8 @@ ANY_NAME = (BUILD_RULE, "  next if $parts =~ m{(?:node_modules|dist)};\n")
 UNTRACKED_RULE = '  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check untracked_file; return 1; }\n'
 DATABASES = ["a.DB", "a.SQLITE3", "a.DuckDB-WAL", *(f"a.{ending}{companion}" for ending in ("db", "db3", "sqlite", "sqlite3", "duckdb")
                                                     for companion in ("", "-wal", "-shm", "-journal"))]
+# DuckDB's own log: the whole file name, then .wal.
+DOT_WALS = ["x.db.wal", "x.db3.wal", "x.sqlite.wal", "x.sqlite3.wal", "x.duckdb.wal", "x.DuckDB.WAL", "x.Db.Wal"]
 
 REFUSED = {
     "a .env file": (files(".env"), "ignored_path", [NO_ENV_RULE, NO_REST]),
@@ -202,6 +213,7 @@ REFUSED = {
     "a .env file inside a Python cache": (files("sub/__pycache__/.env"), "ignored_path", [NO_ENV_RULE]),
     "a data.db file": (files("data.db"), "ignored_path", [NO_DATABASE_RULE, NO_REST]),
     **{f"{name} inside .next": (files(f".next/{name}"), "ignored_path", [NO_DATABASE_RULE]) for name in DATABASES},
+    **{f"{name} inside .next": (files(f".next/{name}"), "ignored_path", [NO_DOT_WAL]) for name in DOT_WALS},
     "a mutation copy": (mut("m1/f.txt"), "ignored_path", [NO_MUT_PROOF]),
     "a mutation copy holding only node_modules": (mut("m1/node_modules/a.js"), "ignored_path", [NO_MUT_PROOF]),
     "a mutation copy holding only a Python cache": (mut("m1/__pycache__/a.pyc"), "ignored_path", [NO_MUT_PROOF]),

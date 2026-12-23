@@ -3021,16 +3021,19 @@ cleanup_tracked_files_match_index() {
 #   * anything below a folder named node_modules, dist, .astro or .next (a file
 #     or link of that name is not a folder);
 #   * a file named next-env.d.ts or ending in .tsbuildinfo.
-# Outside the four folders the path must be a regular file, not a link, that can
-# be read. A file below the four folders is allowed by its name and never read,
-# so no test asks whether it can be read. The program exits 3, a refusal, on a
+# A path of the other three kinds must be a regular file, not a link, and the
+# program has to read it: a file it has to read and cannot refuses. An ignored
+# file below the four folders is allowed by its name and is not read, so one
+# there that cannot be read is allowed too. The program exits 3, a refusal, on a
 # path no kind may hold, a Python cache included: one with an empty, . or ..
 # component, one with a component that starts with .env, any other path with a
 # .mut component (a mutation copy), or a database by these file endings: .db,
-# .db3, .sqlite, .sqlite3 and .duckdb, each also followed by -wal, -shm or
-# -journal; the last three in any letter case. It prints every other path, a
-# name git quotes included, for the Python-cache rule to judge. The four folder
-# names and the two file names are the whole proof there: no content is judged.
+# .db3, .sqlite, .sqlite3 and .duckdb, each also followed by -wal, -shm,
+# -journal or .wal (DuckDB names its log x.duckdb.wal); the last three in any
+# letter case. A .wal with none of those endings before it is no database here.
+# It prints every other path, a name git quotes included, for the Python-cache
+# rule to judge. The four folder names and the two file names are the whole
+# proof there: no content is judged.
 # The listing is read to its end before any answer; the program runs nothing and
 # writes no file.
 # The single-quoted Perl program must retain Perl's own $ variables.
@@ -3058,7 +3061,7 @@ for my $path (@paths) {
   my $parts = "/$path/";
   exit 3 if $parts =~ m{/\.{0,2}/};
   exit 3 if $parts =~ m{/\.env}i;
-  exit 3 if $path =~ /\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal))?\z/i;
+  exit 3 if $path =~ /\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal)|\.wal)?\z/i;
   if ($parts =~ m{/\.mut/}i) {
     exit 3 unless $path eq ".mut/.gitignore" && regular($path) && first_bytes($path, 3) eq "*\n";
     next;
