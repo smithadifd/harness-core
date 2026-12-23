@@ -5,10 +5,12 @@ and any pin move of the vendored ledger.
 
 ## v0.4.0
 
-Four changes since v0.3.16. Tagging this release installs nothing; installing it
+Five changes since v0.3.16. Tagging this release installs nothing; installing it
 is a separate step, described at the end of this entry. Read the default log
 change (#106) before you take it: after it, the destructive-command guard writes
-a small file in your state folder unless you turn that off.
+a small file in your state folder unless you turn that off. If you arm the
+cleanup registry and read the guard's verdicts with code of your own, read the
+change to refused worktree removals (#109) too.
 
 - **The destructive-command guard keeps a log of its denials by default**
   (#106). Until now a denial was logged only when `SEAT_SCRATCH` named an
@@ -20,28 +22,52 @@ a small file in your state folder unless you turn that off.
     without its folder (or `<unrecorded>`), and the Claude Code session id,
     empty when there is none. It holds no argument, no working folder and no
     other text of the command. The word is not a secrecy measure: a private
-    executable name reaches the log. Nothing sends the file anywhere.
+    executable name reaches the log. Nothing sends the file anywhere. #109,
+    below, adds a last field, `detail`, to one kind of line.
   - To turn it off, set `RAILS_GUARD_LOG` to exactly `off` in the environment
     Claude Code starts in, or in the `env` block of `settings.json`. A session
     with `CLAUDE_SEAT_UNATTENDED=1` writes no line, as before.
   - With `SEAT_SCRATCH` set to an existing absolute folder, the line still goes
-    to `guard.log` there, with its fields unchanged, and not to the default
-    file. `RAILS_GUARD_LOG` does not affect that log.
+    to `guard.log` there, and not to the default file. This change leaves the
+    fields of that line as they were. `RAILS_GUARD_LOG` does not affect that
+    log.
   - The log folder is created 0700 and the file 0600. A line that would take the
     file past 1 MiB first renames it to `guard-denials.jsonl.1`, replacing the
     older one. The log is best effort, so its count is a floor: a line is
     dropped, with nothing printed, when the folder or file is a link, belongs to
     another account or is open to group or others, or when the write does not
     finish in about half a second.
-  - No verdict, reason code, exit status or message changes. The git guard has
-    no default file and is unchanged.
+  - The log changes no verdict, reason code, exit status or message. The git
+    guard has no default file and is unchanged.
   - The optional OMP adapter writes the same default log, with `session` always
-    empty. The guard and the adapter both changed, so the adapter's pinned digest
-    and the two-file install manifest in its `PROVENANCE.md` move with them: take
-    both files from the same tag. The inert OMP copy in `plugins/rails/hooks/`
-    is unchanged.
+    empty.
   - `KNOWN-LIMITS.md` records the log's limits, and a new test file,
     `plugins/rails/tests/test_destructive_guard_default_log.py`, covers it.
+- **A refused worktree removal names the check that failed** (#109). This applies
+  only while `CLEANUP_ITEMS_REGISTRY` is set. With it unset or empty, no name is
+  printed or logged.
+  - The message gains `Refused by check NAME: SENTENCE.` after the hint. It
+    names the first check that failed. The name and the sentence come from a
+    fixed list, which has `unnamed` for a refusal with no single check to name.
+    Neither holds a path or a file name.
+  - The guard's `--policy` verdict for that denial gains a third key, `detail`,
+    and the denial's line in either log gains a last field of the same name. A
+    caller of your own that accepts exactly `decision` and `reason` has to
+    accept the new key.
+  - No decision or reason code changes.
+  - The Claude adapter, the optional OMP adapter and the inert OMP copy in
+    `plugins/rails/hooks/` all read the new key. An OMP module that does not
+    read it, such as the inert copy from an earlier tag, still denies that
+    removal, with the reason code `engine_output_invalid`.
+  - The inert destructive-command copy is now ahead of the private source it was
+    copied from, so it is no longer a byte-exact copy, and `adapters/omp.json`
+    pins its new digest. `adapters/README.md` says what that means for the
+    private copy. The git module is unchanged.
+  - `README.md` and `KNOWN-LIMITS.md` describe the names, and a new test file,
+    `plugins/rails/tests/test_destructive_guard_removal_detail.py`, covers them.
+  - The optional adapter changes in both #106 and #109, so its pinned guard
+    digest and the two-file install manifest in its `PROVENANCE.md` move too:
+    take the guard and the adapter from the same tag.
 - **The worktree sweep's `report` treats removal records as its own** (#105). A
   `cleanup-removals.jsonl` or `cleanup-removal-pending.json` beside a registry is
   no longer listed as an unowned artifact, and a pending reservation no longer
@@ -59,7 +85,8 @@ files re-copies `scripts/worktree-sweep.py` and
 `scripts/tests/test_worktree_sweep.py`; other manifest-listed files, including
 the vendored ledger, need no re-copy. The rails files are repository-only,
 outside the manifest: a consumer copying them takes the changed guard
-`plugins/rails/hooks/destructive-command-guard.sh`, `plugins/rails/adapters/`
+`plugins/rails/hooks/destructive-command-guard.sh`, `plugins/rails/adapters/`,
+the inert OMP copy `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs`,
 and the new and changed tests under `plugins/rails/tests/`. Claude hook
 registration is unchanged.
 

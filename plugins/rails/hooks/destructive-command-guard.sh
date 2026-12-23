@@ -287,9 +287,32 @@ emit_policy() {
   printf '{"decision":"%s","reason":"%s"}\n' "$1" "$2"
 }
 
+# The name of the check that refused a worktree removal, always one of the fixed
+# names check_sentence lists. It is text for a person: it is set only where a
+# check has already failed, it is read only to print, and no decision reads it.
+# It never holds a path or a file name: a repository chooses those, and a denial
+# is read by a model. The first name set stands until judge_worktree_segment
+# clears it for the next segment. A failure that sets no name prints as unnamed;
+# a check whose own helper failed (a git call, a find) is one of those, because
+# the state it asks about is not known. A git pointer that does not resolve is a
+# gitdir_mismatch.
+REMOVE_DETAIL=""
+name_failed_check() { # NAME
+  REMOVE_DETAIL="${REMOVE_DETAIL:-$1}"
+}
+
+# While the cleanup registry is armed, a refused worktree removal prints
+# emit_policy's two keys and then detail. With CLEANUP_ITEMS_REGISTRY unset or
+# empty no detail is printed, so an install that never arms the registry prints
+# exactly what it printed before the detail existed. No other reason ever
+# carries one.
 policy_deny() {
   redacted_log "$1"
-  emit_policy deny "$1"
+  if [ "$1" = unsafe_worktree_remove ] && [ -n "${CLEANUP_ITEMS_REGISTRY:-}" ]; then
+    printf '{"decision":"deny","reason":"%s","detail":"%s"}\n' "$1" "${REMOVE_DETAIL:-unnamed}"
+  else
+    emit_policy deny "$1"
+  fi
   exit 0
 }
 
@@ -341,7 +364,9 @@ redacted_log() {
 # word. Otherwise it goes to the default log, harness-rails/guard-denials.jsonl
 # in the user's state folder (guard_default_log_base), and holds only the time,
 # the reason code, the outer command word and the session id; RAILS_GUARD_LOG
-# set to exactly off turns the default log off. A line never holds an argument
+# set to exactly off turns the default log off. In either log, a refused
+# worktree removal whose failed check the engine named also holds that name.
+# A line never holds an argument
 # or any other command text. The class is a pure function of the reason code
 # (guard_log_class), never a re-parse of the command. The word is the basename
 # of the command's first literal word, or the marker <unrecorded>
@@ -352,13 +377,15 @@ redacted_log() {
 # deny line is printed. The two fixed lines of the crash trap are not logged:
 # it runs builtins only.
 # The SEAT_SCRATCH log's writer (core Perl only). Arguments: BASE NAME EVENT
-# CODE CLASS CWD WORD. BASE must be an existing absolute directory. WORD must
-# be <unrecorded> or a safe basename (the caller substitutes the marker for
-# anything else); any other value exits 1. The file is opened for append with
+# CODE CLASS CWD WORD [DETAIL]. BASE must be an existing absolute directory.
+# WORD must be <unrecorded> or a safe basename (the caller substitutes the
+# marker for anything else), and DETAIL at most 32 characters of [a-z_]; any
+# other value exits 1. The file is opened for append with
 # O_NOFOLLOW and O_NONBLOCK, created 0600, and written only when it is a
 # regular file, so a symlink, FIFO or directory planted at the log path is
 # never followed, waited on or written. One JSON object per line with exactly
-# the keys timestamp, event, code, class, cwd, word, in that order; strings are
+# the keys timestamp, event, code, class, cwd, word, in that order, then detail
+# when DETAIL is not empty; strings are
 # escaped the way JSON.stringify escapes them. The whole append is bounded by
 # a 0.5 s alarm. Exit 0 means the line was written; any failure exits 1, and
 # the caller ignores the status.
@@ -371,8 +398,10 @@ use POSIX qw(strftime);
 use Time::HiRes ();
 $SIG{ALRM} = sub { exit 1 };
 Time::HiRes::alarm(0.5);
-my ($base, $name, $event, $code, $class, $cwd, $word) = @ARGV;
+my ($base, $name, $event, $code, $class, $cwd, $word, $detail) = @ARGV;
 exit 1 unless defined $cwd;
+$detail = "" unless defined $detail;
+exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 exit 1 unless defined $word && ($word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/);
 exit 1 unless $event eq "deny" && $code =~ /\A[a-z_]+\z/;
 exit 1 unless $class =~ /\A(?:git-worktree-remove|rm|redirect|other)\z/;
@@ -390,7 +419,8 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
   . ",\"code\":" . json_string($code)
   . ",\"class\":" . json_string($class)
   . ",\"cwd\":" . json_string($cwd)
-  . ",\"word\":" . json_string($word) . "}\n";
+  . ",\"word\":" . json_string($word)
+  . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail)) . "}\n";
 sysopen(my $fh, "$base/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
 exit 1 unless -f $fh;
 my $wrote = syswrite($fh, $line);
@@ -399,8 +429,8 @@ exit((defined $wrote && $wrote == length $line) ? 0 : 1);
 '
 
 # The default log's writer (core Perl only), the same program as the optional
-# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION. The log
-# folder is BASE/SUB/harness-rails. BASE must exist; each missing folder below
+# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION [DETAIL].
+# The log folder is BASE/SUB/harness-rails. BASE must exist; each missing folder below
 # it is created 0700, and those above the log folder are followed normally. The
 # log folder must be a real folder, not a symlink, owned by this user with no
 # group or other permission bit; the writer enters it, checks it is still that
@@ -410,8 +440,8 @@ exit((defined $wrote && $wrote == length $line) ? 0 : 1);
 # on the folder covers the size check, the rotation and the append: a line that
 # would take the file past 1 MiB first renames it to guard-denials.jsonl.1,
 # replacing the older one, and a short write is cut back. One JSON object per
-# line with exactly the keys timestamp, code, word, session, in that order;
-# each value is checked against its grammar, so none needs escaping. A child
+# line with exactly the keys timestamp, code, word, session, in that order,
+# then detail when DETAIL is not empty; each value is checked against its grammar, so none needs escaping. A child
 # does the file work under a 0.5 s alarm and the parent stops it after 0.45 s,
 # so a lock not had in time drops only this line. Any other doubt writes
 # nothing. Exit 0 means the line was written; the caller ignores the status.
@@ -422,7 +452,9 @@ use strict;
 use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK LOCK_EX S_ISREG S_ISDIR);
 use POSIX qw(strftime WNOHANG);
 use Time::HiRes ();
-my ($base, $sub, $code, $word, $session) = @ARGV;
+my ($base, $sub, $code, $word, $session, $detail) = @ARGV;
+$detail = "" unless defined $detail;
+exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 exit 1 unless defined $session && $session =~ /\A[A-Za-z0-9._-]{0,64}\z/;
 exit 1 unless $word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/;
 exit 1 unless $code =~ /\A[a-z_]+\z/ && $base =~ m{\A/};
@@ -454,7 +486,8 @@ if ($pid == 0) {
   refuse_target() unless @here && $here[0] == $folder[0] && $here[1] == $folder[1];
   flock($lock, LOCK_EX) or refuse_target();
   my $line = "{\"timestamp\":\"" . strftime("%Y-%m-%dT%H:%M:%SZ", gmtime)
-    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\"}\n";
+    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\""
+    . ($detail eq "" ? "" : ",\"detail\":\"$detail\"") . "}\n";
   my ($fh, $size) = open_log();
   if ($size + length($line) > $limit) {
     my @old = lstat("$name.1");
@@ -542,7 +575,7 @@ guard_log_word() {
   printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j "$GUARD_LOG_WORD_FILTER"
 }
 
-guard_log_append() { # EVENT CODE
+guard_log_append() { # EVENT CODE [DETAIL]
   local cwd="" word="<unrecorded>" seat=""
   [ "${CLAUDE_SEAT_UNATTENDED:-}" = "1" ] && return 0
   [ -x /usr/bin/perl ] || return 0
@@ -566,9 +599,9 @@ guard_log_append() { # EVENT CODE
   esac
   if [ -n "$seat" ]; then
     guard_log_class "$2"
-    /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$seat" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" </dev/null >/dev/null 2>&1 || :
+    /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$seat" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" "${3:-}" </dev/null >/dev/null 2>&1 || :
   else
-    /usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" -- "$GUARD_LOG_BASE" "$GUARD_LOG_SUB" "$2" "$word" "$GUARD_LOG_SESSION" </dev/null >/dev/null 2>&1 || :
+    /usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" -- "$GUARD_LOG_BASE" "$GUARD_LOG_SUB" "$2" "$word" "$GUARD_LOG_SESSION" "${3:-}" </dev/null >/dev/null 2>&1 || :
   fi
   return 0
 }
@@ -640,20 +673,48 @@ deny_hint() {
   esac
 }
 
-# Denies with a reason code: the fixed template, the code's hint and the fixed
+# Sets CHECK_SENTENCE to the one fixed sentence for a failed check of a
+# worktree removal; returns 1 for a name that is not in this closed list. A
+# sentence says only what its check establishes, for every cause that sets the
+# name, and holds no character that needs JSON escaping.
+CHECK_SENTENCE=""
+check_sentence() { # NAME
+  case "$1" in
+    not_whole_command) CHECK_SENTENCE='run the six-word removal as the whole command, with every word, paths included, spelled plainly' ;;
+    path_not_literal) CHECK_SENTENCE='spell both paths as the registry records them, with no symlink' ;;
+    registry_untrusted) CHECK_SENTENCE='the cleanup registry file could not be trusted or read' ;;
+    no_registry_row) CHECK_SENTENCE='no cleanup row is registered for this worktree' ;;
+    other_seat) CHECK_SENTENCE='the cleanup row for this worktree belongs to another seat' ;;
+    cwd_inside) CHECK_SENTENCE='the tree to remove is the repository itself, or the command runs inside it' ;;
+    locked) CHECK_SENTENCE='the worktree is locked' ;;
+    gitdir_mismatch) CHECK_SENTENCE="the worktree's git pointers do not match this repository" ;;
+    tracked_change) CHECK_SENTENCE='tracked files differ from HEAD or are hidden from status' ;;
+    nested_repository) CHECK_SENTENCE='the tree holds a repository-shaped marker: a .git below its top folder, or a name such as HEAD or refs inside a Python cache' ;;
+    untracked_file) CHECK_SENTENCE='the tree holds an untracked file' ;;
+    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs' ;;
+    ignored_path) CHECK_SENTENCE='an ignored file that is not a Python cache is present; git status --ignored lists it' ;;
+    unnamed) CHECK_SENTENCE='no single check is named' ;;
+    *) return 1 ;;
+  esac
+}
+
+# Denies with a reason code: the fixed template, the code's hint (then, for a
+# refused worktree removal the engine gave a detail for, the check's name and
+# the CHECK_SENTENCE run_adapter set) and the fixed
 # no-bypass sentence, printed by one builtin printf between the two verdict
 # flags, then the audit record and the guard log, which fork; the guard log
 # runs with stderr discarded, so no fault of it prints. The hints hold no
 # characters that need JSON escaping.
-emit_claude_deny() {
-  local code="${1:-}"
+emit_claude_deny() { # CODE [DETAIL]
+  local code="${1:-}" detail="${2:-}"
   case "$code" in ''|*[!a-z_]*) code=engine_output_invalid ;; esac
   deny_hint "$code"
+  [ -z "$detail" ] || DENY_HINT="$DENY_HINT. Refused by check $detail: $CHECK_SENTENCE"
   VERDICT_STARTED=1
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Destructive command guard denied the command (reason=%s): %s. This deny is final: never use or offer a ! command at the prompt, a sandbox override, or a settings, permission or allowlist change to get around it; tell the person the guard denied it, and that running the command themselves is their own call."}}\n' "$code" "$DENY_HINT" || exit 3
   VERDICT_DONE=1
   redacted_log "$code"
-  guard_log_append deny "$code" 2>/dev/null
+  guard_log_append deny "$code" "$detail" 2>/dev/null
   exit 0
 }
 
@@ -2620,13 +2681,14 @@ validate_cleanup_registry_file() {
   return 0
 }
 
+# Returns 1 when it refuses the spelling, 2 when the path does not resolve.
 literal_cleanup_dir() {
   local raw="$1" resolved
   case "$raw" in /*) ;; *) return 1 ;; esac
   case "$raw" in */|*[\*\?\[\]\{\}\$\`\\\~\!\;\&\|\<\>\(\)\#]*) return 1 ;; esac
   case "/$raw/" in */../*|*/./*) return 1 ;; esac
   has_symlink_component "$raw" && return 1
-  resolved="$(canonical_dir "$raw")" || return 1
+  resolved="$(canonical_dir "$raw")" || return 2
   [ "$resolved" = "$raw" ] || return 1
   printf '%s' "$resolved"
 }
@@ -2639,7 +2701,8 @@ literal_cleanup_dir() {
 # before anything is resolved. The directory is then resolved physically, as
 # git's own chdir does, so the operand may hold links; the caller compares the
 # registry row's stored repository with this result. The typed word is never
-# used again.
+# used again. Returns 1 when it refuses the spelling, 2 when the path does not
+# resolve.
 cleanup_repo_dir() { # WORD RAW-WORD
   local word="$1" raw="$2" home="${HOME:-}" path resolved
   case "$word" in
@@ -2653,8 +2716,8 @@ cleanup_repo_dir() { # WORD RAW-WORD
   esac
   case "$path" in */|*//*|*[\*\?\[\]\{\}\$\`\\\~\!\;\&\|\<\>\(\)\#]*) return 1 ;; esac
   case "/$path/" in */../*|*/./*) return 1 ;; esac
-  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 1
-  case "$resolved" in /*) ;; *) return 1 ;; esac
+  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 2
+  case "$resolved" in /*) ;; *) return 2 ;; esac
   printf '%s' "$resolved"
 }
 
@@ -2673,28 +2736,30 @@ cleanup_git_raw_shape() {
 }
 
 # Reads every row before returning true. A malformed row anywhere cannot
-# authorize a removal.
+# authorize a removal. Returns 2 when the file is not trusted or not well
+# formed, 1 when no row matches.
 cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
   local want_repo="$1" want_path="$2" require_seat="$3"
   local seat="${CLEANUP_SEAT:-}" first=1 line matched=0
   [ "$require_seat" -eq 0 ] || [ -n "$seat" ] || return 1
-  trusted_cleanup_registry || return 1
+  trusted_cleanup_registry || return 2
   while IFS= read -r line || [ -n "$line" ]; do
     if [ "$first" -eq 1 ]; then
       first=0
-      [ "$line" = "$CLEANUP_REGISTRY_HEADER" ] || return 1
+      [ "$line" = "$CLEANUP_REGISTRY_HEADER" ] || return 2
       continue
     fi
-    split_tsv_line "$line" 6 || return 1
-    case "${TSV_FIELDS[0]}" in /*) ;; *) return 1 ;; esac
-    case "${TSV_FIELDS[1]}" in /*) ;; *) return 1 ;; esac
+    split_tsv_line "$line" 6 || return 2
+    case "${TSV_FIELDS[0]}" in /*) ;; *) return 2 ;; esac
+    case "${TSV_FIELDS[1]}" in /*) ;; *) return 2 ;; esac
     [ "${TSV_FIELDS[0]}" = "$want_repo" ] || continue
     [ "${TSV_FIELDS[1]}" = "$want_path" ] || continue
     [ "${TSV_FIELDS[2]}" = worktree ] || continue
     [ "$require_seat" -eq 0 ] || [ "${TSV_FIELDS[3]}" = "$seat" ] || continue
     matched=1
   done < "$CLEANUP_ITEMS_REGISTRY"
-  [ "$first" -eq 0 ] && [ "$matched" -eq 1 ]
+  [ "$first" -eq 0 ] || return 2
+  [ "$matched" -eq 1 ]
 }
 
 # Pre-emption needs only evidence that the configured registry names this
@@ -2712,6 +2777,18 @@ cleanup_registry_mentions_worktree() { # REPO PATH
     return 0
   done < "$reg"
   return 1
+}
+
+# Names the registry check that failed, from cleanup_registry_worktree_row's
+# status. Runs only after that refusal, and decides nothing.
+name_registry_refusal() { # STATUS REPO PATH
+  if [ "$1" -ne 1 ]; then
+    name_failed_check registry_untrusted
+  elif cleanup_registry_mentions_worktree "$2" "$3"; then
+    name_failed_check other_seat
+  else
+    name_failed_check no_registry_row
+  fi
 }
 
 CLEANUP_GIT_DIR=""
@@ -2773,6 +2850,7 @@ read_cleanup_pointer() { # FILE PREFIX
 # Binds TARGET's .git file in both directions to one direct child of the
 # repository's common-dir/worktrees directory. No Git process runs before this
 # succeeds, so a swapped gitfile cannot select executable repository config.
+# Only the lock is named here; the caller names every other failure.
 bind_cleanup_worktree_gitdir() { # TARGET REPO
   local target="$1" repo="$2" target_ref admin commondir_ref common
   local admin_gitdir repo_git candidate
@@ -2790,7 +2868,7 @@ bind_cleanup_worktree_gitdir() { # TARGET REPO
   [ "$candidate" = "$target/.git" ] || return 1
   repo_git="$(canonical_dir "$repo/.git")" || return 1
   [ "$repo_git" = "$common" ] || return 1
-  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || return 1
+  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || { name_failed_check locked; return 1; }
   CLEANUP_GIT_DIR="$admin"
   CLEANUP_GIT_WORK_TREE="$target"
 }
@@ -2812,7 +2890,8 @@ cleanup_nested_git_absent() {
   local target="$1" found status=0
   found="$(/usr/bin/find -P "$target" -mindepth 2 -iname .git \
     -print -quit 2>/dev/null)" || status=$?
-  [ "$status" -eq 0 ] && [ -z "$found" ]
+  [ "$status" -eq 0 ] || return 1
+  [ -z "$found" ] || { name_failed_check nested_repository; return 1; }
 }
 
 
@@ -2827,7 +2906,8 @@ cleanup_cache_markers_absent() { # TARGET
     \( -iname .git -o -iname HEAD -o -iname objects -o -iname refs \
       -o -iname commondir -o -iname gitdir -o -iname packed-refs \) \
     -print -quit 2>/dev/null)" || status=$?
-  [ "$status" -eq 0 ] && [ -z "$found" ]
+  [ "$status" -eq 0 ] || return 1
+  [ -z "$found" ] || { name_failed_check nested_repository; return 1; }
 }
 
 # A tracked symlink's index blob is its link text. Hashing the path would
@@ -2838,12 +2918,18 @@ cleanup_symlink_matches_index() { # PATH OID
   link_text="$(/usr/bin/readlink -- "$1" && printf x)" || return 1
   case "$link_text" in *$'\n'x) link_text="${link_text%$'\n'x}" ;; *) return 1 ;; esac
   cleanup_git hash-object --stdin < <(printf '%s' "$link_text") || return 1
-  [ "$CLEANUP_GIT_OUTPUT" = "$2" ]
+  [ "$CLEANUP_GIT_OUTPUT" = "$2" ] || { name_failed_check tracked_change; return 1; }
 }
 
+# diff-index --quiet exits 1 for a difference; any other failure, a path this
+# check cannot read (one git quotes) and an entry it does not know (a submodule)
+# stay unnamed.
 cleanup_tracked_files_match_index() {
   local line meta mode rest oid stage path hash_paths="" expected=""
-  cleanup_git diff-index --cached --quiet --no-ext-diff HEAD -- || return 1
+  if ! cleanup_git diff-index --cached --quiet --no-ext-diff HEAD --; then
+    [ "$CLEANUP_GIT_STATUS" -ne 1 ] || name_failed_check tracked_change
+    return 1
+  fi
   cleanup_git ls-files --stage || return 1
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -2853,14 +2939,14 @@ cleanup_tracked_files_match_index() {
     case "$path" in \"*|/*|../*|*/../*) return 1 ;; esac
     mode="${meta%% *}"; rest="${meta#* }"
     oid="${rest%% *}"; stage="${rest#* }"
-    [ "$stage" = 0 ] || return 1
+    [ "$stage" = 0 ] || { name_failed_check tracked_change; return 1; }
     case "$mode" in
       100644) [ -f "$CLEANUP_GIT_WORK_TREE/$path" ] && [ ! -L "$CLEANUP_GIT_WORK_TREE/$path" ] \
-        && [ ! -x "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1 ;;
+        && [ ! -x "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; } ;;
       100755) [ -f "$CLEANUP_GIT_WORK_TREE/$path" ] && [ ! -L "$CLEANUP_GIT_WORK_TREE/$path" ] \
-        && [ -x "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1 ;;
+        && [ -x "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; } ;;
       120000)
-        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1
+        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; }
         cleanup_symlink_matches_index "$CLEANUP_GIT_WORK_TREE/$path" "$oid" || return 1
         continue
         ;;
@@ -2871,19 +2957,29 @@ cleanup_tracked_files_match_index() {
   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
   [ -n "$hash_paths" ] || return 0
   cleanup_git -C "$CLEANUP_GIT_WORK_TREE" hash-object --no-filters --stdin-paths <<< "$hash_paths" || return 1
-  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ]
+  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ] || { name_failed_check tracked_change; return 1; }
 }
 
 # Every ignored path must be a Python cache (cleanup_cache_path_allowed), and
-# no allowed directory may hold a repository-shaped entry.
+# no allowed directory may hold a repository-shaped entry. A name git quotes is
+# refused unread, even below a cache. git's escapes never stand for a slash or a
+# plain letter, so a cache still shows in the quoted form; that refusal stays
+# unnamed, because ignored_path says the file is not a Python cache.
 cleanup_ignored_paths_allowed() {
   local path
   cleanup_git ls-files --others --ignored --exclude-standard || return 1
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    case "$path" in \"*) return 1 ;; esac
-    case "/$path/" in *//*|*/./*|*/../*) return 1 ;; esac
-    cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || return 1
+    case "$path" in
+      \"*)
+        case "/${path#?}" in
+          */__pycache__/*|*/.pytest_cache/*|*.pyc\") ;;
+          *) name_failed_check ignored_path ;;
+        esac
+        return 1 ;;
+    esac
+    case "/$path/" in *//*|*/./*|*/../*) name_failed_check ignored_path; return 1 ;; esac
+    cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || { name_failed_check ignored_path; return 1; }
   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
   cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" || return 1
 }
@@ -2898,7 +2994,7 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
   cleanup_tracked_files_match_index || return 1
   cleanup_nested_git_absent "$CLEANUP_GIT_WORK_TREE" || return 1
   cleanup_git ls-files --others --exclude-standard || return 1
-  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
+  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check untracked_file; return 1; }
   if [ "$mode" != any ]; then
     cleanup_ignored_paths_allowed || return 1
   fi
@@ -2906,14 +3002,14 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     tag="${line:0:1}"
-    case "$tag" in [a-z]|S) return 1 ;; esac
+    case "$tag" in [a-z]|S) name_failed_check tracked_change; return 1 ;; esac
   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
 }
 
 cleanup_worktree_head_is_safe() {
   local head line
   cleanup_git for-each-ref --format='%(refname)' refs/worktree refs/bisect || return 1
-  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
+  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
   cleanup_git rev-parse --verify 'HEAD^{commit}' || return 1
   head="$CLEANUP_GIT_OUTPUT"
   case "$head" in ""|*$'\n'*) return 1 ;; esac
@@ -2922,24 +3018,25 @@ cleanup_worktree_head_is_safe() {
     [ "$line" = "$head" ] && return 0
   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
   cleanup_git for-each-ref --contains="$head" --format='%(refname)' refs/remotes || return 1
-  [ -n "$CLEANUP_GIT_OUTPUT" ]
+  [ -n "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
 }
 
 CLEANUP_COMMAND_IS_WHOLE=0
 
 validate_registered_cleanup_worktree_remove() {
   local raw_segment="$1" repo target
-  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] || return 1
-  cleanup_git_raw_shape "$raw_segment" || return 1
+  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] || { name_failed_check not_whole_command; return 1; }
+  cleanup_git_raw_shape "$raw_segment" || { name_failed_check not_whole_command; return 1; }
   [ "${#WORDS[@]}" -eq 6 ] && [ "${WORDS[0]}" = git ] && [ "${WORDS[1]}" = -C ] \
-    && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || return 1
-  repo="$(cleanup_repo_dir "${WORDS[2]}" "${SPLIT_RAW[2]}")" || return 1
-  target="$(literal_cleanup_dir "${WORDS[5]}")" || return 1
-  cleanup_registry_worktree_row "$repo" "$target" 1 || return 1
-  [ "$target" != "$repo" ] || return 1
-  [ "$target" != "$WORKTREE_ROOT" ] && [ "$target" != "$CWD_CANON" ] || return 1
-  strict_descendant "$CWD_CANON" "$target" && return 1
-  bind_cleanup_worktree_gitdir "$target" "$repo" || return 1
+    && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || { name_failed_check not_whole_command; return 1; }
+  repo="$(cleanup_repo_dir "${WORDS[2]}" "${SPLIT_RAW[2]}")" || { [ "$?" -ne 1 ] || name_failed_check path_not_literal; return 1; }
+  target="$(literal_cleanup_dir "${WORDS[5]}")" || { [ "$?" -ne 1 ] || name_failed_check path_not_literal; return 1; }
+  cleanup_registry_worktree_row "$repo" "$target" 1 || { name_registry_refusal "$?" "$repo" "$target"; return 1; }
+  [ "$target" != "$repo" ] || { name_failed_check cwd_inside; return 1; }
+  [ "$target" != "$WORKTREE_ROOT" ] && [ "$target" != "$CWD_CANON" ] || { name_failed_check cwd_inside; return 1; }
+  strict_descendant "$CWD_CANON" "$target" && { name_failed_check cwd_inside; return 1; }
+  # A lock has already named itself, and the first name stands.
+  bind_cleanup_worktree_gitdir "$target" "$repo" || { name_failed_check gitdir_mismatch; return 1; }
   # Tracked state, untracked files, nested repositories and HEAD refuse first.
   cleanup_worktree_is_clean any || return 1
   cleanup_worktree_head_is_safe || return 1
@@ -3745,6 +3842,7 @@ parse_cleanup_home_repo_command() { # SEGMENT RAW-SEGMENT
 judge_worktree_segment() {
   local segment="$1" raw_segment="${2:-$1}" detect
   TEMP_ONLY_REMOVE=0
+  REMOVE_DETAIL=""
   # The two patterns below find the git word on the segment with its
   # redirections removed; the validators parse the untouched segment, so a
   # removal that carries a redirection is denied by the patterns.
@@ -3770,7 +3868,7 @@ judge_worktree_segment() {
     # Prefixes and Git global options remain valid only for the existing
     # authorizations. The cleanup path checks the untouched raw segment and
     # therefore refuses every spelling except the exact six-word form.
-    [ "$NORMALIZE_UNSAFE" -eq 0 ] || policy_deny unsafe_worktree_remove
+    [ "$NORMALIZE_UNSAFE" -eq 0 ] || { name_failed_check not_whole_command; policy_deny unsafe_worktree_remove; }
     initialize_context
     validate_git_worktree_remove "$raw_segment" || policy_deny unsafe_worktree_remove
     return 0
@@ -3781,11 +3879,13 @@ judge_worktree_segment() {
   elif [[ "$detect" =~ $GIT_WORKTREE_REMOVE_RE ]]; then
     # A worktree removal that cannot be parsed as a simple command (globs,
     # substitutions, repeated -C) is never left without a decision.
+    name_failed_check not_whole_command
     policy_deny unsafe_worktree_remove
   elif ! parse_simple_command "$segment" && is_forced_remove_when_stripped "$detect" any; then
     # Quoting or escapes hide the words, but with them removed this is a
     # worktree removal that no validator could read: deny rather than leave it
     # without a decision.
+    name_failed_check not_whole_command
     policy_deny unsafe_worktree_remove
   fi
   return 1
@@ -4958,6 +5058,7 @@ run_policy() {
   # Main denies a removal accepted solely by the temp-root rule. Keep that
   # denial if any other segment prevents the whole command from being allowed.
   if [ "$saw_temp_only" -eq 1 ] && { [ "$all_accepted" -eq 0 ] || [ "$saw_rm" -eq 1 ]; }; then
+    name_failed_check not_whole_command
     policy_deny unsafe_worktree_remove
   fi
   # Rule G (G2): a removal word, and a ; & | or newline that the top-level
@@ -5072,6 +5173,7 @@ exit 0;
 run_adapter() {
   local normalized response body framing parsed decision reason status timed_out stderr_lines
   local runner_rc=0
+  local detail
   local framing_re='^__GUARD_RUNNER__ status=([0-9]+) timed_out=([01]) stderr_lines=([0-9]+) stderr_other=([0-9]+) nul=([01])$'
   local policy_args=()
   [ "$ARG_ERROR" -eq 0 ] || emit_claude_deny invalid_configuration
@@ -5124,18 +5226,27 @@ run_adapter() {
   case "$body" in ''|*$'\n'*) emit_claude_deny engine_output_invalid ;; esac
   # Exactly two decisions are read: deny, and no_opinion with the reason
   # not_explicit_operation or accepted. Anything else, an allow included, is
-  # invalid output and denies.
+  # invalid output and denies. Only a deny for unsafe_worktree_remove may hold
+  # a third key, detail, naming the failed check; no other key is read.
   parsed="$(printf '%s' "$body" | HOME=/dev/null "$JQ_BIN" -ers '
     select(
       length == 1 and
-      (.[0] | type == "object" and keys == ["decision","reason"] and
+      (.[0] | type == "object" and
         (.decision == "deny" or .decision == "no_opinion") and
-        (.reason | type == "string" and test("^[a-z_]+$")))
-    ) | .[0] | [.decision,.reason] | @tsv
+        (.reason | type == "string" and test("^[a-z_]+$")) and
+        (keys == ["decision","reason"] or
+          (.decision == "deny" and .reason == "unsafe_worktree_remove" and
+            keys == ["decision","detail","reason"] and
+            (.detail | type == "string" and test("\\A[a-z_]+\\z")))))
+    ) | .[0] | [.decision,.reason,(.detail // "")] | @tsv
   ' 2>/dev/null)" || emit_claude_deny engine_output_invalid
   [ -n "$parsed" ] || emit_claude_deny engine_output_invalid
   decision="${parsed%%$'\t'*}"
-  reason="${parsed#*$'\t'}"
+  parsed="${parsed#*$'\t'}"
+  reason="${parsed%%$'\t'*}"
+  detail="${parsed#*$'\t'}"
+  # A name outside the closed list is invalid output, like any other.
+  [ -z "$detail" ] || check_sentence "$detail" || emit_claude_deny engine_output_invalid
   case "$decision/$reason" in
     no_opinion/accepted)
       [ "$stderr_lines" = 0 ] || emit_claude_deny engine_stderr_on_accept
@@ -5147,7 +5258,7 @@ run_adapter() {
       VERDICT_STARTED=1
       VERDICT_DONE=1
       exit 0 ;;
-    deny/*) emit_claude_deny "$reason" ;;
+    deny/*) emit_claude_deny "$reason" "$detail" ;;
   esac
   emit_claude_deny engine_output_invalid
 }
