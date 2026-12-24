@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
-const ENGINE_SHA256 = '5bc7fdb518028aa1e1439990d3d61a0706c23e9fa70f3427265b07496e79094a';
+const ENGINE_SHA256 = 'e02ac026a39015999392a717000c36f1907f3386b0336be995c7b09f2ec3061e';
 const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 const HINTS = {
   unsafe_rm: 'an rm target is not a literal path accepted by the existing rails policy',
