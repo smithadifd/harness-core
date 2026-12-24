@@ -707,7 +707,6 @@ LIVE_ALLOWED_PATHS = [
     "scripts/tests/test_omp_harness_rules.py",
     "skills/_lib/overrides.py",
     "skills/_lib/recall/tests/test_recall_guard.py",
-    "skills/_lib/recall/tests/test_recall_guard.py",
 ]
 
 
