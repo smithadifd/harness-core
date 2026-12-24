@@ -55,7 +55,7 @@ def test_rooms_dir_rows_never_reach_the_index(tmp_path, recorder):
 
 @pytest.mark.parametrize("name", [
     f"{ENC_HOME}-rooms",
-    f"{ENC_HOME}-rooms-kitchen-table",
+    f"{ENC_HOME}-rooms-example-topic",
     f"{ENC_HOME}-Rooms-x",  # case-insensitive file system
     f"-private-tmp-claude-501-{ENC_HOME}-rooms-x-0000-scratchpad",
 ])
@@ -128,7 +128,7 @@ def _refresh_listing(tmp_path, home):
 
 
 def test_symlinked_folder_into_rooms_is_refused(tmp_path, recorder):
-    """A session launched in ``~/my-link`` -> ``~/rooms/y`` is refused by its resolved path.
+    """A session launched in ``~/my-link`` -> ``~/rooms/<name>`` is refused by its resolved path.
 
     It records no ``cwd``, so option B decides it: opened only to look for a
     ``cwd``, never indexed.
@@ -151,7 +151,7 @@ def test_symlinked_folder_into_rooms_is_refused(tmp_path, recorder):
 
 
 def test_session_below_a_link_into_the_instance_folder(tmp_path, recorder):
-    """``~/lnk`` -> ``~/rooms/y`` and a session in ``~/lnk/sub``: refused, and the
+    """``~/lnk`` -> ``~/rooms/<name>`` and a session in ``~/lnk/sub``: refused, and the
     decoder never lists the linked folder (it would have to, to find ``sub``)."""
     # The test name avoids the word "room": pytest names tmp_path after it.
     home = tmp_path / "home"
@@ -172,7 +172,7 @@ def test_session_below_a_link_into_the_instance_folder(tmp_path, recorder):
 
 def test_omp_rooms_session_dir_refused():
     guard = Guard(HOME_DIR, "home", workspace_names=["home"])
-    assert guard.refusal_for_omp_dir("-rooms-kitchen-table") == "room instance"
+    assert guard.refusal_for_omp_dir("-rooms-example-topic") == "room instance"
     assert guard.refusal_for_omp_dir(f"--private-tmp-{ENC_HOME}-rooms-x--") == "room instance"
     assert guard.refusal_for_omp_dir("-code-example-project") is None
     assert omp_absolute_encoding("-code-skills-.claude", HOME_DIR) == encode(
