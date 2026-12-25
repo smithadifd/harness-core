@@ -29,7 +29,7 @@ import itertools
 import json
 import os
 import subprocess
-import sys
+import warnings
 
 import pytest
 
@@ -513,6 +513,18 @@ def test_the_reader_runs_after_the_carrier_rule(tmp_path):
     assert policy(ROWS["N88"], tmp_path, copy) == SILENT
 
 
+def test_explicit_judgment_takes_precedence_over_a_plain_read(tmp_path):
+    # Supply the prior judgment independently of the reader, then remove
+    # only the condition that checks it.
+    copy = tmp_path / "engine.sh"
+    judged = edited(engine_text(), [("saw_explicit=0 saw_worktree=0", "saw_explicit=1 saw_worktree=0")])
+    copy.write_text(judged)
+    assert policy(ACCEPTED["P1"], tmp_path, copy) == "deny/" + HIDDEN
+    copy.write_text(edited(judged, [('    [ "$saw_explicit" -eq 0 ] && [ "$PLAIN_READ" -eq 1 ]',
+                                    '    [ "$PLAIN_READ" -eq 1 ]')]))
+    assert policy(ACCEPTED["P1"], tmp_path, copy) == SILENT
+
+
 def test_letter_case_counts_whatever_the_shell_setting(tmp_path):
     expected = set(ACCEPTED) | {"N88"}
     leaked = "shopt -s nocasematch\n"
@@ -542,11 +554,13 @@ def shells():
         if not os.access(path, os.X_OK):
             continue
         flags = ["-f"] if path in ZSHES else ["--noprofile", "--norc"]
-        version = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=30).stdout.splitlines()[0]
+        version = subprocess.run([path, "--version"], env={"LC_ALL": "C"}, check=True,
+                                 capture_output=True, text=True, timeout=30).stdout.splitlines()[0]
         found.setdefault(version, [path, *flags])
-    assert any(command[0] == "/bin/bash" for command in found.values())
-    if sys.platform == "darwin":
-        assert any(command[0] in ZSHES for command in found.values()), "macOS has zsh"
+    assert any(command[0] in BASHES for command in found.values())
+    for name, prefix in (("bash 3.2", "GNU bash, version 3.2."), ("bash 5", "GNU bash, version 5."), ("zsh", "zsh ")):
+        if not any(version.startswith(prefix) for version in found):
+            warnings.warn(f"SKIPPED {name}: shell unavailable for word comparison", pytest.PytestWarning, stacklevel=2)
     return found
 
 

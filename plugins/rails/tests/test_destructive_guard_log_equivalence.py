@@ -2429,8 +2429,8 @@ for (const [id, engine, value, context = {}, unattended = false] of fixtures) {
   let invoke;
   (await import(pathToFileURL(layout(engine)).href)).default({ on(n, f) { invoke = f; } });
   let reads = 0;
+  const command = value?.input?.command;
   if (value?.input && 'command' in value.input) {
-    const command = value.input.command;
     value.input = { ...value.input };
     Object.defineProperty(value.input, 'command', { enumerable: true, get() { reads++; return command; } });
   }
@@ -2440,7 +2440,7 @@ for (const [id, engine, value, context = {}, unattended = false] of fixtures) {
   const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
   // Each side runs under its own folder; name that folder <root> in records.
   const local = ({ timestamp, word, ...rest }) => [Object.keys(rest), { ...rest, cwd: String(rest.cwd).split(root).join('<root>') }, word ?? null];
-  out.push([id, result === undefined ? null : result, threw, reads, rows.map(local), rows.map(row => Object.keys(row))]);
+  out.push([id, result === undefined ? null : result, threw, reads, rows.map(local), rows.map(row => Object.keys(row)), command]);
 }
 process.stdout.write(JSON.stringify(out));
 """
@@ -2471,6 +2471,8 @@ def test_optional_decisions_unchanged(tmp_path):
     before = optional_rows(trees["baseline"], fresh(tmp_path, "before"))
     after = optional_rows(trees["current"], fresh(tmp_path, "after"))
     assert [row[0] for row in before] == [row[0] for row in after]
+    for rows in (before, after):
+        assert [row[6] for row in rows if row[0] == "O-grep-carrier"] == [PLAIN_READ]
     lines = ["fixture_id | before result | after result | getter reads equal | records equal | equal"]
     unequal = []
     for old, new in zip(before, after):
@@ -2482,7 +2484,7 @@ def test_optional_decisions_unchanged(tmp_path):
         equal = same_result and same_reads and same_records
         brief = lambda row: "error" if row[2] else ("no_opinion" if row[1] is None else
                                                      "block/" + (re.search(r"reason=([a-z_]+)", row[1].get("reason", "")) or [None, ""])[1])
-        if old[0] == "O-grep-carrier":  # PLAIN_READ
+        if old[0] == "O-grep-carrier":
             equal = (brief(old), brief(new)) == ("block/hidden_separator", "no_opinion") and same_reads
         lines.append(f"{old[0]} | {brief(old)} | {brief(new)} | {same_reads} | {same_records} | {equal}")
         if not equal:
