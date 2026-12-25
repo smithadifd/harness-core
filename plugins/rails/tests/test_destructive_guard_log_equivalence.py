@@ -17,11 +17,15 @@ marker <unrecorded>. Three writers append it: the shell adapter
 * Decision equivalence. Each writer's pre-word baseline is rebuilt from the
   current bytes by reversing FORWARD_DIFF, the changes that added the word,
   then the default log, then the detail of a refused worktree removal, then the
-  rebuildable files a registered cleanup removal allows, and must
-  hash to its PRE_WORD_SHA256 pin, the bytes before all four. The runs here
-  leave CLEANUP_ITEMS_REGISTRY unset or refuse no worktree removal under it, so
-  the last two show in none of them; test_destructive_guard_removal_detail.py
-  and test_destructive_guard_cleanup_kinds.py cover them. Every
+  rebuildable files a registered cleanup removal allows, then the plain read
+  list, and must hash to its PRE_WORD_SHA256 pin, the bytes before all five. The
+  runs here leave CLEANUP_ITEMS_REGISTRY unset or refuse no worktree removal
+  under it, so the third and fourth show in none of them;
+  test_destructive_guard_removal_detail.py and
+  test_destructive_guard_cleanup_kinds.py cover them. The plain read list shows
+  in exactly one command, PLAIN_READ, which both sides are expected to judge
+  differently: the baseline denies it and the current bytes are silent. Every
+  other command must match. Every
   adapter-mode guard call of the shell suites (the guard log is written only
   in adapter mode; suites that call only the --policy seam are listed in
   POLICY_ONLY_SUITES and checked to make no adapter call), and a fixture list
@@ -134,6 +138,10 @@ VECTORS = [
     ("bound-blanks", " " * 4096 + f"jq {P}", UNRECORDED),
 ] + [(f"reserved-{word}", f"{word} {P}", UNRECORDED) for word in RESERVED]
 assert len({fixture for fixture, _, _ in VECTORS}) == len(VECTORS), "duplicate fixture id"
+
+# The one command of the replayed suites and the OMP fixtures that the plain read
+# list makes silent; test_destructive_guard_plain_reads.py covers the list.
+PLAIN_READ = "grep -nE 'unlink|rm' src/x.sh"
 
 DENY_POLICY = "#!/bin/bash\n/bin/cat >/dev/null\nprintf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"unsafe_rm\"}'\n"
 
@@ -332,13 +340,13 @@ def test_derivations_have_no_locale_or_unicode_dependence():
 # The pre-word baseline, rebuilt by reversing FORWARD_DIFF
 
 FORWARD_DIFF = r'''diff --git a/plugins/rails/adapters/omp/destructive-command-guard.mjs b/plugins/rails/adapters/omp/destructive-command-guard.mjs
-index d146ec3..da90dc3 100644
+index d146ec3..6486925 100644
 --- a/plugins/rails/adapters/omp/destructive-command-guard.mjs
 +++ b/plugins/rails/adapters/omp/destructive-command-guard.mjs
-@@ -11,3 +11,3 @@ const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh',
+@@ -11,3 +11,3 @@ import { fileURLToPath } from 'node:url';
  const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
 -const ENGINE_SHA256 = '248f1174e2fa3533a979b12429b4d7569cd027140755a19a06aa8322836f2391';
-+const ENGINE_SHA256 = '5bc7fdb518028aa1e1439990d3d61a0706c23e9fa70f3427265b07496e79094a';
++const ENGINE_SHA256 = '5f0dcf216a066537ca12d8c8cd564ce7ab820fada9bbc96932da7831a35d6538';
  const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 @@ -29,4 +29,26 @@ const HINTS = {
  };
@@ -409,7 +417,7 @@ index d146ec3..da90dc3 100644
 +// shell adapter's GUARD_DEFAULT_LOG_WRITER, appends to the default log when
 +// there is no such folder; that program is described there.
  const WRITER = String.raw`
-@@ -46,5 +101,8 @@ use Time::HiRes ();
+@@ -46,5 +101,8 @@ use POSIX qw(strftime WNOHANG);
  use Time::HiRes ();
 -my ($base, $code, $class, $cwd) = @ARGV;
 +my ($base, $code, $class, $cwd, $word, $detail) = @ARGV;
@@ -533,7 +541,7 @@ index d146ec3..da90dc3 100644
 +  await appendLog(code, cwd, command, refused);
 +  return denial(code, refused);
  }
-@@ -205,4 +347,14 @@ const VERDICT = /^[ \t]*\{[ \t]*(?:"decision"[ \t]*:[ \t]*"(no_opinion|deny)"[ \
+@@ -205,4 +347,14 @@ function dependency() {
  const VERDICT = /^[ \t]*\{[ \t]*(?:"decision"[ \t]*:[ \t]*"(no_opinion|deny)"[ \t]*,[ \t]*"reason"[ \t]*:[ \t]*"([a-z_]{1,64})"|"reason"[ \t]*:[ \t]*"([a-z_]{1,64})"[ \t]*,[ \t]*"decision"[ \t]*:[ \t]*"(no_opinion|deny)")[ \t]*\}[ \t]*(?:\n)?(?![\s\S])/;
 +// The one longer verdict: a refused worktree removal with the name of the
 +// failed check. The policy prints these three keys, in this order, and no other.
@@ -690,7 +698,7 @@ index b772763..c5927b1 100644
 +// The guard log writer (core Perl only).
 +// Arguments: SCRATCH HOME EVENT CODE CLASS CWD WORD [DETAIL].
  // The writer forks: the child picks the target, creates missing folders 0700,
-@@ -179,3 +241,5 @@ use Time::HiRes ();
+@@ -179,3 +241,5 @@ use POSIX qw(strftime WNOHANG);
  use Time::HiRes ();
 -my ($scratch, $home, $event, $code, $class, $cwd) = @ARGV;
 +my ($scratch, $home, $event, $code, $class, $cwd, $word, $detail) = @ARGV;
@@ -805,10 +813,17 @@ index b772763..c5927b1 100644
 +        logDeny(result.code, result.detail);
          return { block: true, reason: result.reason };
 diff --git a/plugins/rails/hooks/destructive-command-guard.sh b/plugins/rails/hooks/destructive-command-guard.sh
-index b27bc2a..0ec2d14 100644
+index b27bc2a..cf84268 100644
 --- a/plugins/rails/hooks/destructive-command-guard.sh
 +++ b/plugins/rails/hooks/destructive-command-guard.sh
-@@ -52,4 +52,7 @@
+@@ -30,3 +30,5 @@
+ # (run_policy), so a wrong quote state can only split a command too much,
+-# never too little. The redirection operators >&, &>, >|, <& and <| are not
++# never too little. The one exception is a command that is, as a whole, one
++# plain read from the exact list at plain_read_command: it gets no opinion.
++# The redirection operators >&, &>, >|, <& and <| are not
+ # separators. A separator inside a $( ) span or a heredoc body is not
+@@ -52,4 +54,7 @@
  # worktree remove TARGET` form for a clean linked tree registered to this seat
 -# whose only ignored files are Python caches, or a linked tree strictly below a
 -# temp root that no registry row names. Every other removal is denied, and the
@@ -818,7 +833,7 @@ index b27bc2a..0ec2d14 100644
 +# CLEANUP_KINDS_PROGRAM), or a linked tree strictly below a temp root that no
 +# registry row names. Every other removal is denied, and the
  # person runs it by hand outside Claude Code. The lane and cleanup registries
-@@ -258,5 +261,7 @@ ARG_ERROR=0
+@@ -258,5 +263,7 @@ TIMEOUT_SECONDS=8
  ARG_ERROR=0
 -# The adapter's normalized input, kept only so a denial can name its cwd in
 -# the persistent guard log; empty until the input is normalized.
@@ -828,7 +843,7 @@ index b27bc2a..0ec2d14 100644
  GUARD_LOG_INPUT=""
 +GUARD_LOG_SESSION=""
  
-@@ -287,5 +292,28 @@ emit_policy() {
+@@ -287,5 +294,28 @@ emit_policy() {
  
 +# The name of the check that refused a worktree removal, always one of the fixed
 +# names check_sentence lists. It is text for a person: it is set only where a
@@ -858,13 +873,13 @@ index b27bc2a..0ec2d14 100644
 +    emit_policy deny "$1"
 +  fi
    exit 0
-@@ -319,3 +347,4 @@ policy_deny_dependency() {
+@@ -319,3 +349,4 @@ policy_deny_dependency() {
  # protocol. The persistent guard log below is separate: it opens its file only
 -# through the no-follow writer and adds the cwd.
 +# through a no-follow writer and adds the outer command word, and the cwd or
 +# the session id.
  audit_record() {
-@@ -332,19 +361,32 @@ redacted_log() {
+@@ -332,19 +363,32 @@ redacted_log() {
  
 -# The persistent guard log, armed only. In an attended session
 -# (CLAUDE_SEAT_UNATTENDED is not 1) whose SEAT_SCRATCH is an existing absolute
@@ -914,7 +929,7 @@ index b27bc2a..0ec2d14 100644
 +# the keys timestamp, event, code, class, cwd, word, in that order, then detail
 +# when DETAIL is not empty; strings are
  # escaped the way JSON.stringify escapes them. The whole append is bounded by
-@@ -361,4 +403,7 @@ Time::HiRes::alarm(0.5);
+@@ -361,4 +405,7 @@ $SIG{ALRM} = sub { exit 1 };
  Time::HiRes::alarm(0.5);
 -my ($base, $name, $event, $code, $class, $cwd) = @ARGV;
 +my ($base, $name, $event, $code, $class, $cwd, $word, $detail) = @ARGV;
@@ -923,14 +938,14 @@ index b27bc2a..0ec2d14 100644
 +exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 +exit 1 unless defined $word && ($word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/);
  exit 1 unless $event eq "deny" && $code =~ /\A[a-z_]+\z/;
-@@ -378,3 +423,5 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
+@@ -378,3 +425,5 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
    . ",\"class\":" . json_string($class)
 -  . ",\"cwd\":" . json_string($cwd) . "}\n";
 +  . ",\"cwd\":" . json_string($cwd)
 +  . ",\"word\":" . json_string($word)
 +  . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail)) . "}\n";
  sysopen(my $fh, "$base/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
-@@ -386,2 +433,101 @@ exit((defined $wrote && $wrote == length $line) ? 0 : 1);
+@@ -386,2 +435,101 @@ exit((defined $wrote && $wrote == length $line) ? 0 : 1);
  
 +# The default log's writer (core Perl only), the same program as the optional
 +# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION [DETAIL].
@@ -1032,7 +1047,7 @@ index b27bc2a..0ec2d14 100644
 +}
 +
  # Sets GUARD_LOG_CLASS for a reason code. Codes that more than one branch
-@@ -398,17 +544,66 @@ guard_log_class() {
+@@ -398,17 +546,66 @@ guard_log_class() {
  
 -guard_log_append() { # EVENT CODE
 -  local cwd=""
@@ -1108,7 +1123,7 @@ index b27bc2a..0ec2d14 100644
    fi
 -  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" </dev/null >/dev/null 2>&1 || :
    return 0
-@@ -483,10 +678,39 @@ deny_hint() {
+@@ -483,10 +680,39 @@ deny_hint() {
  
 -# Denies with a reason code: the fixed template, the code's hint and the fixed
 +# Sets CHECK_SENTENCE to the one fixed sentence for a failed check of a
@@ -1153,45 +1168,45 @@ index b27bc2a..0ec2d14 100644
    deny_hint "$code"
 +  [ -z "$detail" ] || DENY_HINT="$DENY_HINT. Refused by check $detail: $CHECK_SENTENCE"
    VERDICT_STARTED=1
-@@ -495,3 +719,3 @@ emit_claude_deny() {
+@@ -495,3 +721,3 @@ emit_claude_deny() {
    redacted_log "$code"
 -  guard_log_append deny "$code"
 +  guard_log_append deny "$code" "$detail" 2>/dev/null
    exit 0
-@@ -2462,2 +2686,3 @@ validate_cleanup_registry_file() {
+@@ -2462,2 +2688,3 @@ validate_cleanup_registry_file() {
  
 +# Returns 1 when it refuses the spelling, 2 when the path does not resolve.
  literal_cleanup_dir() {
-@@ -2468,3 +2693,3 @@ literal_cleanup_dir() {
+@@ -2468,3 +2695,3 @@ literal_cleanup_dir() {
    has_symlink_component "$raw" && return 1
 -  resolved="$(canonical_dir "$raw")" || return 1
 +  resolved="$(canonical_dir "$raw")" || return 2
    [ "$resolved" = "$raw" ] || return 1
-@@ -2481,3 +2706,4 @@ literal_cleanup_dir() {
+@@ -2481,3 +2708,4 @@ literal_cleanup_dir() {
  # registry row's stored repository with this result. The typed word is never
 -# used again.
 +# used again. Returns 1 when it refuses the spelling, 2 when the path does not
 +# resolve.
  cleanup_repo_dir() { # WORD RAW-WORD
-@@ -2495,4 +2721,4 @@ cleanup_repo_dir() { # WORD RAW-WORD
+@@ -2495,4 +2723,4 @@ cleanup_repo_dir() { # WORD RAW-WORD
    case "/$path/" in */../*|*/./*) return 1 ;; esac
 -  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 1
 -  case "$resolved" in /*) ;; *) return 1 ;; esac
 +  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 2
 +  case "$resolved" in /*) ;; *) return 2 ;; esac
    printf '%s' "$resolved"
-@@ -2515,3 +2741,4 @@ cleanup_git_raw_shape() {
+@@ -2515,3 +2743,4 @@ cleanup_git_raw_shape() {
  # Reads every row before returning true. A malformed row anywhere cannot
 -# authorize a removal.
 +# authorize a removal. Returns 2 when the file is not trusted or not well
 +# formed, 1 when no row matches.
  cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
-@@ -2520,3 +2747,3 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
+@@ -2520,3 +2749,3 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
    [ "$require_seat" -eq 0 ] || [ -n "$seat" ] || return 1
 -  trusted_cleanup_registry || return 1
 +  trusted_cleanup_registry || return 2
    while IFS= read -r line || [ -n "$line" ]; do
-@@ -2524,8 +2751,8 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
+@@ -2524,8 +2753,8 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
        first=0
 -      [ "$line" = "$CLEANUP_REGISTRY_HEADER" ] || return 1
 +      [ "$line" = "$CLEANUP_REGISTRY_HEADER" ] || return 2
@@ -1204,13 +1219,13 @@ index b27bc2a..0ec2d14 100644
 +    case "${TSV_FIELDS[0]}" in /*) ;; *) return 2 ;; esac
 +    case "${TSV_FIELDS[1]}" in /*) ;; *) return 2 ;; esac
      [ "${TSV_FIELDS[0]}" = "$want_repo" ] || continue
-@@ -2536,3 +2763,4 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
+@@ -2536,3 +2765,4 @@ cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
    done < "$CLEANUP_ITEMS_REGISTRY"
 -  [ "$first" -eq 0 ] && [ "$matched" -eq 1 ]
 +  [ "$first" -eq 0 ] || return 2
 +  [ "$matched" -eq 1 ]
  }
-@@ -2556,2 +2784,14 @@ cleanup_registry_mentions_worktree() { # REPO PATH
+@@ -2556,2 +2786,14 @@ cleanup_registry_mentions_worktree() { # REPO PATH
  
 +# Names the registry check that failed, from cleanup_registry_worktree_row's
 +# status. Runs only after that refusal, and decides nothing.
@@ -1225,16 +1240,16 @@ index b27bc2a..0ec2d14 100644
 +}
 +
  CLEANUP_GIT_DIR=""
-@@ -2615,2 +2855,3 @@ read_cleanup_pointer() { # FILE PREFIX
+@@ -2615,2 +2857,3 @@ read_cleanup_pointer() { # FILE PREFIX
  # succeeds, so a swapped gitfile cannot select executable repository config.
 +# Only the lock is named here; the caller names every other failure.
  bind_cleanup_worktree_gitdir() { # TARGET REPO
-@@ -2632,3 +2873,3 @@ bind_cleanup_worktree_gitdir() { # TARGET REPO
+@@ -2632,3 +2875,3 @@ bind_cleanup_worktree_gitdir() { # TARGET REPO
    [ "$repo_git" = "$common" ] || return 1
 -  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || return 1
 +  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || { name_failed_check locked; return 1; }
    CLEANUP_GIT_DIR="$admin"
-@@ -2637,3 +2878,33 @@ bind_cleanup_worktree_gitdir() { # TARGET REPO
+@@ -2637,3 +2880,33 @@ bind_cleanup_worktree_gitdir() { # TARGET REPO
  
 -# Python caches are the only ignored paths a registered cleanup removal allows.
 +# The one walk of the tree that the two repository checks below share: a large
@@ -1269,19 +1284,14 @@ index b27bc2a..0ec2d14 100644
 +# The Python-cache rule for one ignored path. It judges every path the kinds of
 +# CLEANUP_KINDS_PROGRAM do not cover.
  cleanup_cache_path_allowed() { # TARGET PATH
-@@ -2651,21 +2922,42 @@ cleanup_nested_git_absent() {
+@@ -2651,21 +2924,42 @@ cleanup_cache_path_allowed() { # TARGET PATH
  cleanup_nested_git_absent() {
 -  local target="$1" found status=0
 -  found="$(/usr/bin/find -P "$target" -mindepth 2 -iname .git \
 -    -print -quit 2>/dev/null)" || status=$?
 -  [ "$status" -eq 0 ] && [ -z "$found" ]
-+  local entry
-+  read_cleanup_markers "$1" || return 1
-+  while IFS= read -r entry; do
-+    case "$entry" in */.[Gg][Ii][Tt]) name_failed_check nested_repository; return 1 ;; esac
-+  done < <(printf '%s\n' "$CLEANUP_MARKERS")
- }
- 
+-}
+-
 -
 -# Refuses a repository-shaped entry (a .git, HEAD, objects, refs, ...) inside
 -# a directory the ignored-path allowance admits: the Python caches.
@@ -1295,6 +1305,13 @@ index b27bc2a..0ec2d14 100644
 -      -o -iname commondir -o -iname gitdir -o -iname packed-refs \) \
 -    -print -quit 2>/dev/null)" || status=$?
 -  [ "$status" -eq 0 ] && [ -z "$found" ]
++  local entry
++  read_cleanup_markers "$1" || return 1
++  while IFS= read -r entry; do
++    case "$entry" in */.[Gg][Ii][Tt]) name_failed_check nested_repository; return 1 ;; esac
++  done < <(printf '%s\n' "$CLEANUP_MARKERS")
++}
++
 +# Refuses a repository-shaped entry inside a directory the ignored-path
 +# allowance admits. In a Python cache any one of the names (a .git, HEAD,
 +# objects, refs, ...) refuses. In MODE build the four build folders are judged
@@ -1329,7 +1346,7 @@ index b27bc2a..0ec2d14 100644
 +    [ -z "$siblings" ] || { name_failed_check nested_repository; return 1; }
 +  done < <(printf '%s\n' "$CLEANUP_MARKERS")
  }
-@@ -2680,8 +2972,14 @@ cleanup_symlink_matches_index() { # PATH OID
+@@ -2680,8 +2974,14 @@ cleanup_symlink_matches_index() { # PATH OID
    cleanup_git hash-object --stdin < <(printf '%s' "$link_text") || return 1
 -  [ "$CLEANUP_GIT_OUTPUT" = "$2" ]
 +  [ "$CLEANUP_GIT_OUTPUT" = "$2" ] || { name_failed_check tracked_change; return 1; }
@@ -1346,7 +1363,7 @@ index b27bc2a..0ec2d14 100644
 +    return 1
 +  fi
    cleanup_git ls-files --stage || return 1
-@@ -2695,10 +2993,10 @@ cleanup_tracked_files_match_index() {
+@@ -2695,10 +2995,10 @@ cleanup_tracked_files_match_index() {
      oid="${rest%% *}"; stage="${rest#* }"
 -    [ "$stage" = 0 ] || return 1
 +    [ "$stage" = 0 ] || { name_failed_check tracked_change; return 1; }
@@ -1361,7 +1378,7 @@ index b27bc2a..0ec2d14 100644
 -        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1
 +        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; }
          cleanup_symlink_matches_index "$CLEANUP_GIT_WORK_TREE/$path" "$oid" || return 1
-@@ -2713,3 +3011,83 @@ cleanup_tracked_files_match_index() {
+@@ -2713,3 +3013,83 @@ cleanup_tracked_files_match_index() {
    cleanup_git -C "$CLEANUP_GIT_WORK_TREE" hash-object --no-filters --stdin-paths <<< "$hash_paths" || return 1
 -  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ]
 +  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ] || { name_failed_check tracked_change; return 1; }
@@ -1446,7 +1463,7 @@ index b27bc2a..0ec2d14 100644
 +  [ "$status" -ne 3 ] || name_failed_check ignored_path
 +  [ "$status" -eq 0 ]
  }
-@@ -2717,13 +3095,30 @@ cleanup_tracked_files_match_index() {
+@@ -2717,13 +3097,30 @@ cleanup_tracked_files_match_index() {
  # Every ignored path must be a Python cache (cleanup_cache_path_allowed), and
 -# no allowed directory may hold a repository-shaped entry.
 -cleanup_ignored_paths_allowed() {
@@ -1485,27 +1502,27 @@ index b27bc2a..0ec2d14 100644
 +  done < <(printf '%s\n' "$CLEANUP_IGNORED_REST")
 +  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" "$mode" || return 1
  }
-@@ -2740,3 +3135,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
+@@ -2740,3 +3137,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
    cleanup_git ls-files --others --exclude-standard || return 1
 -  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
 +  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check untracked_file; return 1; }
    if [ "$mode" != any ]; then
-@@ -2748,3 +3143,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
+@@ -2748,3 +3145,3 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
      tag="${line:0:1}"
 -    case "$tag" in [a-z]|S) return 1 ;; esac
 +    case "$tag" in [a-z]|S) name_failed_check tracked_change; return 1 ;; esac
    done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
-@@ -2755,3 +3150,3 @@ cleanup_worktree_head_is_safe() {
+@@ -2755,3 +3152,3 @@ cleanup_worktree_head_is_safe() {
    cleanup_git for-each-ref --format='%(refname)' refs/worktree refs/bisect || return 1
 -  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
 +  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
    cleanup_git rev-parse --verify 'HEAD^{commit}' || return 1
-@@ -2764,3 +3159,3 @@ cleanup_worktree_head_is_safe() {
+@@ -2764,3 +3161,3 @@ cleanup_worktree_head_is_safe() {
    cleanup_git for-each-ref --contains="$head" --format='%(refname)' refs/remotes || return 1
 -  [ -n "$CLEANUP_GIT_OUTPUT" ]
 +  [ -n "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
  }
-@@ -2771,13 +3166,14 @@ validate_registered_cleanup_worktree_remove() {
+@@ -2771,13 +3168,14 @@ validate_registered_cleanup_worktree_remove() {
    local raw_segment="$1" repo target
 -  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] || return 1
 -  cleanup_git_raw_shape "$raw_segment" || return 1
@@ -1530,7 +1547,7 @@ index b27bc2a..0ec2d14 100644
 +  # A lock has already named itself, and the first name stands.
 +  bind_cleanup_worktree_gitdir "$target" "$repo" || { name_failed_check gitdir_mismatch; return 1; }
    # Tracked state, untracked files, nested repositories and HEAD refuse first.
-@@ -2785,6 +3181,7 @@ validate_registered_cleanup_worktree_remove() {
+@@ -2785,6 +3183,7 @@ validate_registered_cleanup_worktree_remove() {
    cleanup_worktree_head_is_safe || return 1
 -  # Ignored Python caches are the only ignored paths allowed. Any other
 -  # ignored path (build output, .env, a local note) refuses: the removal is
@@ -1542,38 +1559,318 @@ index b27bc2a..0ec2d14 100644
 +  # the removal is then the person's to run by hand.
 +  cleanup_ignored_paths_allowed build
  }
-@@ -3587,2 +3984,3 @@ judge_worktree_segment() {
+@@ -3587,2 +3986,3 @@ judge_worktree_segment() {
    TEMP_ONLY_REMOVE=0
 +  REMOVE_DETAIL=""
    # The two patterns below find the git word on the segment with its
-@@ -3612,3 +4010,3 @@ judge_worktree_segment() {
+@@ -3612,3 +4012,3 @@ judge_worktree_segment() {
      # therefore refuses every spelling except the exact six-word form.
 -    [ "$NORMALIZE_UNSAFE" -eq 0 ] || policy_deny unsafe_worktree_remove
 +    [ "$NORMALIZE_UNSAFE" -eq 0 ] || { name_failed_check not_whole_command; policy_deny unsafe_worktree_remove; }
      initialize_context
-@@ -3623,2 +4021,3 @@ judge_worktree_segment() {
+@@ -3623,2 +4023,3 @@ judge_worktree_segment() {
      # substitutions, repeated -C) is never left without a decision.
 +    name_failed_check not_whole_command
      policy_deny unsafe_worktree_remove
-@@ -3628,2 +4027,3 @@ judge_worktree_segment() {
+@@ -3628,2 +4029,3 @@ judge_worktree_segment() {
      # without a decision.
 +    name_failed_check not_whole_command
      policy_deny unsafe_worktree_remove
-@@ -4800,2 +5200,3 @@ run_policy() {
+@@ -4634,2 +5036,267 @@ MAX_COMMAND_CHARS=6000
+ 
++# The plain read list: the one exception to rule G. A search pattern or a jq
++# filter often holds a | inside quotes beside text that reads as a removal word
++# (rm, or a brace list such as {number,name}). A command whose whole text is one
++# plain read from this exact list gets no opinion instead of hidden_separator,
++# never an allow:
++#   grep
++#   git [-C DIR] grep, git [-C DIR] log
++#   gh pr view, gh pr list, gh run view, gh run list, gh release view, each
++#   with --json
++#   gh api with exactly one repos/ endpoint
++# plain_read_command certifies it: read_plain_words must read the whole text as
++# the words of one simple command, and those words must match one entry. Every
++# table below names what is accepted. A byte, an option or a value that is not
++# named is not certified, and the command denies as before. Only the command's
++# text is read: no file, environment, git setting, PATH or working folder.
++#
++# read_plain_words sets PLAIN_WORDS to the decoded words and PLAIN_KINDS to bare
++# or quoted (any part of the word was quoted). It has its own small grammar,
++# in which bash and zsh split a text into the same words, and it takes nothing
++# from the segmenter's quote state. Every byte is 0x20 to 0x7E, and words are
++# separated by spaces:
++#   unquoted  A-Z a-z 0-9 _ . / , : @ % + - and = (= only after another
++#             character of the word); any other byte is refused
++#   '...'     every byte
++#   "..."     every byte but $, ` and !; a backslash before ", \ or $ gives that
++#             character, before ` or ! it is refused, and before anything else
++#             both characters stay
++PLAIN_WORDS=()
++PLAIN_KINDS=()
++read_plain_words() { # TEXT
++  local text="$1" length i=0 ch next word="" kind="" quote=""
++  PLAIN_WORDS=()
++  PLAIN_KINDS=()
++  length=${#text}
++  [ "$length" -ge 1 ] && [ "$length" -le "$MAX_COMMAND_CHARS" ] || return 1
++  case "$text" in *[!\ -~]*) return 1 ;; esac
++  # kind is empty between words.
++  while [ "$i" -lt "$length" ]; do
++    ch="${text:$i:1}"
++    i=$((i + 1))
++    case "$quote" in
++      single)
++        if [ "$ch" = "'" ]; then quote=""; else word="$word$ch"; fi
++        continue
++        ;;
++      double)
++        case "$ch" in
++          '"') quote="" ;;
++          '$'|'`'|'!') return 1 ;;
++          "\\")
++            next="${text:$i:1}"
++            i=$((i + 1))
++            case "$next" in
++              '"'|"\\"|'$') word="$word$next" ;;
++              ''|'`'|'!') return 1 ;;
++              *) word="$word$ch$next" ;;
++            esac
++            ;;
++          *) word="$word$ch" ;;
++        esac
++        continue
++        ;;
++    esac
++    case "$ch" in
++      ' ')
++        if [ -n "$kind" ]; then
++          PLAIN_WORDS[${#PLAIN_WORDS[@]}]="$word"
++          PLAIN_KINDS[${#PLAIN_KINDS[@]}]="$kind"
++          word=""
++          kind=""
++        fi
++        ;;
++      "'") quote=single; kind=quoted ;;
++      '"') quote=double; kind=quoted ;;
++      '=') [ -n "$word" ] || return 1; word="$word$ch" ;;
++      [A-Za-z0-9_./,:@%+-]) word="$word$ch"; kind="${kind:-bare}" ;;
++      *) return 1 ;;
++    esac
++  done
++  [ -z "$quote" ] || return 1
++  if [ -n "$kind" ]; then
++    PLAIN_WORDS[${#PLAIN_WORDS[@]}]="$word"
++    PLAIN_KINDS[${#PLAIN_KINDS[@]}]="$kind"
++  fi
++  [ "${#PLAIN_WORDS[@]}" -ge 1 ]
++}
++
++# True when word INDEX is NAME and wholly unquoted.
++plain_bare_word_is() { # INDEX NAME
++  [ "$1" -lt "${#PLAIN_WORDS[@]}" ] || return 1
++  [ "${PLAIN_KINDS[$1]}" = bare ] && [ "${PLAIN_WORDS[$1]}" = "$2" ]
++}
++
++# True when word INDEX exists and can be an option's separate value.
++plain_value_at() { # INDEX
++  [ "$1" -lt "${#PLAIN_WORDS[@]}" ] || return 1
++  case "${PLAIN_WORDS[$1]}" in -*) return 1 ;; esac
++}
++
++# True for one to six digits.
++plain_number() { # TEXT
++  case "$1" in ''|*[!0-9]*) return 1 ;; esac
++  [ "${#1}" -le 6 ]
++}
++
++plain_number_at() { # INDEX
++  plain_value_at "$1" && plain_number "${PLAIN_WORDS[$1]}"
++}
++
++# The words of grep and git grep from START on. LETTERS are the options with no
++# value, alone or in a bundle. e, A, B, C and m take a value and may end a
++# bundle: e takes the next word, the others the next word or the digits right
++# after the letter. FILTERS is 1 where --include=, --exclude= and --exclude-dir=
++# are accepted. After -- every word is an operand.
++plain_search_words() { # START LETTERS FILTERS
++  local i="$1" letters="$2" filters="$3" word rest
++  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
++    word="${PLAIN_WORDS[$i]}"
++    i=$((i + 1))
++    case "$word" in
++      --) return 0 ;;
++      --include=*|--exclude=*|--exclude-dir=*) [ "$filters" -eq 1 ] || return 1 ;;
++      -|--*) return 1 ;;
++      -*)
++        rest="${word#-}"
++        while [ -n "$rest" ]; do
++          case "$rest" in
++            e) plain_value_at "$i" || return 1; i=$((i + 1)); break ;;
++            [ABCm]) plain_number_at "$i" || return 1; i=$((i + 1)); break ;;
++            [ABCm]*) plain_number "${rest#?}" || return 1; break ;;
++          esac
++          case "$letters" in *"${rest:0:1}"*) ;; *) return 1 ;; esac
++          rest="${rest#?}"
++        done
++        ;;
++    esac
++  done
++}
++
++# The words of git log from START on. PLAIN_FORMAT_RE lists every placeholder a
++# format may hold; any other % is refused.
++PLAIN_FORMAT_RE='^(format:|tformat:)?([^%]|%[HhTtPpsbBfdDSn%]|%[ac][nNeEdDrtiIsh]|%x[0-9A-Fa-f]{2}|%C\([a-z ]+\))*$'
++plain_log_words() { # START
++  local i="$1" word
++  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
++    word="${PLAIN_WORDS[$i]}"
++    i=$((i + 1))
++    case "$word" in
++      --) return 0 ;;
++      --oneline|--no-merges|--merges|--first-parent|--reverse|--all|-i|-E|-F) ;;
++      -n|--max-count) plain_number_at "$i" || return 1; i=$((i + 1)) ;;
++      --max-count=*) plain_number "${word#*=}" || return 1 ;;
++      --format=*|--pretty=*) [[ "${word#*=}" =~ $PLAIN_FORMAT_RE ]] || return 1 ;;
++      --date=*|--since=*|--until=*|--author=*|--grep=*) ;;
++      -*) plain_number "${word#-}" || return 1 ;;
++    esac
++  done
++}
++
++# The words of one gh entry from START on. A long option takes its value after =
++# or as the next word, a short one only as the next word.
++PLAIN_REPO_RE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
++PLAIN_ENDPOINT_RE='^/?repos/[A-Za-z0-9_.{}/:-]+(\?[A-Za-z0-9_.=&%/:+-]*)?$'
++plain_gh_words() { # START ENTRY
++  local i="$1" entry="$2" word name value takes json=0 endpoints=0
++  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
++    word="${PLAIN_WORDS[$i]}"
++    i=$((i + 1))
++    case "$word" in
++      --*) name="${word%%=*}" ;;
++      -*) name="$word" ;;
++      *)
++        if [ "$entry" = api ]; then
++          [[ "$word" =~ $PLAIN_ENDPOINT_RE ]] || return 1
++          case "${word%%\?*}/" in */../*) return 1 ;; esac
++          endpoints=$((endpoints + 1))
++        else
++          case "$word" in *://*) return 1 ;; esac
++        fi
++        continue
++        ;;
++    esac
++    takes=""
++    case "$name" in
++      --jq|-q) takes=text ;;
++      --paginate|--slurp) [ "$entry" != api ] || takes=nothing ;;
++      --json) [ "$entry" = api ] || { takes=text; json=1; } ;;
++      --repo|-R) [ "$entry" = api ] || takes=repo ;;
++      --limit|-L) case "$entry" in 'pr list'|'run list') takes=number ;; esac ;;
++      --state|--author|--app|--base|--head|--label|--search) [ "$entry" != 'pr list' ] || takes=text ;;
++      --attempt) [ "$entry" != 'run view' ] || takes=number ;;
++      --job) [ "$entry" != 'run view' ] || takes=text ;;
++      --branch|--commit|--event|--status|--workflow|--created) [ "$entry" != 'run list' ] || takes=text ;;
++    esac
++    [ -n "$takes" ] || return 1
++    if [ "$takes" = nothing ]; then
++      [ "$word" = "$name" ] || return 1
++      continue
++    fi
++    if [ "$word" = "$name" ]; then
++      plain_value_at "$i" || return 1
++      value="${PLAIN_WORDS[$i]}"
++      i=$((i + 1))
++    else
++      value="${word#*=}"
++    fi
++    case "$takes" in
++      text) ;;
++      number) plain_number "$value" || return 1 ;;
++      repo) [[ "$value" =~ $PLAIN_REPO_RE ]] || return 1 ;;
++      *) return 1 ;;
++    esac
++  done
++  if [ "$entry" = api ]; then
++    [ "$endpoints" -eq 1 ]
++  else
++    [ "$json" -eq 1 ]
++  fi
++}
++
++# Sets PLAIN_READ to 1 only when TEXT is certified; anything else leaves 0. The
++# command and subcommand words must be wholly unquoted.
++PLAIN_READ=0
++plain_read_command() { # TEXT
++  local at=1
++  PLAIN_READ=0
++  # Other checks switch nocasematch on; here -O and -o are different options.
++  shopt -u nocasematch
++  read_plain_words "$1" || return 1
++  if plain_bare_word_is 0 grep; then
++    plain_search_words 1 EFGPacnHhiIlLorRsqvwx 1 || return 1
++  elif plain_bare_word_is 0 git; then
++    if [ "${#PLAIN_WORDS[@]}" -gt 1 ] && [ "${PLAIN_WORDS[1]}" = -C ]; then
++      plain_value_at 2 || return 1
++      at=3
++    fi
++    if plain_bare_word_is "$at" grep; then
++      plain_search_words $((at + 1)) EFGPacnHhiIlLorwvqz 0 || return 1
++    elif plain_bare_word_is "$at" log; then
++      plain_log_words $((at + 1)) || return 1
++    else
++      return 1
++    fi
++  elif plain_bare_word_is 0 gh; then
++    if plain_bare_word_is 1 api; then
++      plain_gh_words 2 api || return 1
++    elif plain_bare_word_is 1 pr && plain_bare_word_is 2 view; then
++      plain_gh_words 3 'pr view' || return 1
++    elif plain_bare_word_is 1 pr && plain_bare_word_is 2 list; then
++      plain_gh_words 3 'pr list' || return 1
++    elif plain_bare_word_is 1 run && plain_bare_word_is 2 view; then
++      plain_gh_words 3 'run view' || return 1
++    elif plain_bare_word_is 1 run && plain_bare_word_is 2 list; then
++      plain_gh_words 3 'run list' || return 1
++    elif plain_bare_word_is 1 release && plain_bare_word_is 2 view; then
++      plain_gh_words 3 'release view' || return 1
++    else
++      return 1
++    fi
++  else
++    return 1
++  fi
++  PLAIN_READ=1
++}
++
+ run_policy() {
+@@ -4800,2 +5467,3 @@ run_policy() {
    if [ "$saw_temp_only" -eq 1 ] && { [ "$all_accepted" -eq 0 ] || [ "$saw_rm" -eq 1 ]; }; then
 +    name_failed_check not_whole_command
      policy_deny unsafe_worktree_remove
-@@ -4914,2 +5315,3 @@ run_adapter() {
+@@ -4805,4 +5473,9 @@ run_policy() {
+   # may end a command there that the guard did not judge, so deny. unsafe_rm
+-  # and the path_repointing_ codes keep precedence where they fire first.
+-  [ "$hidden_separator" -eq 0 ] || policy_deny hidden_separator
++  # and the path_repointing_ codes keep precedence where they fire first. The
++  # one exception is a command plain_read_command certifies as one plain read,
++  # with no removal judged in it; every check above has already run on it.
++  if [ "$hidden_separator" -ne 0 ]; then
++    plain_read_command "$command_raw"
++    [ "$saw_explicit" -eq 0 ] && [ "$PLAIN_READ" -eq 1 ] || policy_deny hidden_separator
++  fi
+   [ "$saw_explicit" -eq 1 ] || policy_no_opinion
+@@ -4914,2 +5587,3 @@ run_adapter() {
    local runner_rc=0
 +  local detail
    local framing_re='^__GUARD_RUNNER__ status=([0-9]+) timed_out=([01]) stderr_lines=([0-9]+) stderr_other=([0-9]+) nul=([01])$'
-@@ -4922,2 +5324,5 @@ run_adapter() {
+@@ -4922,2 +5596,5 @@ run_adapter() {
    [ -f "$POLICY_PATH" ] || emit_claude_deny dependency_missing_engine
 +  # Two output lines: the session id, only for the guard log, then the
 +  # normalized input. An absent session id, or one outside its grammar, is an
 +  # empty line and never a fault.
    normalized="$(HOME=/dev/null "$JQ_BIN" -cers '
-@@ -4930,4 +5335,8 @@ run_adapter() {
+@@ -4930,4 +5607,8 @@ run_adapter() {
          (.cwd | type == "string" and length > 0 and (test("[\u0000-\u0008\u000b-\u001f\u007f]") | not)))
 -    ) | .[0] | {cwd:.cwd,command:.tool_input.command}
 +    ) | .[0]
@@ -1583,13 +1880,13 @@ index b27bc2a..0ec2d14 100644
 +  GUARD_LOG_SESSION="${normalized%%$'\n'*}"
 +  normalized="${normalized#*$'\n'}"
    [ -n "$normalized" ] || emit_claude_deny adapter_input_invalid
-@@ -4959,3 +5368,4 @@ run_adapter() {
+@@ -4959,3 +5640,4 @@ run_adapter() {
    # not_explicit_operation or accepted. Anything else, an allow included, is
 -  # invalid output and denies.
 +  # invalid output and denies. Only a deny for unsafe_worktree_remove may hold
 +  # a third key, detail, naming the failed check; no other key is read.
    parsed="$(printf '%s' "$body" | HOME=/dev/null "$JQ_BIN" -ers '
-@@ -4963,6 +5373,10 @@ run_adapter() {
+@@ -4963,6 +5645,10 @@ run_adapter() {
        length == 1 and
 -      (.[0] | type == "object" and keys == ["decision","reason"] and
 +      (.[0] | type == "object" and
@@ -1603,7 +1900,7 @@ index b27bc2a..0ec2d14 100644
 +            (.detail | type == "string" and test("\\A[a-z_]+\\z")))))
 +    ) | .[0] | [.decision,.reason,(.detail // "")] | @tsv
    ' 2>/dev/null)" || emit_claude_deny engine_output_invalid
-@@ -4970,3 +5384,7 @@ run_adapter() {
+@@ -4970,3 +5656,7 @@ run_adapter() {
    decision="${parsed%%$'\t'*}"
 -  reason="${parsed#*$'\t'}"
 +  parsed="${parsed#*$'\t'}"
@@ -1612,7 +1909,7 @@ index b27bc2a..0ec2d14 100644
 +  # A name outside the closed list is invalid output, like any other.
 +  [ -z "$detail" ] || check_sentence "$detail" || emit_claude_deny engine_output_invalid
    case "$decision/$reason" in
-@@ -4982,3 +5400,3 @@ run_adapter() {
+@@ -4982,3 +5672,3 @@ run_adapter() {
        exit 0 ;;
 -    deny/*) emit_claude_deny "$reason" ;;
 +    deny/*) emit_claude_deny "$reason" "$detail" ;;
@@ -1828,6 +2125,13 @@ row = {
                if regular else None,
 }
 row["equal"] = row["stdout"] and row["stderr"] and row["exit"] and row["records"] is not False
+try:
+    command = json.loads(data)["tool_input"]["command"]
+except (ValueError, TypeError, KeyError):
+    command = None
+row["plain_read"] = command == config["plain_read"]
+if row["plain_read"]:
+    row["equal"] = [row["before"], row["after"]] == ["deny/hidden_separator/0", "silent/0"]
 if not row["stderr"]:
     row["stderr_detail"] = [old_stderr[:600].decode(errors="replace"), new_stderr[:600].decode(errors="replace")]
 report(row)
@@ -1915,7 +2219,7 @@ def test_shell_suite_decisions_unchanged(suite, tmp_path):
     config = tmp_path / "config.json"
     report = tmp_path / "decisions.jsonl"
     config.write_text(json.dumps({"scratch": str(fresh(tmp_path, "scratch")), "report": str(report),
-                                  "hunks": reverse_hunks()[ENGINE]}))
+                                  "hunks": reverse_hunks()[ENGINE], "plain_read": PLAIN_READ}))
     launcher = f"{sys.executable} -I {observer} {config}"
     text = (TESTS / suite).read_text(encoding="utf-8")
     text = re.sub(r"^HERE=.*$", lambda _: "HERE=" + str(TESTS), text, flags=re.MULTILINE)
@@ -1943,6 +2247,8 @@ def test_shell_suite_decisions_unchanged(suite, tmp_path):
     failed = [line for line in done.stdout.splitlines() if line.startswith("FAIL")]
     assert done.returncode == 0 and not failed, f"{suite}: replay failed\n" + "\n".join(failed[:20]) + done.stdout[-3000:] + done.stderr[-2000:]
     assert compared, f"{suite}: no adapter call was compared"
+    plain_reads = sum(row["plain_read"] for row in compared)
+    assert plain_reads == (suite == "destructive-command-guard-carriers.test.sh"), f"{suite}: {plain_reads} plain reads"
     assert any(line.startswith("PASS") for line in done.stdout.splitlines())
 
 
@@ -2176,6 +2482,8 @@ def test_optional_decisions_unchanged(tmp_path):
         equal = same_result and same_reads and same_records
         brief = lambda row: "error" if row[2] else ("no_opinion" if row[1] is None else
                                                      "block/" + (re.search(r"reason=([a-z_]+)", row[1].get("reason", "")) or [None, ""])[1])
+        if old[0] == "O-grep-carrier":  # PLAIN_READ
+            equal = (brief(old), brief(new)) == ("block/hidden_separator", "no_opinion") and same_reads
         lines.append(f"{old[0]} | {brief(old)} | {brief(new)} | {same_reads} | {same_records} | {equal}")
         if not equal:
             unequal.append(old[0])

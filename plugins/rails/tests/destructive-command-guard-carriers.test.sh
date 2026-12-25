@@ -24,7 +24,8 @@
 #   S  rule G: a removal word beside a ; & | or newline the segmenter consumed
 #      other than as a delimiter (inside quotes, after a backslash, as a line
 #      continuation) denies as hidden_separator; redirection operators are not
-#      separators
+#      separators; a command that is one plain read from the guard's list is
+#      silent (test_destructive_guard_plain_reads.py holds that list's rows)
 #   U  R1 and R2 read both segmenters: text the comment-skipping copy drops
 #      hides no command word and no top-level reading
 # Each row runs the hook exactly as hooks.json does (env -u BASH_ENV -u ENV
@@ -495,7 +496,7 @@ deny S33 hidden_separator 'rm -rf build; echo "done; ok"'
 deny S34 hidden_separator "jq '.a | .b' f.json > out.json && rm -rf build"
 deny S35 hidden_separator 'curl -s "https://example.invalid/x?a=1&b=2" -o out && rm -rf build'
 deny S36 hidden_separator 'git commit -m "one" -m "rm the cache; add tests"'
-deny S37 hidden_separator "grep -nE 'unlink|rm' src/x.sh"
+silent S37 "grep -nE 'unlink|rm' src/x.sh"
 deny S38 hidden_separator 'git log --oneline | grep -iE "worktree|remove"'
 deny S39 hidden_separator 'ssh host "cd x; rm -rf y"'
 deny S40 hidden_separator $'git commit -m "fix: tidy\n\nrm the old file"'
