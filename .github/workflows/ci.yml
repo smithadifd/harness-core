@@ -1,9 +1,10 @@
 name: CI
 
-# The core's own gates. Every job runs on the runner named by the repository
-# variable CORE_CI_RUNNER (a JSON list of labels) when it is set, and on the
-# GitHub-hosted ubuntu-latest runner when it is unset or empty; no job falls
-# back to a self-hosted runner. Python is the runner's own python3: nothing is
+# The core's own gates. Every job but pytest-macos runs on the runner named by
+# the repository variable CORE_CI_RUNNER (a JSON list of labels) when it is
+# set, and on a GitHub-hosted Ubuntu runner when it is unset or empty; no job
+# falls back to a self-hosted runner. pytest-macos always runs on the
+# GitHub-hosted macos-15 runner. Python is the runner's own python3: nothing is
 # downloaded to provide it. No step is skipped or allowed to fail: a gate that
 # cannot run fails its job. The one job-level condition is the required
 # pytest job's if: always(), which runs it after a failed test job so that it
@@ -26,11 +27,17 @@ jobs:
   # this checkout, which holds only the vendored files and this repository's
   # own: a test that reaches a file outside that set fails here. HOME is a
   # fresh folder, so no test reads the runner's own home folder. The suites
-  # run in two jobs side by side, so their times do not add up: pytest-suites
+  # run in jobs side by side, so their times do not add up: pytest-suites
   # runs the vendored and repository-only suites, and pytest-rails runs the
   # rails plugin's guard suites under python3 -I. Each suite runs in exactly
-  # one of the two. The job pytest, which carries the check name the
-  # repository requires, passes only when both of them concluded success.
+  # one of the two. pytest-macos runs the vendored suites a second time, on
+  # macOS. The job pytest, which carries the check name the repository
+  # requires, passes only when all three concluded success.
+  #
+  # pytest-suites and pytest-macos load scripts/ci/pytest_file_report.py, a
+  # pytest plugin that prints the passed, failed and skipped tests of each
+  # file at the end of the run. A consumer that drops a vendored suite from
+  # its own CI can read there that the suite ran here.
   pytest-suites:
     name: pytest suites (vendored and repository-only tests, stand-alone)
     # Falls back to ubuntu-24.04, as pytest-rails does (its comment gives the
@@ -59,6 +66,15 @@ jobs:
               print(f"pytest installed into the job venv {venv}")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
               handle.write(f"CORE_PYTHON={python}\n")
+      # The hosted Ubuntu image has no zsh, and the ledger's quoting tests run
+      # each printed command in every shell they find, zsh among them.
+      - name: Install zsh when the runner lacks it
+        shell: python3 -I {0}
+        run: |
+          import shutil, subprocess
+          if shutil.which("zsh") is None:
+              subprocess.run(["sudo", "apt-get", "-q", "update"], check=True)
+              subprocess.run(["sudo", "apt-get", "-q", "install", "-y", "--no-install-recommends", "zsh"], check=True)
       - name: Run every test suite
         shell: python3 -I {0}
         run: |
@@ -68,7 +84,7 @@ jobs:
           suites = ["skills/_lib/tests", "skills/_lib/recall/tests",
                     "skills/_lib/ledger/tests", "scripts/tests"]
           command = [os.environ["CORE_PYTHON"], "-m", "pytest", "-q", "-ra",
-                     "-p", "no:cacheprovider", *suites]
+                     "-p", "no:cacheprovider", "-p", "scripts.ci.pytest_file_report", *suites]
           sys.exit(subprocess.run(command, env=env).returncode)
 
   # The rails plugin's guard suites, under python3 -I, in a fresh home, after
@@ -134,26 +150,72 @@ jobs:
                      "-p", "no:cacheprovider", "plugins/rails/tests"]
           sys.exit(subprocess.run(command, env=env).returncode)
 
-  # The check the repository requires, by this job's name. It needs both test
-  # jobs and runs whatever they concluded: if: always() is the one job-level
+  # The vendored suites again, on macOS: the folders the vendored tests own and
+  # the three vendored test files of scripts/tests, whose other files are
+  # repository-only and run on Linux alone. The label is fixed: CORE_CI_RUNNER
+  # does not apply, because it could move this job to another system.
+  pytest-macos:
+    name: pytest macOS (vendored tests, stand-alone)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Use the runner's python3, or install pytest into a job venv when it lacks pytest
+        shell: python3 -I {0}
+        run: |
+          import os, subprocess, sys
+          found = subprocess.run(["python3", "-c", "import pytest"], capture_output=True)
+          if found.returncode == 0:
+              python = "python3"
+              print("pytest is importable in the runner's python3")
+          else:
+              venv = os.path.join(os.environ["RUNNER_TEMP"], "core-pytest-venv")
+              subprocess.run(["python3", "-m", "venv", venv], check=True)
+              python = os.path.join(venv, "bin", "python")
+              subprocess.run([python, "-m", "pip", "install", "pytest==9.1.1"], check=True)
+              print(f"pytest installed into the job venv {venv}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
+              handle.write(f"CORE_PYTHON={python}\n")
+      - name: Run the vendored test suites
+        shell: python3 -I {0}
+        run: |
+          import os, subprocess, sys, tempfile
+          home = tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"])
+          env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE="1")
+          suites = ["skills/_lib/tests", "skills/_lib/recall/tests",
+                    "skills/_lib/ledger/tests",
+                    "scripts/tests/test_core_standards_names.py",
+                    "scripts/tests/test_omp_harness_rules.py",
+                    "scripts/tests/test_worktree_sweep.py"]
+          command = [os.environ["CORE_PYTHON"], "-m", "pytest", "-q", "-ra",
+                     "-p", "no:cacheprovider", "-p", "scripts.ci.pytest_file_report", *suites]
+          sys.exit(subprocess.run(command, env=env).returncode)
+
+  # The check the repository requires, by this job's name. It needs every test
+  # job and runs whatever they concluded: if: always() is the one job-level
   # if: in these workflows. It passes only when each test job concluded
   # exactly success, so a failed, cancelled or skipped test job fails it.
   # The results reach the step through its env block, never the script text.
   pytest:
     name: pytest (vendored and repository-only tests, stand-alone)
-    needs: [pytest-suites, pytest-rails]
+    needs: [pytest-suites, pytest-rails, pytest-macos]
     if: always()
     runs-on: ${{ fromJSON(vars.CORE_CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
-      - name: Both test jobs concluded success
+      - name: Every test job concluded success
         env:
           SUITES_RESULT: ${{ needs.pytest-suites.result }}
           RAILS_RESULT: ${{ needs.pytest-rails.result }}
+          MACOS_RESULT: ${{ needs.pytest-macos.result }}
         shell: python3 -I {0}
         run: |
           import os, sys
-          results = {"pytest-suites": os.environ["SUITES_RESULT"], "pytest-rails": os.environ["RAILS_RESULT"]}
+          results = {"pytest-suites": os.environ["SUITES_RESULT"], "pytest-rails": os.environ["RAILS_RESULT"],
+                     "pytest-macos": os.environ["MACOS_RESULT"]}
           for job, result in results.items():
               print(f"{job} concluded {result!r}")
           sys.exit(0 if all(result == "success" for result in results.values()) else 1)
