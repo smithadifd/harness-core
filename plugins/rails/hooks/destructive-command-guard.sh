@@ -27,9 +27,16 @@
 # judged only when every ;, &, | and newline in it ended a segment and no
 # text was dropped. A ; & | or newline consumed inside quotes, after a
 # backslash or as a line continuation denies as hidden_separator
-# (run_policy), so a wrong quote state can only split a command too much,
-# never too little. The redirection operators >&, &>, >|, <& and <| are not
-# separators. A separator inside a $( ) span or a heredoc body is not
+# (judge_reading). The one exception is a command that is, as a whole, one
+# plain read from the exact list at plain_read_command: it gets no opinion.
+# Rule G covers only text the segmenter did not split. A
+# command that holds a ${ } or $[ ] whose text has a quote, a blank or a
+# separator, or a $'...' with an escaped ' in it, is therefore judged again
+# with each of those read whole, as bash and as zsh read it
+# (mask_expansions); a deny in any reading denies the
+# command, and a later reading never lifts one. The redirection operators
+# >&, &>, >|, <& and <| are not separators. A separator inside a $( ) span or
+# a heredoc body is not
 # flagged; that is safe only because $(, backticks, <( or >( and << are
 # carriers R2 finds in the raw text before any segment is judged. A finite
 # known-wrapper grammar is normalized before matching. This is detection,
@@ -928,7 +935,9 @@ collect_heredocs() {
 # 2>&1 does not. A ; & | or newline inside a $( ) span (skip_paren) or a
 # heredoc body is not flagged: that is safe only because $(, backticks, <( or
 # >( and << are carriers that R2 finds in the raw text before any segment is
-# judged. run_policy reads the flag (G2).
+# judged. judge_reading reads the flag (G2). This function gives a ${ } no
+# reading of its own; run_policy hands it the text a second time with those
+# expansions masked (mask_expansions).
 HIDDEN_SEPARATOR=0
 split_command_segments() {
   local input="$1" length i=0 j k ch next state="plain" segment="" header="" line delimiter redirect_open=0 redirect_before=0
@@ -5030,12 +5039,394 @@ deny_unsafe_redirections() {
   done
 }
 
+# Expansions read whole. In bash and zsh the text between ${ and its }, or
+# between $[ and its ], belongs to one word: a quote in it does not end a
+# double quote around the expansion, and a blank or a separator in it ends
+# nothing. mask_expansions gives the command with each such expansion replaced
+# by ${_}, which is still an expansion to every later check (no validator
+# accepts a word that holds one) but holds nothing to split at. A $'...' string
+# with an escaped ' in it is replaced the same way: it is part of one word too.
+#
+# The two shells differ in two places, so each has its reading: inside double
+# quotes a ' in an expansion quotes in bash and is text in zsh; and outside
+# them a { in a ${ } nests in zsh and is text in bash. An expansion that never
+# closes is left as text: neither shell runs a command that holds one.
+EXPANSION_END=0
+expansion_end() { # STR INDEX_AFTER_OPEN CLOSE QUOTED(0|1) READING(bash|zsh)
+  local s="$1" i="$2" n="${#1}" close="$3" quoted="$4" reading="$5" depth=1 c apostrophe=1
+  [ "$quoted" -eq 0 ] || [ "$reading" = bash ] || apostrophe=0
+  while [ "$i" -lt "$n" ]; do
+    c="${s:i:1}"
+    case "$c" in
+      \\) i=$((i + 2)); continue ;;
+      \') if [ "$apostrophe" -eq 1 ]; then
+            i=$((i + 1))
+            while [ "$i" -lt "$n" ] && [ "${s:i:1}" != "'" ]; do i=$((i + 1)); done
+          fi ;;
+      \") quoted_end "$s" $((i + 1)) "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+      '$')
+        case "${s:i+1:1}" in
+          '{') expansion_end "$s" $((i + 2)) '}' "$quoted" "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          '[') expansion_end "$s" $((i + 2)) ']' "$quoted" "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          "'") if [ "$apostrophe" -eq 1 ]; then
+                 i=$((i + 2))
+                 while [ "$i" -lt "$n" ] && [ "${s:i:1}" != "'" ]; do
+                   [ "${s:i:1}" != "\\" ] || i=$((i + 1))
+                   i=$((i + 1))
+                 done
+               fi ;;
+        esac ;;
+      '[') [ "$close" != ']' ] || depth=$((depth + 1)) ;;
+      '{') if [ "$close" = '}' ] && [ "$quoted" -eq 0 ] && [ "$reading" = zsh ]; then depth=$((depth + 1)); fi ;;
+      "$close")
+        depth=$((depth - 1))
+        if [ "$depth" -eq 0 ]; then EXPANSION_END=$((i + 1)); return 0; fi ;;
+    esac
+    i=$((i + 1))
+  done
+  return 1
+}
+quoted_end() { # STR INDEX_AFTER_OPEN READING: EXPANSION_END past the closing "
+  local s="$1" i="$2" n="${#1}" reading="$3"
+  while [ "$i" -lt "$n" ]; do
+    case "${s:i:1}" in
+      \\) i=$((i + 2)); continue ;;
+      \") EXPANSION_END=$((i + 1)); return 0 ;;
+      '$')
+        case "${s:i+1:1}" in
+          '{') expansion_end "$s" $((i + 2)) '}' 1 "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          '[') expansion_end "$s" $((i + 2)) ']' 1 "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+        esac ;;
+    esac
+    i=$((i + 1))
+  done
+  return 1
+}
+# Sets MASKED_TEXT and returns 0 when TEXT holds an expansion whose text has a
+# quote, a blank, a newline or one of ; & |, or a $'...' with an escaped ';
+# returns 1 when it holds neither, and the command then has no second reading.
+# Every other expansion and string stays as it is.
+MASKED_TEXT=""
+mask_expansions() { # TEXT READING(bash|zsh)
+  local s="$1" reading="$2" n="${#1}" i=0 end state=plain out="" c next close quoted span found=1
+  case "$s" in *'${'*|*'$['*|*"\$'"*) ;; *) return 1 ;; esac
+  while [ "$i" -lt "$n" ]; do
+    c="${s:i:1}"
+    next="${s:i+1:1}"
+    case "$state:$c" in
+      double:\\|plain:\\) out="$out$c$next"; i=$((i + 2)); continue ;;
+      single:\'|double:\") state=plain ;;
+      plain:\') state=single ;;
+      plain:\") state=double ;;
+      plain:'$'|double:'$')
+        quoted=0
+        [ "$state" = plain ] || quoted=1
+        close=""
+        case "$next" in
+          '{') close='}' ;;
+          '[') close=']' ;;
+          "'")
+            end=$((i + 2))
+            while [ "$end" -lt "$n" ] && [ "${s:end:1}" != "'" ]; do
+              [ "${s:end:1}" != "\\" ] || end=$((end + 1))
+              end=$((end + 1))
+            done
+            if [ "$quoted" -eq 0 ] && [ "$end" -lt "$n" ]; then
+              span="${s:i:end-i+1}"
+              case "$span" in
+                *"\\'"?*) out="$out\${_}"; found=0 ;;
+                *) out="$out$span" ;;
+              esac
+              i=$((end + 1))
+              continue
+            fi ;;
+        esac
+        if [ -n "$close" ] && expansion_end "$s" $((i + 2)) "$close" "$quoted" "$reading"; then
+          span="${s:i:EXPANSION_END-i}"
+          case "$span" in
+            *[\"\'\;\&\|[:space:]]*) out="$out\${_}"; found=0 ;;
+            *) out="$out$span" ;;
+          esac
+          i="$EXPANSION_END"
+          continue
+        fi ;;
+    esac
+    out="$out$c"
+    i=$((i + 1))
+  done
+  MASKED_TEXT="$out"
+  return "$found"
+}
+
 MAX_COMMAND_CHARS=6000
 
+# The plain read list: the one exception to rule G. A search pattern or a jq
+# filter often holds a | inside quotes beside text that reads as a removal word
+# (rm, or a brace list such as {number,name}). A command whose whole text is one
+# plain read from this exact list gets no opinion instead of hidden_separator,
+# never an allow:
+#   grep
+#   git [-C DIR] grep, git [-C DIR] log
+#   gh pr view, gh pr list, gh run view, gh run list, gh release view, each
+#   with --json
+#   gh api with exactly one repos/ endpoint
+# plain_read_command certifies it: read_plain_words must read the whole text as
+# the words of one simple command, and those words must match one entry. Every
+# table below names what is accepted. A byte, an option or a value that is not
+# named is not certified, and the command denies as before. Only the command's
+# text is read: no file, environment, git setting, PATH or working folder.
+#
+# read_plain_words sets PLAIN_WORDS to the decoded words and PLAIN_KINDS to bare
+# or quoted (any part of the word was quoted). It has its own small grammar,
+# in which bash and zsh split a text into the same words, and it takes nothing
+# from the segmenter's quote state. Every byte is 0x20 to 0x7E, and words are
+# separated by spaces:
+#   unquoted  A-Z a-z 0-9 _ . / , : @ % + - and = (= only after another
+#             character of the word); any other byte is refused
+#   '...'     every byte
+#   "..."     every byte but $, ` and !; a backslash before ", \ or $ gives that
+#             character, before ` or ! it is refused, and before anything else
+#             both characters stay
+PLAIN_WORDS=()
+PLAIN_KINDS=()
+read_plain_words() { # TEXT
+  local text="$1" length i=0 ch next word="" kind="" quote=""
+  PLAIN_WORDS=()
+  PLAIN_KINDS=()
+  length=${#text}
+  [ "$length" -ge 1 ] && [ "$length" -le "$MAX_COMMAND_CHARS" ] || return 1
+  case "$text" in *[!\ -~]*) return 1 ;; esac
+  # kind is empty between words.
+  while [ "$i" -lt "$length" ]; do
+    ch="${text:$i:1}"
+    i=$((i + 1))
+    case "$quote" in
+      single)
+        if [ "$ch" = "'" ]; then quote=""; else word="$word$ch"; fi
+        continue
+        ;;
+      double)
+        case "$ch" in
+          '"') quote="" ;;
+          '$'|'`'|'!') return 1 ;;
+          "\\")
+            next="${text:$i:1}"
+            i=$((i + 1))
+            case "$next" in
+              '"'|"\\"|'$') word="$word$next" ;;
+              ''|'`'|'!') return 1 ;;
+              *) word="$word$ch$next" ;;
+            esac
+            ;;
+          *) word="$word$ch" ;;
+        esac
+        continue
+        ;;
+    esac
+    case "$ch" in
+      ' ')
+        if [ -n "$kind" ]; then
+          PLAIN_WORDS[${#PLAIN_WORDS[@]}]="$word"
+          PLAIN_KINDS[${#PLAIN_KINDS[@]}]="$kind"
+          word=""
+          kind=""
+        fi
+        ;;
+      "'") quote=single; kind=quoted ;;
+      '"') quote=double; kind=quoted ;;
+      '=') [ -n "$word" ] || return 1; word="$word$ch" ;;
+      [A-Za-z0-9_./,:@%+-]) word="$word$ch"; kind="${kind:-bare}" ;;
+      *) return 1 ;;
+    esac
+  done
+  [ -z "$quote" ] || return 1
+  if [ -n "$kind" ]; then
+    PLAIN_WORDS[${#PLAIN_WORDS[@]}]="$word"
+    PLAIN_KINDS[${#PLAIN_KINDS[@]}]="$kind"
+  fi
+  [ "${#PLAIN_WORDS[@]}" -ge 1 ]
+}
+
+# True when word INDEX is NAME and wholly unquoted.
+plain_bare_word_is() { # INDEX NAME
+  [ "$1" -lt "${#PLAIN_WORDS[@]}" ] || return 1
+  [ "${PLAIN_KINDS[$1]}" = bare ] && [ "${PLAIN_WORDS[$1]}" = "$2" ]
+}
+
+# True when word INDEX exists and can be an option's separate value.
+plain_value_at() { # INDEX
+  [ "$1" -lt "${#PLAIN_WORDS[@]}" ] || return 1
+  case "${PLAIN_WORDS[$1]}" in -*) return 1 ;; esac
+}
+
+# True for one to six digits.
+plain_number() { # TEXT
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 6 ]
+}
+
+plain_number_at() { # INDEX
+  plain_value_at "$1" && plain_number "${PLAIN_WORDS[$1]}"
+}
+
+# The words of grep and git grep from START on. LETTERS are the options with no
+# value, alone or in a bundle. e, A, B, C and m take a value and may end a
+# bundle: e takes the next word, the others the next word or the digits right
+# after the letter. FILTERS is 1 where --include=, --exclude= and --exclude-dir=
+# are accepted. After -- every word is an operand.
+plain_search_words() { # START LETTERS FILTERS
+  local i="$1" letters="$2" filters="$3" word rest
+  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$i]}"
+    i=$((i + 1))
+    case "$word" in
+      --) return 0 ;;
+      --include=*|--exclude=*|--exclude-dir=*) [ "$filters" -eq 1 ] || return 1 ;;
+      -|--*) return 1 ;;
+      -*)
+        rest="${word#-}"
+        while [ -n "$rest" ]; do
+          case "$rest" in
+            e) plain_value_at "$i" || return 1; i=$((i + 1)); break ;;
+            [ABCm]) plain_number_at "$i" || return 1; i=$((i + 1)); break ;;
+            [ABCm]*) plain_number "${rest#?}" || return 1; break ;;
+          esac
+          case "$letters" in *"${rest:0:1}"*) ;; *) return 1 ;; esac
+          rest="${rest#?}"
+        done
+        ;;
+    esac
+  done
+}
+
+# The words of git log from START on. PLAIN_FORMAT_RE lists every placeholder a
+# format may hold; any other % is refused.
+PLAIN_FORMAT_RE='^(format:|tformat:)?([^%]|%[HhTtPpsbBfdDSn%]|%[ac][nNeEdDrtiIsh]|%x[0-9A-Fa-f]{2}|%C\([a-z ]+\))*$'
+plain_log_words() { # START
+  local i="$1" word
+  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$i]}"
+    i=$((i + 1))
+    case "$word" in
+      --) return 0 ;;
+      --oneline|--no-merges|--merges|--first-parent|--reverse|--all|-i|-E|-F) ;;
+      -n|--max-count) plain_number_at "$i" || return 1; i=$((i + 1)) ;;
+      --max-count=*) plain_number "${word#*=}" || return 1 ;;
+      --format=*|--pretty=*) [[ "${word#*=}" =~ $PLAIN_FORMAT_RE ]] || return 1 ;;
+      --date=*|--since=*|--until=*|--author=*|--grep=*) ;;
+      -*) plain_number "${word#-}" || return 1 ;;
+    esac
+  done
+}
+
+# The words of one gh entry from START on. A long option takes its value after =
+# or as the next word, a short one only as the next word.
+PLAIN_REPO_RE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+PLAIN_ENDPOINT_RE='^/?repos/[A-Za-z0-9_.{}/:-]+(\?[A-Za-z0-9_.=&%/:+-]*)?$'
+plain_gh_words() { # START ENTRY
+  local i="$1" entry="$2" word name value takes json=0 endpoints=0
+  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$i]}"
+    i=$((i + 1))
+    case "$word" in
+      --*) name="${word%%=*}" ;;
+      -*) name="$word" ;;
+      *)
+        if [ "$entry" = api ]; then
+          [[ "$word" =~ $PLAIN_ENDPOINT_RE ]] || return 1
+          case "${word%%\?*}/" in */../*) return 1 ;; esac
+          endpoints=$((endpoints + 1))
+        else
+          case "$word" in *://*) return 1 ;; esac
+        fi
+        continue
+        ;;
+    esac
+    takes=""
+    case "$name" in
+      --jq|-q) takes=text ;;
+      --paginate|--slurp) [ "$entry" != api ] || takes=nothing ;;
+      --json) [ "$entry" = api ] || { takes=text; json=1; } ;;
+      --repo|-R) [ "$entry" = api ] || takes=repo ;;
+      --limit|-L) case "$entry" in 'pr list'|'run list') takes=number ;; esac ;;
+      --state|--author|--app|--base|--head|--label|--search) [ "$entry" != 'pr list' ] || takes=text ;;
+      --attempt) [ "$entry" != 'run view' ] || takes=number ;;
+      --job) [ "$entry" != 'run view' ] || takes=text ;;
+      --branch|--commit|--event|--status|--workflow|--created) [ "$entry" != 'run list' ] || takes=text ;;
+    esac
+    [ -n "$takes" ] || return 1
+    if [ "$takes" = nothing ]; then
+      [ "$word" = "$name" ] || return 1
+      continue
+    fi
+    if [ "$word" = "$name" ]; then
+      plain_value_at "$i" || return 1
+      value="${PLAIN_WORDS[$i]}"
+      i=$((i + 1))
+    else
+      value="${word#*=}"
+    fi
+    case "$takes" in
+      text) ;;
+      number) plain_number "$value" || return 1 ;;
+      repo) [[ "$value" =~ $PLAIN_REPO_RE ]] || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  if [ "$entry" = api ]; then
+    [ "$endpoints" -eq 1 ]
+  else
+    [ "$json" -eq 1 ]
+  fi
+}
+
+# Sets PLAIN_READ to 1 only when TEXT is certified; anything else leaves 0. The
+# command and subcommand words must be wholly unquoted.
+PLAIN_READ=0
+plain_read_command() { # TEXT
+  local at=1
+  PLAIN_READ=0
+  # Other checks switch nocasematch on; here -O and -o are different options.
+  shopt -u nocasematch
+  read_plain_words "$1" || return 1
+  if plain_bare_word_is 0 grep; then
+    plain_search_words 1 EFGPacnHhiIlLorRsqvwx 1 || return 1
+  elif plain_bare_word_is 0 git; then
+    if [ "${#PLAIN_WORDS[@]}" -gt 1 ] && [ "${PLAIN_WORDS[1]}" = -C ]; then
+      plain_value_at 2 || return 1
+      at=3
+    fi
+    if plain_bare_word_is "$at" grep; then
+      plain_search_words $((at + 1)) EFGPacnHhiIlLorwvqz 0 || return 1
+    elif plain_bare_word_is "$at" log; then
+      plain_log_words $((at + 1)) || return 1
+    else
+      return 1
+    fi
+  elif plain_bare_word_is 0 gh; then
+    if plain_bare_word_is 1 api; then
+      plain_gh_words 2 api || return 1
+    elif plain_bare_word_is 1 pr && plain_bare_word_is 2 view; then
+      plain_gh_words 3 'pr view' || return 1
+    elif plain_bare_word_is 1 pr && plain_bare_word_is 2 list; then
+      plain_gh_words 3 'pr list' || return 1
+    elif plain_bare_word_is 1 run && plain_bare_word_is 2 view; then
+      plain_gh_words 3 'run view' || return 1
+    elif plain_bare_word_is 1 run && plain_bare_word_is 2 list; then
+      plain_gh_words 3 'run list' || return 1
+    elif plain_bare_word_is 1 release && plain_bare_word_is 2 view; then
+      plain_gh_words 3 'release view' || return 1
+    else
+      return 1
+    fi
+  else
+    return 1
+  fi
+  PLAIN_READ=1
+}
+
 run_policy() {
-  local normalized command_raw command_len segment raw_segment saw_explicit=0 saw_worktree=0 saw_rm=0 saw_temp_only=0 all_accepted=1 command_has_rm=0 index detect_segment stripped segment_index hidden_separator
-  local rm_segments=()
-  local -a judged
+  local normalized command_raw command_len accepted=0 reading judged_text
   [ "$ARG_ERROR" -eq 0 ] || policy_deny invalid_configuration
   # The engine tier: jq, wc and tr, from the trusted roots.
   check_tools "${ENGINE_TOOLS[@]}" || policy_deny_dependency
@@ -5070,9 +5461,31 @@ run_policy() {
     deny_unsafe_redirections
     policy_no_opinion
   fi
+  # The command as it stands, then with its expansions read whole. Every
+  # reading can deny (policy_deny exits); the first alone names a verdict that
+  # is not a deny, so a further reading only ever adds denials.
+  judge_reading "$command_raw" && accepted=1
+  judged_text="$command_raw"
+  for reading in bash zsh; do
+    mask_expansions "$command_raw" "$reading" || continue
+    [ "$MASKED_TEXT" != "$judged_text" ] || continue
+    judged_text="$MASKED_TEXT"
+    judge_reading "$judged_text" || :
+  done
+  [ "$accepted" -eq 1 ] || policy_no_opinion
+  policy_accepted
+}
+
+# Judges one reading of a command that holds a removal word. Denies by exiting;
+# returns 0 when every segment is an accepted removal and 1 when the reading
+# calls for no opinion.
+judge_reading() { # TEXT
+  local text="$1" segment raw_segment saw_explicit=0 saw_worktree=0 saw_rm=0 saw_temp_only=0 all_accepted=1 command_has_rm=0 index detect_segment stripped segment_index hidden_separator
+  local rm_segments=()
+  local -a judged
   # A removal word beside any code-carrying construct denies, without the
   # guard reading inside the construct.
-  if find_carrier "$command_raw"; then
+  if find_carrier "$text"; then
     policy_deny "removal_beside_$CARRIER_CLASS"
   fi
 
@@ -5080,7 +5493,7 @@ run_policy() {
   # plain command. Only explicit rm and git worktree remove segments are in
   # scope; find -delete, rsync --delete and git clean remain outside this
   # policy's charter.
-  split_command_segments "$command_raw"
+  split_command_segments "$text"
   # Judging splits other text, so the top-level split's rule G flag is kept
   # here.
   hidden_separator="$HIDDEN_SEPARATOR"
@@ -5145,7 +5558,7 @@ run_policy() {
     [ -n "$segment" ] || { all_accepted=0; continue; }
     raw_segment="$segment"
     CLEANUP_COMMAND_IS_WHOLE=0
-    if [ "${#judged[@]}" -eq 1 ] && [ "$command_raw" = "$raw_segment" ]; then
+    if [ "${#judged[@]}" -eq 1 ] && [ "$text" = "$raw_segment" ]; then
       CLEANUP_COMMAND_IS_WHOLE=1
     fi
     # A segment holding a removal word whose words cannot be read denies.
@@ -5204,13 +5617,18 @@ run_policy() {
   # Rule G (G2): a removal word, and a ; & | or newline that the top-level
   # split consumed other than as a delimiter (split_command_segments): bash
   # may end a command there that the guard did not judge, so deny. unsafe_rm
-  # and the path_repointing_ codes keep precedence where they fire first.
-  [ "$hidden_separator" -eq 0 ] || policy_deny hidden_separator
-  [ "$saw_explicit" -eq 1 ] || policy_no_opinion
-  [ "$all_accepted" -eq 1 ] || policy_no_opinion
+  # and the path_repointing_ codes keep precedence where they fire first. The
+  # one exception is a command plain_read_command certifies as one plain read,
+  # with no removal judged in it; every check above has already run on it.
+  if [ "$hidden_separator" -ne 0 ]; then
+    plain_read_command "$text"
+    [ "$saw_explicit" -eq 0 ] && [ "$PLAIN_READ" -eq 1 ] || policy_deny hidden_separator
+  fi
+  [ "$saw_explicit" -eq 1 ] || return 1
+  [ "$all_accepted" -eq 1 ] || return 1
   # A worktree removal can accept only worktree removals, never an rm.
-  [ "$saw_worktree" -eq 0 ] || [ "$saw_rm" -eq 0 ] || policy_no_opinion
-  policy_accepted
+  [ "$saw_worktree" -eq 0 ] || [ "$saw_rm" -eq 0 ] || return 1
+  return 0
 }
 
 # The runner the adapter puts around the engine (core Perl only). The engine
