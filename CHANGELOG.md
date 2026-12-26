@@ -3,6 +3,53 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.5.1
+
+Two changes to the destructive-command guard since v0.5.0, and one to test
+fixtures. One guard change refuses more, the other refuses less. Tagging this
+release installs nothing; installing it is a separate step, described at the end
+of this entry.
+
+- **The guard judges some commands in one more reading.** A command that holds a
+  removal word and a `${ }` or `$[ ]` expansion with a quote, a blank or a
+  separator in its text, or a `$'...'` string with an escaped `'`, is judged as
+  it stands and again as bash and zsh group its words. A deny in any reading
+  denies the command, and a later reading never lifts one, so this change only
+  adds denials, with the existing reason codes.
+- **The guard no longer refuses some plain reads as `hidden_separator`.** A
+  search pattern or a jq filter often holds a `|` inside quotes beside text that
+  reads as a removal word, and the guard refused the read. It now gives no
+  opinion when the whole command is one of these, with listed options only:
+  `grep`; `git grep` and `git log`, each with at most one `-C`; `gh pr view`,
+  `gh pr list`, `gh run view`, `gh run list` and `gh release view`, each with
+  `--json`; and `gh api` reading one `repos/` endpoint.
+  - No opinion is not an allow: Claude Code's own permission step still decides.
+  - Every other check still runs first and can deny such a command. An option, a
+    value or a character that is not listed is refused as before, and so is a
+    pipe, a redirection, a second command or an assignment in front.
+- `KNOWN-LIMITS.md` describes both rules. The optional OMP adapter pins the new
+  guard's hash, so take the guard and the adapter from the same tag: the adapter
+  from an earlier tag, put beside this guard, refuses every Bash command, with
+  the reason code `dependency_incompatible`.
+- **A generic name in the recall guard's test fixtures** (#115). Tests only.
+
+`.core-manifest` is unchanged from v0.5.0. One file it lists changed:
+`skills/_lib/recall/tests/test_recall_guard.py` (#115), so a consumer that
+vendors the listed files re-copies that one test file. The rails files are
+repository-only, outside the manifest: a consumer copying them takes the changed
+guard `plugins/rails/hooks/destructive-command-guard.sh`,
+`plugins/rails/adapters/` and the new and changed tests under
+`plugins/rails/tests/`. Claude hook registration is unchanged.
+
+To install this release, move an existing install by the steps in the README's
+"Update to a newer tag", with `v0.5.1` as the tag, and install `rails` again if
+you had it. Until then an install stays on the tag it was added at. Files you
+copied out of the repository change only when you copy them again.
+
+The `sdlc` pin stays at skills `v1.7.0`. `harness` stays at 0.2.0, and `rails`
+moves from 0.4.0 to 0.4.1. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.8.1`. The README's named current tag moves to `v0.5.1`.
+
 ## v0.5.0
 
 Two changes since v0.4.0. Tagging this release installs nothing; installing it
