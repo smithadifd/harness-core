@@ -3271,7 +3271,7 @@ def test_guard_denial_and_git_refusal_never_retry(owner, fault):
         elif fault == "absent":
             o.patch.setenv("CLEANUP_GUARD", str(o.root / "missing"))
         else:
-            o.c["guard"].write_text("#!/bin/sh\necho '" + json.dumps(dict(decision=fault, reason="stop")) + "'\n")
+            o.c["guard"].write_text("#!/bin/sh\ncat >/dev/null\necho '" + json.dumps(dict(decision=fault, reason="stop")) + "'\n")
         o.prepare(1 if fault == "deny" else 2)
         assert o.records()[-1]["data"]["reason"] == ("guard_denied" if fault == "deny" else "guard_unavailable")
     else:

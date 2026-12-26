@@ -209,7 +209,8 @@ row('C21', [['privileged startup and preserved environment', null]], async () =>
   const host = await load({ env: { BASH_ENV: startup, LANE_ROOTS_REGISTRY: 'fixture-registry', GIT_DIR: 'fixture-git' },
     spawn(exe, args, launch) {
       assert.equal(launch.env.LANE_ROOTS_REGISTRY, 'fixture-registry'); assert.equal(launch.env.GIT_DIR, 'fixture-git');
-      return cp.spawn(exe, [...args.slice(0, -2), '-c', `printf '%s' '${frame()}'`], launch);
+      // Reads its input before it answers: an exit first can fail the adapter's write.
+      return cp.spawn(exe, [...args.slice(0, -2), '-c', `/bin/cat >/dev/null; printf '%s' '${frame()}'`], launch);
     }, kill: process.kill.bind(process) });
   assert.equal(await host.invoke(event()), undefined); assert.equal(fs.existsSync(marker), false, 'BASH_ENV startup executed');
 });
@@ -224,8 +225,11 @@ row('C22', ['exit1', 'exit124', 'signal', 'stdin', 'stdout', 'stderr'].map(kind 
   block(await host.invoke(event()), 'engine_failed');
 });
 
+// The mode that exits reads its input first: an exit before that can fail the
+// adapter's write. The modes that hang never read it.
 function groupFixture(mode, identity) {
   return `const fs=require('node:fs'),cp=require('node:child_process');
+    ${mode === 'exit' ? 'fs.readFileSync(0);' : ''}
     const member=cp.spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore',1,2]});
     fs.writeFileSync(${JSON.stringify(identity)},JSON.stringify([process.pid,member.pid]));
     ${mode === 'empty' ? '' : `process.stdout.write(${JSON.stringify(frame())});`}

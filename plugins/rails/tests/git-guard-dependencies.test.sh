@@ -283,7 +283,7 @@ RC=$?
 gg_classify
 gg_expect "D5 an engine past a 1-second budget" deny:engine_timeout
 STANDIN_EXIT="$T/exit-engine.sh"
-printf '#!/bin/bash\nexit 4\n' >"$STANDIN_EXIT"
+printf '#!/bin/bash\n/bin/cat >/dev/null\nexit 4\n' >"$STANDIN_EXIT"
 gg_hook_args "$REPO_FEATURE" 'git status' --push-to-main ask --force-push ask --commit-style off --adapter-policy "$STANDIN_EXIT"
 gg_expect "D5 an engine that exits non-zero" deny:engine_failed
 
