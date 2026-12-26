@@ -27,11 +27,16 @@
 # judged only when every ;, &, | and newline in it ended a segment and no
 # text was dropped. A ; & | or newline consumed inside quotes, after a
 # backslash or as a line continuation denies as hidden_separator
-# (run_policy), so a wrong quote state can only split a command too much,
-# never too little. The one exception is a command that is, as a whole, one
+# (judge_reading). The one exception is a command that is, as a whole, one
 # plain read from the exact list at plain_read_command: it gets no opinion.
-# The redirection operators >&, &>, >|, <& and <| are not
-# separators. A separator inside a $( ) span or a heredoc body is not
+# Rule G covers only text the segmenter did not split. A
+# command that holds a ${ } or $[ ] whose text has a quote, a blank or a
+# separator, or a $'...' with an escaped ' in it, is therefore judged again
+# with each of those read whole, as bash and as zsh read it
+# (mask_expansions); a deny in any reading denies the
+# command, and a later reading never lifts one. The redirection operators
+# >&, &>, >|, <& and <| are not separators. A separator inside a $( ) span or
+# a heredoc body is not
 # flagged; that is safe only because $(, backticks, <( or >( and << are
 # carriers R2 finds in the raw text before any segment is judged. A finite
 # known-wrapper grammar is normalized before matching. This is detection,
@@ -930,7 +935,9 @@ collect_heredocs() {
 # 2>&1 does not. A ; & | or newline inside a $( ) span (skip_paren) or a
 # heredoc body is not flagged: that is safe only because $(, backticks, <( or
 # >( and << are carriers that R2 finds in the raw text before any segment is
-# judged. run_policy reads the flag (G2).
+# judged. judge_reading reads the flag (G2). This function gives a ${ } no
+# reading of its own; run_policy hands it the text a second time with those
+# expansions masked (mask_expansions).
 HIDDEN_SEPARATOR=0
 split_command_segments() {
   local input="$1" length i=0 j k ch next state="plain" segment="" header="" line delimiter redirect_open=0 redirect_before=0
@@ -5032,6 +5039,125 @@ deny_unsafe_redirections() {
   done
 }
 
+# Expansions read whole. In bash and zsh the text between ${ and its }, or
+# between $[ and its ], belongs to one word: a quote in it does not end a
+# double quote around the expansion, and a blank or a separator in it ends
+# nothing. mask_expansions gives the command with each such expansion replaced
+# by ${_}, which is still an expansion to every later check (no validator
+# accepts a word that holds one) but holds nothing to split at. A $'...' string
+# with an escaped ' in it is replaced the same way: it is part of one word too.
+#
+# The two shells differ in two places, so each has its reading: inside double
+# quotes a ' in an expansion quotes in bash and is text in zsh; and outside
+# them a { in a ${ } nests in zsh and is text in bash. An expansion that never
+# closes is left as text: neither shell runs a command that holds one.
+EXPANSION_END=0
+expansion_end() { # STR INDEX_AFTER_OPEN CLOSE QUOTED(0|1) READING(bash|zsh)
+  local s="$1" i="$2" n="${#1}" close="$3" quoted="$4" reading="$5" depth=1 c apostrophe=1
+  [ "$quoted" -eq 0 ] || [ "$reading" = bash ] || apostrophe=0
+  while [ "$i" -lt "$n" ]; do
+    c="${s:i:1}"
+    case "$c" in
+      \\) i=$((i + 2)); continue ;;
+      \') if [ "$apostrophe" -eq 1 ]; then
+            i=$((i + 1))
+            while [ "$i" -lt "$n" ] && [ "${s:i:1}" != "'" ]; do i=$((i + 1)); done
+          fi ;;
+      \") quoted_end "$s" $((i + 1)) "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+      '$')
+        case "${s:i+1:1}" in
+          '{') expansion_end "$s" $((i + 2)) '}' "$quoted" "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          '[') expansion_end "$s" $((i + 2)) ']' "$quoted" "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          "'") if [ "$apostrophe" -eq 1 ]; then
+                 i=$((i + 2))
+                 while [ "$i" -lt "$n" ] && [ "${s:i:1}" != "'" ]; do
+                   [ "${s:i:1}" != "\\" ] || i=$((i + 1))
+                   i=$((i + 1))
+                 done
+               fi ;;
+        esac ;;
+      '[') [ "$close" != ']' ] || depth=$((depth + 1)) ;;
+      '{') if [ "$close" = '}' ] && [ "$quoted" -eq 0 ] && [ "$reading" = zsh ]; then depth=$((depth + 1)); fi ;;
+      "$close")
+        depth=$((depth - 1))
+        if [ "$depth" -eq 0 ]; then EXPANSION_END=$((i + 1)); return 0; fi ;;
+    esac
+    i=$((i + 1))
+  done
+  return 1
+}
+quoted_end() { # STR INDEX_AFTER_OPEN READING: EXPANSION_END past the closing "
+  local s="$1" i="$2" n="${#1}" reading="$3"
+  while [ "$i" -lt "$n" ]; do
+    case "${s:i:1}" in
+      \\) i=$((i + 2)); continue ;;
+      \") EXPANSION_END=$((i + 1)); return 0 ;;
+      '$')
+        case "${s:i+1:1}" in
+          '{') expansion_end "$s" $((i + 2)) '}' 1 "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          '[') expansion_end "$s" $((i + 2)) ']' 1 "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+        esac ;;
+    esac
+    i=$((i + 1))
+  done
+  return 1
+}
+# Sets MASKED_TEXT and returns 0 when TEXT holds an expansion whose text has a
+# quote, a blank, a newline or one of ; & |, or a $'...' with an escaped ';
+# returns 1 when it holds neither, and the command then has no second reading.
+# Every other expansion and string stays as it is.
+MASKED_TEXT=""
+mask_expansions() { # TEXT READING(bash|zsh)
+  local s="$1" reading="$2" n="${#1}" i=0 end state=plain out="" c next close quoted span found=1
+  case "$s" in *'${'*|*'$['*|*"\$'"*) ;; *) return 1 ;; esac
+  while [ "$i" -lt "$n" ]; do
+    c="${s:i:1}"
+    next="${s:i+1:1}"
+    case "$state:$c" in
+      double:\\|plain:\\) out="$out$c$next"; i=$((i + 2)); continue ;;
+      single:\'|double:\") state=plain ;;
+      plain:\') state=single ;;
+      plain:\") state=double ;;
+      plain:'$'|double:'$')
+        quoted=0
+        [ "$state" = plain ] || quoted=1
+        close=""
+        case "$next" in
+          '{') close='}' ;;
+          '[') close=']' ;;
+          "'")
+            end=$((i + 2))
+            while [ "$end" -lt "$n" ] && [ "${s:end:1}" != "'" ]; do
+              [ "${s:end:1}" != "\\" ] || end=$((end + 1))
+              end=$((end + 1))
+            done
+            if [ "$quoted" -eq 0 ] && [ "$end" -lt "$n" ]; then
+              span="${s:i:end-i+1}"
+              case "$span" in
+                *"\\'"?*) out="$out\${_}"; found=0 ;;
+                *) out="$out$span" ;;
+              esac
+              i=$((end + 1))
+              continue
+            fi ;;
+        esac
+        if [ -n "$close" ] && expansion_end "$s" $((i + 2)) "$close" "$quoted" "$reading"; then
+          span="${s:i:EXPANSION_END-i}"
+          case "$span" in
+            *[\"\'\;\&\|[:space:]]*) out="$out\${_}"; found=0 ;;
+            *) out="$out$span" ;;
+          esac
+          i="$EXPANSION_END"
+          continue
+        fi ;;
+    esac
+    out="$out$c"
+    i=$((i + 1))
+  done
+  MASKED_TEXT="$out"
+  return "$found"
+}
+
 MAX_COMMAND_CHARS=6000
 
 # The plain read list: the one exception to rule G. A search pattern or a jq
@@ -5300,9 +5426,7 @@ plain_read_command() { # TEXT
 }
 
 run_policy() {
-  local normalized command_raw command_len segment raw_segment saw_explicit=0 saw_worktree=0 saw_rm=0 saw_temp_only=0 all_accepted=1 command_has_rm=0 index detect_segment stripped segment_index hidden_separator
-  local rm_segments=()
-  local -a judged
+  local normalized command_raw command_len accepted=0 reading judged_text
   [ "$ARG_ERROR" -eq 0 ] || policy_deny invalid_configuration
   # The engine tier: jq, wc and tr, from the trusted roots.
   check_tools "${ENGINE_TOOLS[@]}" || policy_deny_dependency
@@ -5337,9 +5461,31 @@ run_policy() {
     deny_unsafe_redirections
     policy_no_opinion
   fi
+  # The command as it stands, then with its expansions read whole. Every
+  # reading can deny (policy_deny exits); the first alone names a verdict that
+  # is not a deny, so a further reading only ever adds denials.
+  judge_reading "$command_raw" && accepted=1
+  judged_text="$command_raw"
+  for reading in bash zsh; do
+    mask_expansions "$command_raw" "$reading" || continue
+    [ "$MASKED_TEXT" != "$judged_text" ] || continue
+    judged_text="$MASKED_TEXT"
+    judge_reading "$judged_text" || :
+  done
+  [ "$accepted" -eq 1 ] || policy_no_opinion
+  policy_accepted
+}
+
+# Judges one reading of a command that holds a removal word. Denies by exiting;
+# returns 0 when every segment is an accepted removal and 1 when the reading
+# calls for no opinion.
+judge_reading() { # TEXT
+  local text="$1" segment raw_segment saw_explicit=0 saw_worktree=0 saw_rm=0 saw_temp_only=0 all_accepted=1 command_has_rm=0 index detect_segment stripped segment_index hidden_separator
+  local rm_segments=()
+  local -a judged
   # A removal word beside any code-carrying construct denies, without the
   # guard reading inside the construct.
-  if find_carrier "$command_raw"; then
+  if find_carrier "$text"; then
     policy_deny "removal_beside_$CARRIER_CLASS"
   fi
 
@@ -5347,7 +5493,7 @@ run_policy() {
   # plain command. Only explicit rm and git worktree remove segments are in
   # scope; find -delete, rsync --delete and git clean remain outside this
   # policy's charter.
-  split_command_segments "$command_raw"
+  split_command_segments "$text"
   # Judging splits other text, so the top-level split's rule G flag is kept
   # here.
   hidden_separator="$HIDDEN_SEPARATOR"
@@ -5412,7 +5558,7 @@ run_policy() {
     [ -n "$segment" ] || { all_accepted=0; continue; }
     raw_segment="$segment"
     CLEANUP_COMMAND_IS_WHOLE=0
-    if [ "${#judged[@]}" -eq 1 ] && [ "$command_raw" = "$raw_segment" ]; then
+    if [ "${#judged[@]}" -eq 1 ] && [ "$text" = "$raw_segment" ]; then
       CLEANUP_COMMAND_IS_WHOLE=1
     fi
     # A segment holding a removal word whose words cannot be read denies.
@@ -5475,14 +5621,14 @@ run_policy() {
   # one exception is a command plain_read_command certifies as one plain read,
   # with no removal judged in it; every check above has already run on it.
   if [ "$hidden_separator" -ne 0 ]; then
-    plain_read_command "$command_raw"
+    plain_read_command "$text"
     [ "$saw_explicit" -eq 0 ] && [ "$PLAIN_READ" -eq 1 ] || policy_deny hidden_separator
   fi
-  [ "$saw_explicit" -eq 1 ] || policy_no_opinion
-  [ "$all_accepted" -eq 1 ] || policy_no_opinion
+  [ "$saw_explicit" -eq 1 ] || return 1
+  [ "$all_accepted" -eq 1 ] || return 1
   # A worktree removal can accept only worktree removals, never an rm.
-  [ "$saw_worktree" -eq 0 ] || [ "$saw_rm" -eq 0 ] || policy_no_opinion
-  policy_accepted
+  [ "$saw_worktree" -eq 0 ] || [ "$saw_rm" -eq 0 ] || return 1
+  return 0
 }
 
 # The runner the adapter puts around the engine (core Perl only). The engine

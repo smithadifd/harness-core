@@ -500,15 +500,18 @@ def test_mutation_changes_exactly_its_rows(name, tmp_path):
 def test_a_reader_that_always_certifies_shows(tmp_path):
     copy = tmp_path / "engine.sh"
     copy.write_text(edited(engine_text(), [("""  read_plain_words "$1" || return 1\n  if plain""", "  PLAIN_READ=1; return 0\n  if plain")]))
-    for row in ("K1", "K5b", "N1", "N5", "N35"):
-        assert policy(ROWS[row], tmp_path, copy) == SILENT, row
+    seen = {row: policy(ROWS[row], tmp_path, copy) for row in ("K1", "K5b", "N1", "N5", "N35")}
+    # K1 and K5b hold an expansion the guard also reads whole. That reading finds
+    # the removal, so it denies whatever the reader said of the first one.
+    whole = {"K1": "deny/unsafe_rm", "K5b": "deny/removal_beside_variable_command"}
+    assert seen == {**dict.fromkeys(seen, SILENT), **whole}
 
 
 def test_the_reader_runs_after_the_carrier_rule(tmp_path):
     copy = tmp_path / "engine.sh"
-    copy.write_text(edited(engine_text(), [("""  if find_carrier "$command_raw"; then\n""", """  plain_read_command "$command_raw"
+    copy.write_text(edited(engine_text(), [("""  if find_carrier "$text"; then\n""", """  plain_read_command "$text"
   [ "$PLAIN_READ" -eq 0 ] || policy_no_opinion
-  if find_carrier "$command_raw"; then\n""")]))
+  if find_carrier "$text"; then\n""")]))
     assert policy(ROWS["N88"], tmp_path) == "deny/removal_beside_shell"
     assert policy(ROWS["N88"], tmp_path, copy) == SILENT
 
@@ -523,6 +526,23 @@ def test_explicit_judgment_takes_precedence_over_a_plain_read(tmp_path):
     copy.write_text(edited(judged, [('    [ "$saw_explicit" -eq 0 ] && [ "$PLAIN_READ" -eq 1 ]',
                                     '    [ "$PLAIN_READ" -eq 1 ]')]))
     assert policy(ACCEPTED["P1"], tmp_path, copy) == SILENT
+
+
+# A quoted assignment in front of a plain read. The last two hold an expansion the
+# guard also reads whole, so the plain read check runs in every reading.
+IN_FRONT = ('X="a;b" ', 'X="${x//";"/_}" ', 'X="${x// /_}" ')
+
+
+@pytest.mark.parametrize("front", IN_FRONT)
+def test_a_quoted_assignment_in_front_of_a_plain_read_denies(front, tmp_path):
+    seen = {name: policy(front + command, tmp_path) for name, command in ACCEPTED.items()}
+    assert seen == dict.fromkeys(ACCEPTED, "deny/" + HIDDEN)
+    # A check that skips what stands in front makes every one of them silent.
+    copy = tmp_path / "engine.sh"
+    copy.write_text(edited(engine_text(), [("""    plain_read_command "$text"\n""",
+                                            """    plain_read_command "${text#*=*\\" }"\n""")]))
+    seen = {name: policy(front + command, tmp_path, copy) for name, command in ACCEPTED.items()}
+    assert seen == dict.fromkeys(ACCEPTED, SILENT)
 
 
 def test_letter_case_counts_whatever_the_shell_setting(tmp_path):
