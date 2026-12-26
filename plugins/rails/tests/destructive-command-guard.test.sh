@@ -402,7 +402,7 @@ roots_copy() {
 EMPTY_BIN="$TEST_ROOT/empty-bin"
 FAKE_BIN="$TEST_ROOT/fake-bin"
 mkdir -p "$EMPTY_BIN" "$FAKE_BIN"
-printf '%s\n' '#!/bin/bash' 'exit 0' >"$FAKE_BIN/jq"
+printf '%s\n' '#!/bin/bash' '/bin/cat >/dev/null' 'exit 0' >"$FAKE_BIN/jq"
 chmod +x "$FAKE_BIN/jq"
 # B9: no trusted root holds jq. PATH is not read for jq, so emptying it would
 # hide nothing; the copy's roots are empty folders.
@@ -429,25 +429,32 @@ standin() { # NAME LINE...: writes a stand-in engine made of the given lines
   printf '%s\n' '#!/bin/bash' "$@" >"$path"
   chmod +x "$path"
 }
-standin crash-policy.sh 'exit 23'
-standin fork-code-policy.sh 'exit 125'
-standin exit-124-policy.sh 'exit 124'
-standin self-signal-policy.sh 'kill -TERM "$$"'
-standin empty-policy.sh 'exit 0'
-standin malformed-policy.sh 'printf malformed'
-standin multiple-policy.sh "printf '%s\\n%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}' '{\"decision\":\"allow\",\"reason\":\"accepted\"}'"
+# A stand-in that answers or exits reads its input to the end first, so the
+# adapter's write to it never fails; one that hangs never reads it.
+reading_standin() { # NAME LINE...
+  local name="$1"
+  shift
+  standin "$name" '/bin/cat >/dev/null' "$@"
+}
+reading_standin crash-policy.sh 'exit 23'
+reading_standin fork-code-policy.sh 'exit 125'
+reading_standin exit-124-policy.sh 'exit 124'
+reading_standin self-signal-policy.sh 'kill -TERM "$$"'
+reading_standin empty-policy.sh 'exit 0'
+reading_standin malformed-policy.sh 'printf malformed'
+reading_standin multiple-policy.sh "printf '%s\\n%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}' '{\"decision\":\"allow\",\"reason\":\"accepted\"}'"
 standin timeout-policy.sh 'sleep 30'
-standin json-stderr-policy.sh "printf '%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
-standin stray-stdout-policy.sh 'printf "%s\n" malformed' "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
-standin forged-framing-policy.sh "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'" "printf '%s\\n' '__GUARD_RUNNER__ status=0 timed_out=0 stderr_lines=0 stderr_other=0 nul=0'"
+reading_standin json-stderr-policy.sh "printf '%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
+reading_standin stray-stdout-policy.sh 'printf "%s\n" malformed' "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
+reading_standin forged-framing-policy.sh "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'" "printf '%s\\n' '__GUARD_RUNNER__ status=0 timed_out=0 stderr_lines=0 stderr_other=0 nul=0'"
 # Beside a no_opinion, any engine stderr line denies, bash's own fork-retry
 # warning included: a check may have been skipped.
-standin faulted-no-opinion-policy.sh "printf '%s\\n' 'guard: line 2348: fork: Resource temporarily unavailable' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
-standin retry-only-no-opinion-policy.sh "printf '%s\\n' 'fork: retry: Resource temporarily unavailable' '/bin/bash: line 3: fork: retry: Resource temporarily unavailable' >&2" "printf '%s' 'bash: fork: retry: no newline' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
-standin mixed-no-opinion-policy.sh "printf '%s\\n' 'bash: fork: retry: Resource temporarily unavailable' 'guard: line 2359: cd: build: Permission denied' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
-standin unterminated-other-policy.sh "printf '%s' 'guard: line 9: cd: build: Permission denied' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
-standin unterminated-retry-policy.sh "printf '%s' 'bash: fork: retry: no newline' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
-standin nul-allow-policy.sh "printf '\\000%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}'"
+reading_standin faulted-no-opinion-policy.sh "printf '%s\\n' 'guard: line 2348: fork: Resource temporarily unavailable' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
+reading_standin retry-only-no-opinion-policy.sh "printf '%s\\n' 'fork: retry: Resource temporarily unavailable' '/bin/bash: line 3: fork: retry: Resource temporarily unavailable' >&2" "printf '%s' 'bash: fork: retry: no newline' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
+reading_standin mixed-no-opinion-policy.sh "printf '%s\\n' 'bash: fork: retry: Resource temporarily unavailable' 'guard: line 2359: cd: build: Permission denied' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
+reading_standin unterminated-other-policy.sh "printf '%s' 'guard: line 9: cd: build: Permission denied' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
+reading_standin unterminated-retry-policy.sh "printf '%s' 'bash: fork: retry: no newline' >&2" "printf '%s\\n' '{\"decision\":\"no_opinion\",\"reason\":\"not_explicit_operation\"}'"
+reading_standin nul-allow-policy.sh "printf '\\000%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}'"
 run_command "B2 engine_nonzero_exit_is_named" deny 'printf safe' --adapter-policy "$TEST_ROOT/crash-policy.sh"
 expect_reason B2 engine_nonzero_exit_is_named engine_failed
 run_command "B3 engine_fork_failure_code_is_named" deny 'printf safe' --adapter-policy "$TEST_ROOT/fork-code-policy.sh"
@@ -487,7 +494,7 @@ expect_reason B17 engine_exit_124_is_not_a_timeout engine_failed
 run_command "B18 engine_self_signal_is_not_a_timeout" deny 'printf safe' --adapter-policy "$TEST_ROOT/self-signal-policy.sh"
 expect_reason B18 engine_self_signal_is_not_a_timeout engine_failed
 NO_FRAMING_RUNNER="$TEST_ROOT/no-framing-runner"
-printf '%s\n' '#!/bin/bash' "printf '%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}'" >"$NO_FRAMING_RUNNER"
+printf '%s\n' '#!/bin/bash' '/bin/cat >/dev/null' "printf '%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}'" >"$NO_FRAMING_RUNNER"
 chmod +x "$NO_FRAMING_RUNNER"
 run_command "B19 runner_without_framing_is_engine_failed" deny 'printf safe' --timeout-runner "$NO_FRAMING_RUNNER"
 expect_reason B19 runner_without_framing_is_engine_failed engine_failed
@@ -559,7 +566,7 @@ run_policy_command "multibyte command at exactly 6001 bytes is denied" deny unsu
 # root also holds wc and tr, so the engine tier passes.
 JQ_LEN_BIN="$TEST_ROOT/jq-len-fail-bin"
 mkdir -p "$JQ_LEN_BIN"
-printf '%s\n' '#!/bin/bash' 'for a in "$@"; do [ "$a" = "-j" ] && exit 1; done' "exec $JQ \"\$@\"" >"$JQ_LEN_BIN/jq"
+printf '%s\n' '#!/bin/bash' 'for a in "$@"; do [ "$a" = "-j" ] && { /bin/cat >/dev/null; exit 1; }; done' "exec $JQ \"\$@\"" >"$JQ_LEN_BIN/jq"
 chmod +x "$JQ_LEN_BIN/jq"
 ln -s "$(command -v wc)" "$JQ_LEN_BIN/wc"
 ln -s "$(command -v tr)" "$JQ_LEN_BIN/tr"

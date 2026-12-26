@@ -294,11 +294,16 @@ for (const input of [null, {}, { toolName: "read" }, { toolName: "bash" }, event
 for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, saved);
 
 function standin(name, body) { const file = path.join(root, name); fs.writeFileSync(file, `#!/bin/bash\n${body}\n`); return file; }
+// The hook writes the call to the policy's stdin. A process that exits before
+// reading it can make that write fail with EPIPE, which the hook reports in
+// place of the exit, signal or output under test. So a stand-in that answers
+// or exits reads its input to the end first.
+function readingStandin(name, body) { return standin(name, `/bin/cat >/dev/null\n${body}`); }
 function closed(label, result, needle) {
   check(result.decision === "ask" || result.decision === "deny", `${label}: fail closed`, JSON.stringify(result));
   if (needle) check(result.reason.includes(needle), `${label}: reason names failure`, result.reason);
 }
-const exitEnv = standin("exit-env.sh", "exit 42");
+const exitEnv = readingStandin("exit-env.sh", "exit 42");
 closed("D6 nonzero BASH_ENV", runGitGuard("git push origin main", target, environment({ BASH_ENV: exitEnv, ...scoped() })), "42");
 // Colocated policy sanitizes PATH. The malformed subprocess surface is tested
 // with a stand-in, while the original broken-PATH input is reported as parity.
@@ -314,9 +319,10 @@ for (const [name, body, needle] of [
   ["bad-value", `printf '%s\\n' '{"hookSpecificOutput":{"permissionDecision":"foobar-not-a-real-decision","permissionDecisionReason":"nonsense"}}'`, "nonsense"],
   ["stderr", "printf broken >&2", "stderr"], ["malformed", "printf malformed", "unparseable"],
   ["nonzero", "exit 23", "23"], ["signal", 'kill -TERM "$$"', "signal"],
-]) closed(`D10 ${name}`, runGitGuard("git push origin main", target, environment(), { hookPath: standin(`${name}.sh`, body) }), needle);
+]) closed(`D10 ${name}`, runGitGuard("git push origin main", target, environment(), { hookPath: readingStandin(`${name}.sh`, body) }), needle);
 const missing = path.join(root, "missing-hook.sh");
-closed("7.5a missing policy", runGitGuard("ls", target, environment(), { hookPath: missing }), "127");
+// There is no policy file to read the input, so bash's startup file reads it.
+closed("7.5a missing policy", runGitGuard("ls", target, environment({ BASH_ENV: readingStandin("read-env.sh", ":") }), { hookPath: missing }), "127");
 for (const [label, names, expected] of [["applied", ["git-guard.sh"], "git-guard.sh"], ["source", ["executable_git-guard.sh"], "executable_git-guard.sh"], ["both", ["git-guard.sh", "executable_git-guard.sh"], "git-guard.sh"], ["neither", [], "git-guard.sh"]]) {
   const dir = path.join(root, `resolve-${label}`); fs.mkdirSync(dir);
   for (const name of names) fs.writeFileSync(path.join(dir, name), "exit 0\n");
