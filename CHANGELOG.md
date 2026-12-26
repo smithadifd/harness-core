@@ -3,6 +3,27 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.5.2
+
+The default rules now tell a session what to do when a step is refused:
+report it and continue with unrelated work. A guard, classifier or permission
+refusal is final, even for a read, and so is a person's no to a permission
+prompt. Changing tools, splitting the command or handing it to another session
+or subagent does not make it a different task. Evidence gathered after a
+refusal does not count. Only a sandbox block lets the delegating session widen
+the sandbox for that task or take the step itself.
+
+Two other limits protect a running session and its environment. Moving a
+live checkout requires the operator's approval and green CI on main at the
+target commit. Record the old commit first and check the result afterwards.
+Never list environment variables, even by name. A check for one variable
+reports only whether it is set.
+
+`harness` moves from 0.2.0 to 0.2.1. `rails` stays at 0.4.1. The `sdlc` pin
+stays at skills `v1.7.0`. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.8.1`. To update an existing install, follow "Update to a newer tag"
+in the README with `v0.5.2`.
+
 ## v0.5.1
 
 Two changes to the destructive-command guard since v0.5.0, and one to test
