@@ -3,6 +3,50 @@
 Each tag of this repository gets an entry: what changed in the vendored files,
 and any pin move of the vendored ledger.
 
+## v0.5.2
+
+The default rules now tell a session what to do when a step is refused:
+report it and continue with the rest of the work. A guard, classifier or
+permission refusal is final, even for a read, and so is a person's no to a
+permission prompt. Changing tools, splitting the command or handing it to
+another session or subagent does not make it a different task. The only
+exception is one specific command or form that the refusal's own text gives as
+the way to proceed, and never a `!` command, a sandbox override, or a settings,
+permission or allowlist change; a command or form it names only to forbid, and
+general advice to use other tools, are no exception. Evidence gathered for the
+refused purpose after a refusal, other than through that exception, does not
+count.
+
+A denial is a refusal whatever layer enforces it, a sandbox included. Only a
+block that says nothing about permission, such as a path or a network address
+outside the sandbox's envelope, lets the delegating session widen the sandbox
+for that task or take the step itself. A block that enforces a deny rule or
+protects a credential does not. When the delegating session cannot tell which
+kind a block is, it treats it as a refusal. A block that may be widened is
+never a reason to drop the task; after any other block, the session reports it
+and continues with the rest of the work.
+
+Two other limits protect a running session and its environment. Moving a
+live checkout requires the operator's approval and green CI on main at the
+target commit. Record the old commit first and check the result afterwards.
+Never list environment variables, even by name. A check for one variable
+reports only whether it is set.
+
+- **Stand-in engines in the guard tests read their input before they exit**
+  (#119). Tests only.
+
+`.core-manifest` is unchanged from v0.5.1. One file it lists changed:
+`scripts/tests/test_worktree_sweep.py` (#119), so a consumer that vendors the
+listed files re-copies that one test file. The other files of #119 are under
+`plugins/rails/tests/`, which is repository-only, outside the manifest: a
+consumer copying the rails files takes the changed tests and stand-in engines
+there. The guards themselves are unchanged.
+
+`harness` moves from 0.2.0 to 0.2.1. `rails` stays at 0.4.1. The `sdlc` pin
+stays at skills `v1.7.0`. The `ledger-hooks` pin and the vendored ledger stay
+at `v0.8.1`. To update an existing install, follow "Update to a newer tag"
+in the README with `v0.5.2`.
+
 ## v0.5.1
 
 Two changes to the destructive-command guard since v0.5.0, and one to test

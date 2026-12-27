@@ -1406,6 +1406,14 @@ def test_the_v0_3_8_entry_names_the_unchanged_pins_and_neither_plugin_moves():
         assert claim in entry, claim
 
 
+def test_the_v0_5_2_entry_and_manifest_carry_the_harness_update():
+    headings = changelog_headings()
+    assert headings[headings.index("v0.5.2"):][:2] == ["v0.5.2", "v0.5.1"]
+    assert "`harness` moves from 0.2.0 to 0.2.1" in one_line(changelog_entry("v0.5.2"))
+    if headings[0] == "v0.5.2":
+        assert plugin_version("harness") == "0.2.1"
+
+
 def test_the_readme_and_changelog_do_not_use_the_word_builder():
     for path in (README, CHANGELOG):
         assert "builder" not in path.read_text(encoding="utf-8").lower(), path.name
