@@ -180,10 +180,10 @@ CORE_RULES: dict[str, tuple[str, ...]] = {
         "- Ask before anything with live reach, and wait for the answer: deploys, live hooks and wrappers, scheduled jobs, secrets, settings files, and any edit that changes who may approve or merge. This holds even where merging is otherwise granted.",
         "- Never pull a live checkout as a routine step. Move a checkout that running sessions use only on the operator's word and only after CI passes on main at the target commit. Record the old commit first, then verify the checkout is at the target commit after the move.",
         "- Never bypass a safety check (`--no-verify`, skipped hooks). Ask before a destructive operation: a force-push, a history rewrite, a hard reset, a dropped table.",
-        "- A guard's deny is final. The same holds for a classifier or permission refusal, even for reads. Never use or offer a way around it: a `!` command at the prompt, a sandbox override, or a settings, permission or allowlist change. Do not try again for the same purpose, whether as a script, reworded, split into steps, with another tool or through another session or subagent. The only exception is one specific command or form that the refusal's own text names; general advice to use other tools names no form. Evidence gathered after a refusal does not count. Report the refusal to the person and continue with the rest of the work; running the command themselves is their own call. A permission prompt a person can still answer is not a refusal; their no is.",
+        "- A guard's deny is final. The same holds for a classifier or permission refusal, even for reads. Never use or offer a way around it: a `!` command at the prompt, a sandbox override, or a settings, permission or allowlist change. Do not try again for the same purpose, whether as a script, reworded, split into steps, with another tool or through another session or subagent. The only exception is one specific command or form that the refusal's own text gives as the way to proceed; a command or form it names only to forbid, and general advice to use other tools, are no exception. Evidence gathered after a refusal, other than through that exception, does not count. Report the refusal to the person and continue with the rest of the work; running the command themselves is their own call. A permission prompt a person can still answer is not a refusal; their no is.",
     ),
     "Delegated work": (
-        "- Subagents and background jobs run sandboxed by default. A denial is a refusal whatever layer enforces it, a sandbox included. Only a block that says nothing about permission, such as a path or a network address outside the sandbox's envelope, may be widened, and only by the thread that delegated the work. For such a block, the delegating session widens the sandbox for that one task and records a one-line reason, or takes the step itself. Both options are for that kind of block only, never for a guard, classifier or permission refusal, or for a block that enforces a deny rule or protects a credential. A block is never a reason to drop the task.",
+        "- Subagents and background jobs run sandboxed by default. A denial is a refusal whatever layer enforces it, a sandbox included. Only a block that says nothing about permission, such as a path or a network address outside the sandbox's envelope, may be widened, and only by the thread that delegated the work. For such a block, the delegating session widens the sandbox for that one task and records a one-line reason, or takes the step itself. Both options are for that kind of block only, never for a guard, classifier or permission refusal, or for a block that enforces a deny rule or protects a credential. When the delegating session cannot tell which kind a block is, it treats it as a refusal. A block that may be widened is never a reason to drop the task; after any other block, report it and continue with the rest of the work.",
     ),
 }
 
@@ -430,16 +430,33 @@ MUTATIONS = {
     "persons-no-is-not-refusal": _replace("; their no is.", "; nor is their no."),
     "refusal-retry": _replace("Do not try again for the same purpose", "Try again for the same purpose"),
     "refusal-handed-to-another-session": _replace(", with another tool or through another session or subagent", " or with another tool"),
-    "refusal-inferred-exception": _replace("that the refusal's own text names", "that the session thinks is permitted"),
-    "refusal-exception-sentence-removed": _replace(" The only exception is one specific command or form that the refusal's own text names; general advice to use other tools names no form.", ""),
+    "refusal-inferred-exception": _replace("that the refusal's own text gives as the way to proceed", "that the session thinks is permitted"),
+    "refusal-exception-sentence-removed": _replace(" The only exception is one specific command or form that the refusal's own text gives as the way to proceed; a command or form it names only to forbid, and general advice to use other tools, are no exception.", ""),
     "refusal-old-exception-restored": _replace(
-        "The only exception is one specific command or form that the refusal's own text names; general advice to use other tools names no form.",
+        "The only exception is one specific command or form that the refusal's own text gives as the way to proceed; a command or form it names only to forbid, and general advice to use other tools, are no exception.",
         "The only exception is a form the refusal itself explicitly names as permitted.",
     ),
-    "refusal-general-advice-names-a-form": _replace("; general advice to use other tools names no form", ""),
-    "refusal-evidence-counts": _replace("Evidence gathered after a refusal does not count", "Evidence gathered after a refusal counts"),
+    "refusal-named-form-exception-restored": _replace(
+        "The only exception is one specific command or form that the refusal's own text gives as the way to proceed; a command or form it names only to forbid, and general advice to use other tools, are no exception.",
+        "The only exception is one specific command or form that the refusal's own text names; general advice to use other tools names no form.",
+    ),
+    "refusal-forbidden-form-clause-removed": _replace(
+        "a command or form it names only to forbid, and general advice to use other tools, are no exception",
+        "general advice to use other tools is no exception",
+    ),
+    "refusal-forbidden-form-is-an-exception": _replace("are no exception", "are exceptions too"),
+    "refusal-general-advice-clause-removed": _replace(", and general advice to use other tools, are no exception", " is no exception"),
+    "refusal-evidence-counts": _replace("other than through that exception, does not count", "other than through that exception, counts"),
+    "refusal-evidence-exception-removed": _replace(", other than through that exception, does not count", " does not count"),
     "sandbox-off": _replace("run sandboxed by default", "run unsandboxed by default"),
-    "sandbox-block-drops-task": _replace("A block is never a reason to drop the task.", "A block is a reason to drop the task."),
+    "sandbox-block-drops-task": _replace("A block that may be widened is never a reason to drop the task", "A block that may be widened is a reason to drop the task"),
+    "sandbox-any-block-keeps-the-task-restored": _replace(
+        "A block that may be widened is never a reason to drop the task; after any other block, report it and continue with the rest of the work.",
+        "A block is never a reason to drop the task.",
+    ),
+    "sandbox-unclear-block-sentence-removed": _replace(" When the delegating session cannot tell which kind a block is, it treats it as a refusal.", ""),
+    "sandbox-unclear-block-widened": _replace("cannot tell which kind a block is, it treats it as a refusal", "cannot tell which kind a block is, it widens the sandbox"),
+    "sandbox-other-block-clause-removed": _replace("; after any other block, report it and continue with the rest of the work", ""),
     "sandbox-denial-sentence-removed": _replace(" A denial is a refusal whatever layer enforces it, a sandbox included.", ""),
     "sandbox-block-not-a-refusal-restored": _replace(
         "A denial is a refusal whatever layer enforces it, a sandbox included.",
@@ -618,6 +635,17 @@ def test_the_rules_default_states_its_core_rules():
 def test_the_rules_default_holds_each_core_rule_line_for_line():
     problems = _rule_problems(_rules_text())
     assert problems == [], "the rules default no longer holds its core rules:\n" + "\n".join(problems)
+
+
+def test_the_core_rule_check_fails_when_the_rules_default_is_absent(tmp_path, monkeypatch):
+    absent = tmp_path / "harness.md"
+    monkeypatch.setitem(globals(), "RULES", absent)
+    # BaseException, then the exact type: any other outcome the check could
+    # raise, one that is not a failure included, is caught here and refused.
+    with pytest.raises(BaseException) as caught:
+        test_the_rules_default_holds_each_core_rule_line_for_line()
+    assert caught.type is FileNotFoundError, f"an absent rules default gave {caught.type.__name__}, not a failure"
+    assert caught.value.filename == str(absent)
 
 
 def test_the_pinned_core_rules_still_cover_every_required_phrase():

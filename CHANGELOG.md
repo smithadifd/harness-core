@@ -6,18 +6,23 @@ and any pin move of the vendored ledger.
 ## v0.5.2
 
 The default rules now tell a session what to do when a step is refused:
-report it and continue with unrelated work. A guard, classifier or permission
-refusal is final, even for a read, and so is a person's no to a permission
-prompt. Changing tools, splitting the command or handing it to another session
-or subagent does not make it a different task. The only exception is one
-specific command or form that the refusal's own text names; general advice to
-use other tools names no form. Evidence gathered after a refusal does not count.
+report it and continue with the rest of the work. A guard, classifier or
+permission refusal is final, even for a read, and so is a person's no to a
+permission prompt. Changing tools, splitting the command or handing it to
+another session or subagent does not make it a different task. The only
+exception is one specific command or form that the refusal's own text gives as
+the way to proceed; a command or form it names only to forbid, and general
+advice to use other tools, are no exception. Evidence gathered after a refusal,
+other than through that exception, does not count.
 
 A denial is a refusal whatever layer enforces it, a sandbox included. Only a
 block that says nothing about permission, such as a path or a network address
 outside the sandbox's envelope, lets the delegating session widen the sandbox
 for that task or take the step itself. A block that enforces a deny rule or
-protects a credential does not.
+protects a credential does not. When the delegating session cannot tell which
+kind a block is, it treats it as a refusal. A block that may be widened is
+never a reason to drop the task; after any other block, the session reports it
+and continues with the rest of the work.
 
 Two other limits protect a running session and its environment. Moving a
 live checkout requires the operator's approval and green CI on main at the
