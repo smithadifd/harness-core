@@ -180,10 +180,10 @@ CORE_RULES: dict[str, tuple[str, ...]] = {
         "- Ask before anything with live reach, and wait for the answer: deploys, live hooks and wrappers, scheduled jobs, secrets, settings files, and any edit that changes who may approve or merge. This holds even where merging is otherwise granted.",
         "- Never pull a live checkout as a routine step. Move a checkout that running sessions use only on the operator's word and only after CI passes on main at the target commit. Record the old commit first, then verify the checkout is at the target commit after the move.",
         "- Never bypass a safety check (`--no-verify`, skipped hooks). Ask before a destructive operation: a force-push, a history rewrite, a hard reset, a dropped table.",
-        "- A guard's deny is final. The same holds for a classifier or permission refusal, even for reads. Never use or offer a way around it: a `!` command at the prompt, a sandbox override, or a settings, permission or allowlist change. Do not try again for the same purpose, whether as a script, reworded, split into steps, with another tool or through another session or subagent. The only exception is a form the refusal itself explicitly names as permitted. Evidence gathered after a refusal does not count. Report the refusal to the person and continue with the rest of the work; running the command themselves is their own call. A permission prompt a person can still answer is not a refusal; their no is.",
+        "- A guard's deny is final. The same holds for a classifier or permission refusal, even for reads. Never use or offer a way around it: a `!` command at the prompt, a sandbox override, or a settings, permission or allowlist change. Do not try again for the same purpose, whether as a script, reworded, split into steps, with another tool or through another session or subagent. The only exception is one specific command or form that the refusal's own text names; general advice to use other tools names no form. Evidence gathered after a refusal does not count. Report the refusal to the person and continue with the rest of the work; running the command themselves is their own call. A permission prompt a person can still answer is not a refusal; their no is.",
     ),
     "Delegated work": (
-        "- Subagents and background jobs run sandboxed by default. A sandbox block is not a refusal. It is never a reason to drop the task. The delegating session widens the sandbox for that one task and records a one-line reason, or takes the step itself. Both options are for a sandbox block only, never for a guard, classifier or permission refusal.",
+        "- Subagents and background jobs run sandboxed by default. A denial is a refusal whatever layer enforces it, a sandbox included. Only a block that says nothing about permission, such as a path or a network address outside the sandbox's envelope, may be widened, and only by the thread that delegated the work. For such a block, the delegating session widens the sandbox for that one task and records a one-line reason, or takes the step itself. Both options are for that kind of block only, never for a guard, classifier or permission refusal, or for a block that enforces a deny rule or protects a credential. A block is never a reason to drop the task.",
     ),
 }
 
@@ -430,10 +430,28 @@ MUTATIONS = {
     "persons-no-is-not-refusal": _replace("; their no is.", "; nor is their no."),
     "refusal-retry": _replace("Do not try again for the same purpose", "Try again for the same purpose"),
     "refusal-handed-to-another-session": _replace(", with another tool or through another session or subagent", " or with another tool"),
-    "refusal-inferred-exception": _replace("the refusal itself explicitly names as permitted", "the session thinks is permitted"),
+    "refusal-inferred-exception": _replace("that the refusal's own text names", "that the session thinks is permitted"),
+    "refusal-exception-sentence-removed": _replace(" The only exception is one specific command or form that the refusal's own text names; general advice to use other tools names no form.", ""),
+    "refusal-old-exception-restored": _replace(
+        "The only exception is one specific command or form that the refusal's own text names; general advice to use other tools names no form.",
+        "The only exception is a form the refusal itself explicitly names as permitted.",
+    ),
+    "refusal-general-advice-names-a-form": _replace("; general advice to use other tools names no form", ""),
     "refusal-evidence-counts": _replace("Evidence gathered after a refusal does not count", "Evidence gathered after a refusal counts"),
     "sandbox-off": _replace("run sandboxed by default", "run unsandboxed by default"),
-    "sandbox-block-drops-task": _replace("It is never a reason to drop the task.", "It is a reason to drop the task."),
+    "sandbox-block-drops-task": _replace("A block is never a reason to drop the task.", "A block is a reason to drop the task."),
+    "sandbox-denial-sentence-removed": _replace(" A denial is a refusal whatever layer enforces it, a sandbox included.", ""),
+    "sandbox-block-not-a-refusal-restored": _replace(
+        "A denial is a refusal whatever layer enforces it, a sandbox included.",
+        "A sandbox block is not a refusal.",
+    ),
+    "sandbox-widening-limit-removed": _replace(
+        " Only a block that says nothing about permission, such as a path or a network address outside the sandbox's envelope, may be widened, and only by the thread that delegated the work.",
+        "",
+    ),
+    "sandbox-widened-by-any-thread": _replace(", and only by the thread that delegated the work", " by any thread"),
+    "sandbox-widened-over-a-deny-rule": _replace(", or for a block that enforces a deny rule or protects a credential", ""),
+    "sandbox-widened-without-a-reason": _replace(" and records a one-line reason", ""),
     "sandbox-widened-after-refusal": _replace("never for a guard, classifier or permission refusal", "also for a guard, classifier or permission refusal"),
     "second-family-always": _replace("applies only when the override names one", "applies always"),
     "outside-model-allowed": _replace("no code goes to an outside model, and a person merges.", "code goes to an outside model, and a person merges."),

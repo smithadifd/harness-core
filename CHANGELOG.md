@@ -9,15 +9,31 @@ The default rules now tell a session what to do when a step is refused:
 report it and continue with unrelated work. A guard, classifier or permission
 refusal is final, even for a read, and so is a person's no to a permission
 prompt. Changing tools, splitting the command or handing it to another session
-or subagent does not make it a different task. Evidence gathered after a
-refusal does not count. Only a sandbox block lets the delegating session widen
-the sandbox for that task or take the step itself.
+or subagent does not make it a different task. The only exception is one
+specific command or form that the refusal's own text names; general advice to
+use other tools names no form. Evidence gathered after a refusal does not count.
+
+A denial is a refusal whatever layer enforces it, a sandbox included. Only a
+block that says nothing about permission, such as a path or a network address
+outside the sandbox's envelope, lets the delegating session widen the sandbox
+for that task or take the step itself. A block that enforces a deny rule or
+protects a credential does not.
 
 Two other limits protect a running session and its environment. Moving a
 live checkout requires the operator's approval and green CI on main at the
 target commit. Record the old commit first and check the result afterwards.
 Never list environment variables, even by name. A check for one variable
 reports only whether it is set.
+
+- **Stand-in engines in the guard tests read their input before they exit**
+  (#119). Tests only.
+
+`.core-manifest` is unchanged from v0.5.1. One file it lists changed:
+`scripts/tests/test_worktree_sweep.py` (#119), so a consumer that vendors the
+listed files re-copies that one test file. The other files of #119 are under
+`plugins/rails/tests/`, which is repository-only, outside the manifest: a
+consumer copying the rails files takes the changed tests and stand-in engines
+there. The guards themselves are unchanged.
 
 `harness` moves from 0.2.0 to 0.2.1. `rails` stays at 0.4.1. The `sdlc` pin
 stays at skills `v1.7.0`. The `ledger-hooks` pin and the vendored ledger stay
