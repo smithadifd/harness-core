@@ -11,9 +11,11 @@ permission refusal is final, even for a read, and so is a person's no to a
 permission prompt. Changing tools, splitting the command or handing it to
 another session or subagent does not make it a different task. The only
 exception is one specific command or form that the refusal's own text gives as
-the way to proceed; a command or form it names only to forbid, and general
-advice to use other tools, are no exception. Evidence gathered after a refusal,
-other than through that exception, does not count.
+the way to proceed, and never a `!` command, a sandbox override, or a settings,
+permission or allowlist change; a command or form it names only to forbid, and
+general advice to use other tools, are no exception. Evidence gathered for the
+refused purpose after a refusal, other than through that exception, does not
+count.
 
 A denial is a refusal whatever layer enforces it, a sandbox included. Only a
 block that says nothing about permission, such as a path or a network address
