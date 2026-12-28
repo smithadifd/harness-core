@@ -375,7 +375,9 @@ redacted_log() {
 # in the user's state folder (guard_default_log_base), and holds only the time,
 # the reason code, the outer command word and the session id; RAILS_GUARD_LOG
 # set to exactly off turns the default log off. In either log, a refused
-# worktree removal whose failed check the engine named also holds that name.
+# worktree removal whose failed check the engine named also holds that name,
+# and a hidden_separator line also holds chain_read, yes or no: whether the
+# command is a chain of plain reads (chain_read_verdict). No decision reads it.
 # A line never holds an argument
 # or any other command text. The class is a pure function of the reason code
 # (guard_log_class), never a re-parse of the command. The word is the basename
@@ -387,15 +389,16 @@ redacted_log() {
 # deny line is printed. The two fixed lines of the crash trap are not logged:
 # it runs builtins only.
 # The SEAT_SCRATCH log's writer (core Perl only). Arguments: BASE NAME EVENT
-# CODE CLASS CWD WORD [DETAIL]. BASE must be an existing absolute directory.
+# CODE CLASS CWD WORD [DETAIL [CHAIN]]. BASE must be an existing absolute directory.
 # WORD must be <unrecorded> or a safe basename (the caller substitutes the
-# marker for anything else), and DETAIL at most 32 characters of [a-z_]; any
+# marker for anything else), DETAIL at most 32 characters of [a-z_], and CHAIN
+# empty, or yes or no when CODE is hidden_separator; any
 # other value exits 1. The file is opened for append with
 # O_NOFOLLOW and O_NONBLOCK, created 0600, and written only when it is a
 # regular file, so a symlink, FIFO or directory planted at the log path is
 # never followed, waited on or written. One JSON object per line with exactly
 # the keys timestamp, event, code, class, cwd, word, in that order, then detail
-# when DETAIL is not empty; strings are
+# when DETAIL is not empty, then chain_read when CHAIN is not empty; strings are
 # escaped the way JSON.stringify escapes them. The whole append is bounded by
 # a 0.5 s alarm. Exit 0 means the line was written; any failure exits 1, and
 # the caller ignores the status.
@@ -408,7 +411,9 @@ use POSIX qw(strftime);
 use Time::HiRes ();
 $SIG{ALRM} = sub { exit 1 };
 Time::HiRes::alarm(0.5);
-my ($base, $name, $event, $code, $class, $cwd, $word, $detail) = @ARGV;
+my ($base, $name, $event, $code, $class, $cwd, $word, $detail, $chain) = @ARGV;
+$chain = "" unless defined $chain;
+exit 1 unless $chain eq "" || ($chain =~ /\A(?:yes|no)\z/ && $code eq "hidden_separator");
 exit 1 unless defined $cwd;
 $detail = "" unless defined $detail;
 exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
@@ -430,7 +435,8 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
   . ",\"class\":" . json_string($class)
   . ",\"cwd\":" . json_string($cwd)
   . ",\"word\":" . json_string($word)
-  . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail)) . "}\n";
+  . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail))
+  . ($chain eq "" ? "" : ",\"chain_read\":" . json_string($chain)) . "}\n";
 sysopen(my $fh, "$base/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
 exit 1 unless -f $fh;
 my $wrote = syswrite($fh, $line);
@@ -439,7 +445,8 @@ exit((defined $wrote && $wrote == length $line) ? 0 : 1);
 '
 
 # The default log's writer (core Perl only), the same program as the optional
-# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION [DETAIL].
+# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION [DETAIL
+# [CHAIN]], the last two as above; the OMP adapter passes no CHAIN.
 # The log folder is BASE/SUB/harness-rails. BASE must exist; each missing folder below
 # it is created 0700, and those above the log folder are followed normally. The
 # log folder must be a real folder, not a symlink, owned by this user with no
@@ -451,7 +458,8 @@ exit((defined $wrote && $wrote == length $line) ? 0 : 1);
 # would take the file past 1 MiB first renames it to guard-denials.jsonl.1,
 # replacing the older one, and a short write is cut back. One JSON object per
 # line with exactly the keys timestamp, code, word, session, in that order,
-# then detail when DETAIL is not empty; each value is checked against its grammar, so none needs escaping. A child
+# then detail when DETAIL is not empty, then chain_read when CHAIN is not empty;
+# each value is checked against its grammar, so none needs escaping. A child
 # does the file work under a 0.5 s alarm and the parent stops it after 0.45 s,
 # so a lock not had in time drops only this line. Any other doubt writes
 # nothing. Exit 0 means the line was written; the caller ignores the status.
@@ -462,7 +470,9 @@ use strict;
 use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK LOCK_EX S_ISREG S_ISDIR);
 use POSIX qw(strftime WNOHANG);
 use Time::HiRes ();
-my ($base, $sub, $code, $word, $session, $detail) = @ARGV;
+my ($base, $sub, $code, $word, $session, $detail, $chain) = @ARGV;
+$chain = "" unless defined $chain;
+exit 1 unless $chain eq "" || ($chain =~ /\A(?:yes|no)\z/ && $code eq "hidden_separator");
 $detail = "" unless defined $detail;
 exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 exit 1 unless defined $session && $session =~ /\A[A-Za-z0-9._-]{0,64}\z/;
@@ -497,7 +507,8 @@ if ($pid == 0) {
   flock($lock, LOCK_EX) or refuse_target();
   my $line = "{\"timestamp\":\"" . strftime("%Y-%m-%dT%H:%M:%SZ", gmtime)
     . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\""
-    . ($detail eq "" ? "" : ",\"detail\":\"$detail\"") . "}\n";
+    . ($detail eq "" ? "" : ",\"detail\":\"$detail\"")
+    . ($chain eq "" ? "" : ",\"chain_read\":\"$chain\"") . "}\n";
   my ($fh, $size) = open_log();
   if ($size + length($line) > $limit) {
     my @old = lstat("$name.1");
@@ -586,7 +597,7 @@ guard_log_word() {
 }
 
 guard_log_append() { # EVENT CODE [DETAIL]
-  local cwd="" word="<unrecorded>" seat=""
+  local cwd="" word="<unrecorded>" seat="" chain=""
   [ "${CLAUDE_SEAT_UNATTENDED:-}" = "1" ] && return 0
   [ -x /usr/bin/perl ] || return 0
   # The variables are read live at every append. An existing absolute
@@ -607,11 +618,14 @@ guard_log_append() { # EVENT CODE [DETAIL]
   case "$word" in
     if|then|else|elif|fi|for|while|until|do|done|case|'esac'|in|select|function|time|coproc) word="<unrecorded>" ;;
   esac
+  # Anything but yes or no is a computation that did not finish: no key.
+  [ "$2" != hidden_separator ] || chain="$(chain_read_verdict 2>/dev/null)" || chain=""
+  case "$chain" in yes|no) ;; *) chain="" ;; esac
   if [ -n "$seat" ]; then
     guard_log_class "$2"
-    /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$seat" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" "${3:-}" </dev/null >/dev/null 2>&1 || :
+    /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$seat" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" "${3:-}" "$chain" </dev/null >/dev/null 2>&1 || :
   else
-    /usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" -- "$GUARD_LOG_BASE" "$GUARD_LOG_SUB" "$2" "$word" "$GUARD_LOG_SESSION" "${3:-}" </dev/null >/dev/null 2>&1 || :
+    /usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" -- "$GUARD_LOG_BASE" "$GUARD_LOG_SUB" "$2" "$word" "$GUARD_LOG_SESSION" "${3:-}" "$chain" </dev/null >/dev/null 2>&1 || :
   fi
   return 0
 }
@@ -5423,6 +5437,131 @@ plain_read_command() { # TEXT
     return 1
   fi
   PLAIN_READ=1
+}
+
+# The guard log's chain_read, on hidden_separator lines only: yes when the
+# command is a chain of plain reads, else no. It is computed after the denial is
+# printed and only the log writer reads it; nothing that decides calls these
+# functions. The grammar:
+#   a chain is one element, then any number of a connector and an element, with
+#   only spaces around the connector; a connector is an unquoted |, && or ;
+#   an element is one entry of the plain read list, or
+#     head  with -n NUM, -c NUM, -NUM
+#     tail  with the same and -n +NUM
+#     wc    with -l, -w, -c, -m, alone or in a bundle
+#   and any number of files, none after a |. The options stand before the
+#   files, wholly unquoted, each at most once; NUM is one to six digits.
+# Anything else is no. A yes judges the text only: it is not a verdict, and it
+# does not say that the command is safe. Past either limit, or on any fault,
+# nothing is printed and the line is written without the key.
+CHAIN_MAX_CHARS=4096
+CHAIN_LATEST_SECOND=5
+
+# Prints yes or no for GUARD_LOG_INPUT's command, less its trailing newlines.
+# guard_log_append runs it only in a command substitution.
+chain_read_verdict() {
+  local command
+  [ "$SECONDS" -lt "$CHAIN_LATEST_SECOND" ] || return 1
+  command="$(printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j '.command')" || return 1
+  [ -n "$command" ] && [ "${#command}" -le "$CHAIN_MAX_CHARS" ] || return 1
+  if chain_read_command "$command"; then printf yes; else printf no; fi
+}
+
+# True when TEXT is a chain. Only quotes are tracked here. Each piece is read
+# again from its start by read_plain_words, so a cut in the wrong place leaves
+# an open quote or an empty piece, which is no element.
+chain_read_command() { # TEXT
+  local text="$1" length="${#1}" at=0 start=0 open="" piped=0 ch
+  while [ "$at" -lt "$length" ]; do
+    ch="${text:$at:1}"
+    case "$open" in
+      '')
+        case "$ch" in
+          \'|\") open="$ch" ;;
+          '|'|'&'|';')
+            [ "$ch" != '&' ] || [ "${text:$((at + 1)):1}" = '&' ] || return 1
+            chain_element "${text:$start:$((at - start))}" "$piped" || return 1
+            piped=0
+            [ "$ch" != '|' ] || piped=1
+            [ "$ch" != '&' ] || at=$((at + 1))
+            start=$((at + 1))
+            ;;
+        esac
+        ;;
+      "$ch") open="" ;;
+      \") [ "$ch" != \\ ] || at=$((at + 1)) ;;
+    esac
+    at=$((at + 1))
+  done
+  chain_element "${text:$start}" "$piped"
+}
+
+# True when TEXT is one element. PIPED is 1 after a |.
+chain_element() { # TEXT PIPED
+  plain_read_command "$1" && return 0
+  read_plain_words "$1" || return 1
+  # Not on the plain read list: the three commands of a chain only.
+  if plain_bare_word_is 0 head; then
+    chain_count_words head "$2"
+  elif plain_bare_word_is 0 tail; then
+    chain_count_words tail "$2"
+  elif plain_bare_word_is 0 wc; then
+    chain_wc_words "$2"
+  else
+    return 1
+  fi
+}
+
+# The words of head or tail. A leading + is an option to some tails.
+chain_count_words() { # NAME PIPED
+  local at=1 seen="" word option value
+  while [ "$at" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$at]}"
+    case "$word" in [-+]*) ;; *) break ;; esac
+    [ "${PLAIN_KINDS[$at]}" = bare ] || return 1
+    case "$word" in
+      -n|-c)
+        option="$word"
+        at=$((at + 1))
+        [ "$at" -lt "${#PLAIN_WORDS[@]}" ] && [ "${PLAIN_KINDS[$at]}" = bare ] || return 1
+        value="${PLAIN_WORDS[$at]}"
+        [ "$1$option" != tail-n ] || value="${value#+}"
+        ;;
+      *) option=-NUM; value="${word#-}" ;;
+    esac
+    plain_number "$value" || return 1
+    case "$seen" in *"$option"*) return 1 ;; esac
+    seen="$seen$option"
+    at=$((at + 1))
+  done
+  chain_files "$at" "$2"
+}
+
+# The words of wc. left holds the letters not used yet.
+chain_wc_words() { # PIPED
+  local at=1 left=lwcm word rest
+  while [ "$at" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$at]}"
+    case "$word" in -*) ;; *) break ;; esac
+    [ "${PLAIN_KINDS[$at]}" = bare ] && [ "$word" != - ] || return 1
+    rest="${word#-}"
+    while [ -n "$rest" ]; do
+      case "$left" in *"${rest:0:1}"*) left="${left/${rest:0:1}/}" ;; *) return 1 ;; esac
+      rest="${rest#?}"
+    done
+    at=$((at + 1))
+  done
+  chain_files "$at" "$1"
+}
+
+# True when every word from START on is a file, and there is none after a |.
+chain_files() { # START PIPED
+  local at="$1"
+  [ "$2" -eq 0 ] || [ "$at" -ge "${#PLAIN_WORDS[@]}" ] || return 1
+  while [ "$at" -lt "${#PLAIN_WORDS[@]}" ]; do
+    plain_value_at "$at" || return 1
+    at=$((at + 1))
+  done
 }
 
 run_policy() {

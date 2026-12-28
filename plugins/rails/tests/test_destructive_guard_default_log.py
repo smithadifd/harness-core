@@ -8,8 +8,9 @@ harness-rails/guard-denials.jsonl in the user's state folder.
 
 * Location and switches. XDG_STATE_HOME, else HOME/.local/state; the off switch,
   an unattended session and a SEAT_SCRATCH folder.
-* Grammar. Exactly four keys in order, each value inside its grammar, and none
-  of the command's other text.
+* Grammar. Exactly four keys in order, and on a hidden_separator line chain_read
+  after them, each value inside its grammar, and none of the command's other
+  text. test_destructive_guard_chain_read.py covers that field.
 * Target. A link, another owner, a loose mode, a second link, a file that is not
   regular or a lock not had in time writes nothing.
 * Rotation and concurrent writers.
@@ -44,8 +45,10 @@ SESSION = "0a1b2c3d-session_1.x"
 LIMIT = 1048576
 KEYS = ["timestamp", "code", "word", "session"]
 SEAT_KEYS = ["timestamp", "event", "code", "class", "cwd", "word"]
-LINE = re.compile(rb'\{"timestamp":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ","code":"[a-z_]+",'
-                  rb'"word":"(?:<unrecorded>|[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127})","session":"[A-Za-z0-9._-]{0,64}"\}\n')
+LINE = re.compile(rb'\{"timestamp":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ","code":"(?:(hidden_separator)|[a-z_]+)",'
+                  rb'"word":"(?:<unrecorded>|[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127})","session":"[A-Za-z0-9._-]{0,64}"'
+                  # On that one reason only.
+                  rb'(?(1)(?:,"chain_read":"(?:yes|no)")?)\}\n')
 WRITERS = ["shell", "omp"]
 
 

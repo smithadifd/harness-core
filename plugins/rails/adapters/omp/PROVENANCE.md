@@ -9,12 +9,12 @@ Git mode 100644. Installed modes are listed in the [install manifest](#install-m
 |---|---|---|---|
 | Existing policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `15fd50ed628b3e078ea5e9a58b8fe04f678b2ea6` | `78555c7c88025fe2a59df4bd079259dbabcd979aff9b5fcc24334aa87f5d5bfd` |
 | Historical adapter source | `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | `b77276352e7a07aed2951ab29eefcb85d36cd57d` | `e5da5dae3904d2f03029cd068f2349a0c2d26b61ec12c8f91be24298a68a90cb` |
-| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `66be3b2db2324f9094b35508361fc708d2195f13e6755be645add8fc35d79371` |
-| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `d444b51b74094afda77ba7ebece0c18010bd4fa0` | `94dab8341de37c47c60b55af5521aa5f71bf1f739b8a3bfe2cede84a4f6d5adb` |
+| Resulting optional adapter | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | resulting implementation, not a baseline blob | `d3cb93fe847bc702b07c9cb563054e1f6cb9521daa36d5973eed9180370eb794` |
+| Pinned policy engine | `plugins/rails/hooks/destructive-command-guard.sh` | `168053cfdbe1c9c995b7eefd6d563a775305a145` | `1db862a4c13c6da9730a5244e1c5a494a96ae38b884c975f9a667f4aad9a1a38` |
 
 The adapter pins the engine named in the pinned policy engine row; the
 existing policy engine row records the engine at the baseline. The engine
-moved seven times since the baseline: a registered cleanup removal's `-C`
+moved eight times since the baseline: a registered cleanup removal's `-C`
 operand may now reach the registered repository through a link or an unquoted
 leading `~/`; its persistent guard log records the denied command's outer
 word; a denial with no `SEAT_SCRATCH` folder now leaves a line in a default
@@ -22,10 +22,12 @@ log; while the cleanup registry is armed, a refused worktree removal names
 the check that failed; a registered cleanup removal now accepts a few more
 kinds of rebuildable ignored file; a command that is, as a whole, one plain
 read from a fixed list now gets no opinion where a quoted separator denied it;
-and a command that holds a `${ }` or `$[ ]`
+a command that holds a `${ }` or `$[ ]`
 expansion with a quote, a blank or a separator in its text, or a `$'...'` string
-with an escaped `'`, is judged again with each of those read whole.
-The second and third are logging only: no verdict,
+with an escaped `'`, is judged again with each of those read whole; and the
+log line of a `hidden_separator` denial now says, in `chain_read`, whether the
+command is a chain of plain reads.
+The second, third and eighth are logging only: no verdict,
 reason, exit status or message changed. The fourth changes no decision or
 reason code; it adds `detail` to that one verdict, a sentence to
 its message and the name to its log line. The fifth turns some refusals of that
@@ -36,6 +38,8 @@ The optional adapter's own audit
 record gained the same word, the same default log and the same name, and its
 verdict grammar the same key, in the same changes, and its copy of the two
 sentences moved with the fifth, so the resulting optional adapter row moved with them.
+With the eighth its copy of the default log's writer takes the new field, which
+it never passes, so its own lines did not change.
 
 The historical adapter is a public source locator, not a second engine or a
 claim of byte identity. Its row above records the historical copy at the
@@ -92,5 +96,5 @@ callback coverage from startup admission, and package behavior from confinement.
 
 | Installed path relative to `<root>/<provider-commit>/` | Mode | SHA-256 |
 |---|---|---|
-| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `94dab8341de37c47c60b55af5521aa5f71bf1f739b8a3bfe2cede84a4f6d5adb` |
-| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `66be3b2db2324f9094b35508361fc708d2195f13e6755be645add8fc35d79371` |
+| `plugins/rails/hooks/destructive-command-guard.sh` | `0755` | `1db862a4c13c6da9730a5244e1c5a494a96ae38b884c975f9a667f4aad9a1a38` |
+| `plugins/rails/adapters/omp/destructive-command-guard.mjs` | `0644` | `d3cb93fe847bc702b07c9cb563054e1f6cb9521daa36d5973eed9180370eb794` |
