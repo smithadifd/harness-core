@@ -181,7 +181,9 @@ cannot settle or append twice.
   below `.local/state` in an absolute `HOME`, records exactly timestamp, code,
   word and session; `RAILS_GUARD_LOG` set to exactly `off` disables it. In
   either log, a refused worktree removal whose failed check the policy named
-  adds that name as a last field, `detail`. The
+  adds that name as a last field, `detail`. The shell adapter's
+  `hidden_separator` lines may also end with `chain_read`, `yes` or `no`; this
+  adapter never computes it, so its lines never hold that field. The
   session is always empty here: an OMP tool call names none. The default log's
   writer is the shell adapter's own program, with its checks (a private folder
   and file owned by the effective uid, one link, no symlink at either), its

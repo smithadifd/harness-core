@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ENGINE = fileURLToPath(new URL('../../hooks/destructive-command-guard.sh', import.meta.url));
-const ENGINE_SHA256 = '94dab8341de37c47c60b55af5521aa5f71bf1f739b8a3bfe2cede84a4f6d5adb';
+const ENGINE_SHA256 = '1db862a4c13c6da9730a5244e1c5a494a96ae38b884c975f9a667f4aad9a1a38';
 const CWD_KEYS = new Set(['cwd', 'workingDirectory', 'working_directory', 'dir']);
 const HINTS = {
   unsafe_rm: 'an rm target is not a literal path accepted by the existing rails policy',
@@ -144,7 +144,9 @@ use strict;
 use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK LOCK_EX S_ISREG S_ISDIR);
 use POSIX qw(strftime WNOHANG);
 use Time::HiRes ();
-my ($base, $sub, $code, $word, $session, $detail) = @ARGV;
+my ($base, $sub, $code, $word, $session, $detail, $chain) = @ARGV;
+$chain = "" unless defined $chain;
+exit 1 unless $chain eq "" || ($chain =~ /\A(?:yes|no)\z/ && $code eq "hidden_separator");
 $detail = "" unless defined $detail;
 exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
 exit 1 unless defined $session && $session =~ /\A[A-Za-z0-9._-]{0,64}\z/;
@@ -179,7 +181,8 @@ if ($pid == 0) {
   flock($lock, LOCK_EX) or refuse_target();
   my $line = "{\"timestamp\":\"" . strftime("%Y-%m-%dT%H:%M:%SZ", gmtime)
     . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\""
-    . ($detail eq "" ? "" : ",\"detail\":\"$detail\"") . "}\n";
+    . ($detail eq "" ? "" : ",\"detail\":\"$detail\"")
+    . ($chain eq "" ? "" : ",\"chain_read\":\"$chain\"") . "}\n";
   my ($fh, $size) = open_log();
   if ($size + length($line) > $limit) {
     my @old = lstat("$name.1");
