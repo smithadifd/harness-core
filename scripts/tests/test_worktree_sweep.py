@@ -4662,6 +4662,20 @@ def test_report_owns_a_removals_file_beside_the_registry(cleanup_case):
     assert result.stdout.split("[artifacts]\n", 1)[1].startswith("summary ")
 
 
+def test_report_owns_a_creations_file_beside_the_registry(cleanup_case):
+    """A registry folder whose creations file a real create wrote reports no
+    unowned artifact and exits 0. The file is metadata, not a registry."""
+    case = cleanup_case
+    registration(invoke(case, *creation(case)), created=True)
+    assert events(case), "create must have written the creations file"
+    result = invoke(case, "report", "--root", str(case["registry"].parent))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert births(case).name not in result.stdout
+    assert "incomplete:" not in result.stdout
+    assert f"path={case['tmp'] / 'build'}\towner=seat\tlifecycle=registered" in result.stdout
+    assert result.stdout.split("[artifacts]\n", 1)[1].startswith("summary ")
+
+
 def test_report_owns_a_reservation_file_beside_the_registry(cleanup_case):
     """A registry folder with a reservation file reports no unowned artifact
     and exits 0. A pending removal is metadata, not an incomplete read."""

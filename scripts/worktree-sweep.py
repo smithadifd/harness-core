@@ -47,10 +47,11 @@ interrupted result means the owner has stopped the attempt; age never
 cancels it. Exit 1 retains obligations, 2 means accounting is incomplete.
 
 ``report`` inventories both volumes' lane directories without contacting a
-remote or changing any files. A removals record and a removal reservation
-beside a registry are metadata, not artifacts, and the reservation does not
-make the inventory incomplete. Exit 1 means unowned trees or artifacts, 2
-means incomplete. Byte totals exclude unknown sizes and symbolic links.
+remote or changing any files. A creations record, a removals record and a
+removal reservation beside a registry are metadata, not artifacts, and the
+reservation does not make the inventory incomplete. Exit 1 means unowned
+trees or artifacts, 2 means incomplete. Byte totals exclude unknown sizes
+and symbolic links.
 """
 from __future__ import annotations
 
@@ -2633,7 +2634,7 @@ def report_inputs(roots, errors):
     """Keep maximal artifact subtrees, not every file in a handback."""
     metadata = {REGISTRY_BASENAME, INHERITED_ROOTS_BASENAME, "cleanup.log",
                 LANE_ROOTS_BASENAME, LIFECYCLE_BASENAME, JOURNAL, OUTCOMES,
-                REMOVALS, RESERVATION, LANE_SCRATCHES_BASENAME}
+                CREATIONS, REMOVALS, RESERVATION, LANE_SCRATCHES_BASENAME}
     records, trees, children = set(), set(), {}
     pending = list(roots)
     while pending:
@@ -2672,7 +2673,7 @@ def report_records(records, errors):
     repos = set()
     complete = True
     for file in sorted(records):
-        if file.name in (LIFECYCLE_BASENAME, JOURNAL, OUTCOMES, REMOVALS,
+        if file.name in (LIFECYCLE_BASENAME, JOURNAL, OUTCOMES, CREATIONS, REMOVALS,
                          RESERVATION, LANE_SCRATCHES_BASENAME):
             continue
         before = len(errors)
