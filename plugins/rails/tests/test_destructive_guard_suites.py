@@ -3,7 +3,9 @@
 Each shell suite runs as ``/bin/bash <suite>`` with only a fresh HOME under
 pytest's temporary folder, ``LC_ALL=C`` and the job's PATH in its
 environment, and a 600-second timeout. A suite passes when it exits 0, prints
-at least one ``PASS`` line and no line that starts with ``FAIL``. The suite
+at least one ``PASS`` line and no line that starts with ``FAIL``, and writes
+no state folder below that HOME (the guard's default log goes there unless the
+suite moves it). The suite
 list is pinned here, so a suite that is deleted or renamed fails instead of
 vanishing.
 
@@ -80,3 +82,4 @@ def test_suite_passes(suite, tmp_path):
     assert done.returncode == 0, f"{suite} exited {done.returncode} (host stat: {host_stat_banner()})\n{tail}"
     assert not failed, f"host stat: {host_stat_banner()}\n" + "\n".join(failed[:40])
     assert passed, f"{suite} printed no PASS line\n{tail}"
+    assert not (home / ".local").exists(), f"{suite} wrote its caller's state folder"

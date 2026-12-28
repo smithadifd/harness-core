@@ -14,6 +14,8 @@ const relativeE = 'plugins/rails/hooks/destructive-command-guard.sh';
 const adapterBytes = fs.readFileSync(path.join(packageRoot, relativeA));
 const engineBytes = fs.readFileSync(path.join(packageRoot, relativeE));
 const storage = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'omp-package-')));
+// The guard's default log goes below this suite's own folder.
+process.env.XDG_STATE_HOME = path.join(storage, 'state');
 const cwd = fs.realpathSync.native(process.cwd());
 assert.notEqual(cwd, fs.realpathSync.native(packageRoot), 'relocation must use a different physical cwd');
 console.log(`exported_adapter_sha256=${createHash('sha256').update(adapterBytes).digest('hex')}`);
@@ -116,4 +118,24 @@ row('P09', [['dependency diagnostic privacy', null]], async () => {
   const fixture = layout(false);
   const result = await (await callback(fixture.a))('printf package-command-marker');
   block(result, 'dependency_missing'); assert.ok(!result.reason.includes(fixture.root));
+});
+// The relocated package with the real pinned engine writes the word; a call
+// with no command string writes the marker; wrong engine bytes still deny.
+row('P10', [['known word', ["eval 'rm -r ./package-command-marker'", 'removal_beside_eval', 'eval', true]],
+  ['no command', [undefined, 'adapter_input_invalid', '<unrecorded>', true]],
+  ['wrong engine bytes', ['rm -rf /', 'dependency_incompatible', 'rm', false]]], async ([command, code, word, pinned]) => {
+  const fixture = layout();
+  if (!pinned) fs.writeFileSync(fixture.e, 'not the pinned policy');
+  const home = path.join(fixture.root, 'home'), scratch = path.join(fixture.root, 'scratch');
+  fs.mkdirSync(home); fs.mkdirSync(scratch);
+  await environment({ HOME: home, SEAT_SCRATCH: scratch, CLAUDE_SEAT_UNATTENDED: undefined }, async () => {
+    block(await (await callback(fixture.a))(command), code);
+  });
+  const text = fs.readFileSync(path.join(scratch, 'guard.log'), 'utf8');
+  const rows = text.trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(Object.keys(rows[0]), ['timestamp', 'event', 'code', 'class', 'cwd', 'word']);
+  assert.equal(rows[0].code, code);
+  assert.equal(rows[0].word, word, 'relocated writer word missing or incorrect');
+  assert.ok(!text.includes('package-command-marker'), 'argument text reached the record');
 });

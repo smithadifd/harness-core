@@ -27,9 +27,16 @@
 # judged only when every ;, &, | and newline in it ended a segment and no
 # text was dropped. A ; & | or newline consumed inside quotes, after a
 # backslash or as a line continuation denies as hidden_separator
-# (run_policy), so a wrong quote state can only split a command too much,
-# never too little. The redirection operators >&, &>, >|, <& and <| are not
-# separators. A separator inside a $( ) span or a heredoc body is not
+# (judge_reading). The one exception is a command that is, as a whole, one
+# plain read from the exact list at plain_read_command: it gets no opinion.
+# Rule G covers only text the segmenter did not split. A
+# command that holds a ${ } or $[ ] whose text has a quote, a blank or a
+# separator, or a $'...' with an escaped ' in it, is therefore judged again
+# with each of those read whole, as bash and as zsh read it
+# (mask_expansions); a deny in any reading denies the
+# command, and a later reading never lifts one. The redirection operators
+# >&, &>, >|, <& and <| are not separators. A separator inside a $( ) span or
+# a heredoc body is not
 # flagged; that is safe only because $(, backticks, <( or >( and << are
 # carriers R2 finds in the raw text before any segment is judged. A finite
 # known-wrapper grammar is normalized before matching. This is detection,
@@ -50,8 +57,11 @@
 # git worktree remove accepts an explicitly authorized tree, a lane-registry
 # tree with its identity grant, the exact six-word non-force `git -C REPO
 # worktree remove TARGET` form for a clean linked tree registered to this seat
-# whose only ignored files are Python caches, or a linked tree strictly below a
-# temp root that no registry row names. Every other removal is denied, and the
+# whose only ignored files are of the rebuildable kinds (Python and ruff
+# caches, a .mut folder holding only its .gitignore, files below node_modules,
+# dist, .astro or .next, next-env.d.ts and *.tsbuildinfo; see
+# CLEANUP_KINDS_PROGRAM), or a linked tree strictly below a temp root that no
+# registry row names. Every other removal is denied, and the
 # person runs it by hand outside Claude Code. The lane and cleanup registries
 # are dormant unless their environment variables are set; an armed registry
 # that is absent, untrusted or malformed denies by name.
@@ -256,9 +266,11 @@ TIMEOUT_RUNNER="/usr/bin/perl"
 # never the harness's generic hook timeout.
 TIMEOUT_SECONDS=8
 ARG_ERROR=0
-# The adapter's normalized input, kept only so a denial can name its cwd in
-# the persistent guard log; empty until the input is normalized.
+# The adapter's normalized input and the hook input's session id, kept only so
+# a denial can name its cwd, its outer command word and its session in the
+# persistent guard log; empty until the input is normalized.
 GUARD_LOG_INPUT=""
+GUARD_LOG_SESSION=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -285,9 +297,32 @@ emit_policy() {
   printf '{"decision":"%s","reason":"%s"}\n' "$1" "$2"
 }
 
+# The name of the check that refused a worktree removal, always one of the fixed
+# names check_sentence lists. It is text for a person: it is set only where a
+# check has already failed, it is read only to print, and no decision reads it.
+# It never holds a path or a file name: a repository chooses those, and a denial
+# is read by a model. The first name set stands until judge_worktree_segment
+# clears it for the next segment. A failure that sets no name prints as unnamed;
+# a check whose own helper failed (a git call, a find) is one of those, because
+# the state it asks about is not known. A git pointer that does not resolve is a
+# gitdir_mismatch.
+REMOVE_DETAIL=""
+name_failed_check() { # NAME
+  REMOVE_DETAIL="${REMOVE_DETAIL:-$1}"
+}
+
+# While the cleanup registry is armed, a refused worktree removal prints
+# emit_policy's two keys and then detail. With CLEANUP_ITEMS_REGISTRY unset or
+# empty no detail is printed, so an install that never arms the registry prints
+# exactly what it printed before the detail existed. No other reason ever
+# carries one.
 policy_deny() {
   redacted_log "$1"
-  emit_policy deny "$1"
+  if [ "$1" = unsafe_worktree_remove ] && [ -n "${CLEANUP_ITEMS_REGISTRY:-}" ]; then
+    printf '{"decision":"deny","reason":"%s","detail":"%s"}\n' "$1" "${REMOVE_DETAIL:-unnamed}"
+  else
+    emit_policy deny "$1"
+  fi
   exit 0
 }
 
@@ -317,7 +352,8 @@ policy_deny_dependency() {
 # non-symlinked between inspection and open, so this record never opens a
 # configured path. Stderr is the fixed audit sink; stdout remains the JSON
 # protocol. The persistent guard log below is separate: it opens its file only
-# through the no-follow writer and adds the cwd.
+# through a no-follow writer and adds the outer command word, and the cwd or
+# the session id.
 audit_record() {
   local code="$2"
   case "$code" in ''|*[!a-z_]*) code=engine_output_invalid ;; esac
@@ -330,23 +366,39 @@ redacted_log() {
 }
 
 
-# The persistent guard log, armed only. In an attended session
-# (CLAUDE_SEAT_UNATTENDED is not 1) whose SEAT_SCRATCH is an existing absolute
-# directory, every denial this adapter emits also appends one line to
-# $SEAT_SCRATCH/guard.log. Unarmed, nothing is written anywhere. Like the
-# stderr record above, the line never holds the command or any argument text:
-# only the time, the event, the reason code, the command class and the hook
-# input's cwd. The class is a pure function of the reason code
-# (guard_log_class), never a re-parse of the command. The log fails open: a
-# failed or slow append is ignored and never changes the decision, the output
-# or the exit code. The --policy engine never writes this log; the adapter
-# does, once per denial, after the deny line is printed.
-# The persistent guard log writer (core Perl only). Arguments: BASE NAME EVENT
-# CODE CLASS CWD. BASE must be an existing absolute directory. The file is
-# opened for append with O_NOFOLLOW and O_NONBLOCK, created 0600, and written
-# only when it is a regular file, so a symlink, FIFO or directory planted at
-# the log path is never followed, waited on or written. One JSON object per
-# line with exactly the keys timestamp, event, code, class, cwd; strings are
+# The persistent guard log. In an attended session (CLAUDE_SEAT_UNATTENDED is
+# not 1) every denial emit_claude_deny prints also appends one line to one
+# file. A SEAT_SCRATCH that is an existing absolute directory wins: the line
+# goes to $SEAT_SCRATCH/guard.log and holds only the time, the event, the
+# reason code, the command class, the hook input's cwd and the outer command
+# word. Otherwise it goes to the default log, harness-rails/guard-denials.jsonl
+# in the user's state folder (guard_default_log_base), and holds only the time,
+# the reason code, the outer command word and the session id; RAILS_GUARD_LOG
+# set to exactly off turns the default log off. In either log, a refused
+# worktree removal whose failed check the engine named also holds that name,
+# and a hidden_separator line also holds chain_read, yes or no: whether the
+# command is a chain of plain reads (chain_read_verdict). No decision reads it.
+# A line never holds an argument
+# or any other command text. The class is a pure function of the reason code
+# (guard_log_class), never a re-parse of the command. The word is the basename
+# of the command's first literal word, or the marker <unrecorded>
+# (guard_log_word below); nothing after that word is copied. The log fails
+# open: a failed or slow append, or a word that cannot be recovered, is ignored
+# and never changes the decision, the output or the exit code. The --policy
+# engine never writes this log; the adapter does, once per denial, after the
+# deny line is printed. The two fixed lines of the crash trap are not logged:
+# it runs builtins only.
+# The SEAT_SCRATCH log's writer (core Perl only). Arguments: BASE NAME EVENT
+# CODE CLASS CWD WORD [DETAIL [CHAIN]]. BASE must be an existing absolute directory.
+# WORD must be <unrecorded> or a safe basename (the caller substitutes the
+# marker for anything else), DETAIL at most 32 characters of [a-z_], and CHAIN
+# empty, or yes or no when CODE is hidden_separator; any
+# other value exits 1. The file is opened for append with
+# O_NOFOLLOW and O_NONBLOCK, created 0600, and written only when it is a
+# regular file, so a symlink, FIFO or directory planted at the log path is
+# never followed, waited on or written. One JSON object per line with exactly
+# the keys timestamp, event, code, class, cwd, word, in that order, then detail
+# when DETAIL is not empty, then chain_read when CHAIN is not empty; strings are
 # escaped the way JSON.stringify escapes them. The whole append is bounded by
 # a 0.5 s alarm. Exit 0 means the line was written; any failure exits 1, and
 # the caller ignores the status.
@@ -359,8 +411,13 @@ use POSIX qw(strftime);
 use Time::HiRes ();
 $SIG{ALRM} = sub { exit 1 };
 Time::HiRes::alarm(0.5);
-my ($base, $name, $event, $code, $class, $cwd) = @ARGV;
+my ($base, $name, $event, $code, $class, $cwd, $word, $detail, $chain) = @ARGV;
+$chain = "" unless defined $chain;
+exit 1 unless $chain eq "" || ($chain =~ /\A(?:yes|no)\z/ && $code eq "hidden_separator");
 exit 1 unless defined $cwd;
+$detail = "" unless defined $detail;
+exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
+exit 1 unless defined $word && ($word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/);
 exit 1 unless $event eq "deny" && $code =~ /\A[a-z_]+\z/;
 exit 1 unless $class =~ /\A(?:git-worktree-remove|rm|redirect|other)\z/;
 exit 1 unless $name =~ /\A[a-z.]+\z/ && $base =~ m{\A/} && -d $base;
@@ -376,13 +433,120 @@ my $line = "{\"timestamp\":" . json_string(strftime("%Y-%m-%dT%H:%M:%SZ", gmtime
   . ",\"event\":" . json_string($event)
   . ",\"code\":" . json_string($code)
   . ",\"class\":" . json_string($class)
-  . ",\"cwd\":" . json_string($cwd) . "}\n";
+  . ",\"cwd\":" . json_string($cwd)
+  . ",\"word\":" . json_string($word)
+  . ($detail eq "" ? "" : ",\"detail\":" . json_string($detail))
+  . ($chain eq "" ? "" : ",\"chain_read\":" . json_string($chain)) . "}\n";
 sysopen(my $fh, "$base/$name", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or exit 1;
 exit 1 unless -f $fh;
 my $wrote = syswrite($fh, $line);
 close($fh);
 exit((defined $wrote && $wrote == length $line) ? 0 : 1);
 '
+
+# The default log's writer (core Perl only), the same program as the optional
+# OMP adapter's DEFAULT_WRITER. Arguments: BASE SUB CODE WORD SESSION [DETAIL
+# [CHAIN]], the last two as above; the OMP adapter passes no CHAIN.
+# The log folder is BASE/SUB/harness-rails. BASE must exist; each missing folder below
+# it is created 0700, and those above the log folder are followed normally. The
+# log folder must be a real folder, not a symlink, owned by this user with no
+# group or other permission bit; the writer enters it, checks it is still that
+# folder, and names the files relative to it. The log file is created 0600,
+# opened with O_NOFOLLOW and O_NONBLOCK, and written only when it is a regular
+# file with one link, this owner and no group or other permission bit. One lock
+# on the folder covers the size check, the rotation and the append: a line that
+# would take the file past 1 MiB first renames it to guard-denials.jsonl.1,
+# replacing the older one, and a short write is cut back. One JSON object per
+# line with exactly the keys timestamp, code, word, session, in that order,
+# then detail when DETAIL is not empty, then chain_read when CHAIN is not empty;
+# each value is checked against its grammar, so none needs escaping. A child
+# does the file work under a 0.5 s alarm and the parent stops it after 0.45 s,
+# so a lock not had in time drops only this line. Any other doubt writes
+# nothing. Exit 0 means the line was written; the caller ignores the status.
+# The single-quoted Perl program must retain Perl's own $ variables.
+# shellcheck disable=SC2016
+GUARD_DEFAULT_LOG_WRITER='
+use strict;
+use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_CREAT O_NOFOLLOW O_NONBLOCK LOCK_EX S_ISREG S_ISDIR);
+use POSIX qw(strftime WNOHANG);
+use Time::HiRes ();
+my ($base, $sub, $code, $word, $session, $detail, $chain) = @ARGV;
+$chain = "" unless defined $chain;
+exit 1 unless $chain eq "" || ($chain =~ /\A(?:yes|no)\z/ && $code eq "hidden_separator");
+$detail = "" unless defined $detail;
+exit 1 unless $detail =~ /\A[a-z_]{0,32}\z/;
+exit 1 unless defined $session && $session =~ /\A[A-Za-z0-9._-]{0,64}\z/;
+exit 1 unless $word eq "<unrecorded>" || $word =~ /\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\z/;
+exit 1 unless $code =~ /\A[a-z_]+\z/ && $base =~ m{\A/};
+my ($name, $limit) = ("guard-denials.jsonl", 1048576);
+sub refuse_target { POSIX::_exit(1) }
+sub open_log {
+  sysopen(my $fh, $name, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) or refuse_target();
+  my @st = stat($fh);
+  refuse_target() unless @st && S_ISREG($st[2]) && $st[3] == 1 && $st[4] == $> && !($st[2] & 077);
+  return ($fh, $st[7]);
+}
+my $pid = fork();
+exit 1 unless defined $pid;
+if ($pid == 0) {
+  $SIG{ALRM} = sub { POSIX::_exit(1) };
+  Time::HiRes::alarm(0.5);
+  umask 077;
+  refuse_target() unless -d $base;
+  my $dir = $base eq "/" ? "" : $base;
+  for my $part (grep { length } split(m{/}, "$sub/harness-rails")) {
+    $dir .= "/$part";
+    mkdir($dir, 0700);
+  }
+  my @folder = lstat($dir);
+  refuse_target() unless @folder && S_ISDIR($folder[2]) && $folder[4] == $> && !($folder[2] & 077);
+  chdir($dir) or refuse_target();
+  sysopen(my $lock, ".", O_RDONLY) or refuse_target();
+  my @here = stat($lock);
+  refuse_target() unless @here && $here[0] == $folder[0] && $here[1] == $folder[1];
+  flock($lock, LOCK_EX) or refuse_target();
+  my $line = "{\"timestamp\":\"" . strftime("%Y-%m-%dT%H:%M:%SZ", gmtime)
+    . "\",\"code\":\"$code\",\"word\":\"$word\",\"session\":\"$session\""
+    . ($detail eq "" ? "" : ",\"detail\":\"$detail\"")
+    . ($chain eq "" ? "" : ",\"chain_read\":\"$chain\"") . "}\n";
+  my ($fh, $size) = open_log();
+  if ($size + length($line) > $limit) {
+    my @old = lstat("$name.1");
+    refuse_target() if @old && !S_ISREG($old[2]);
+    rename($name, "$name.1") or refuse_target();
+    ($fh, $size) = open_log();
+  }
+  my $wrote = syswrite($fh, $line);
+  POSIX::_exit(0) if defined $wrote && $wrote == length $line;
+  truncate($fh, $size);
+  POSIX::_exit(1);
+}
+my $deadline = Time::HiRes::time() + 0.45;
+while (1) {
+  my $done = waitpid($pid, WNOHANG);
+  exit(($done == $pid && $? == 0) ? 0 : 1) if $done != 0;
+  last if Time::HiRes::time() >= $deadline;
+  Time::HiRes::sleep(0.002);
+}
+kill "KILL", $pid;
+exit 1;
+'
+
+# Sets GUARD_LOG_BASE and GUARD_LOG_SUB, whose join is the user's state folder:
+# XDG_STATE_HOME when it is absolute, else .local/state in HOME when that is
+# absolute; else returns 1 and nothing is written. An unset HOME is never
+# looked up in the user database.
+GUARD_LOG_BASE=""
+GUARD_LOG_SUB=""
+guard_default_log_base() {
+  case "${XDG_STATE_HOME:-}" in
+    /*) GUARD_LOG_BASE=/; GUARD_LOG_SUB="$XDG_STATE_HOME"; return 0 ;;
+  esac
+  case "${HOME:-}" in
+    /*) GUARD_LOG_BASE="$HOME"; GUARD_LOG_SUB=.local/state; return 0 ;;
+  esac
+  return 1
+}
 
 # Sets GUARD_LOG_CLASS for a reason code. Codes that more than one branch
 # emits (unsupported_syntax, cwd_outside_worktree) and adapter or
@@ -396,21 +560,73 @@ guard_log_class() {
   esac
 }
 
-guard_log_append() { # EVENT CODE
-  local cwd=""
+# The guard log's word, the same derivation as both OMP adapters. Only the
+# first 4096 characters of the command are read. Leading spaces, tabs and LFs
+# are skipped; the head is the run of [A-Za-z0-9_./+-] that follows, and it
+# counts only when a space, tab, LF, ;, & or | ends it inside those 4096
+# characters, or the command itself ends there. The word is the head's text
+# after its last /, at most 128 characters. Anything else gives the marker: a
+# quote, backslash, $, =, redirection, comment, group or other character at or
+# right after the head, a reserved word, a trailing /, . or .., or a head that
+# starts with - or another character outside [A-Za-z0-9_]. Nothing is dequoted,
+# expanded, case-folded or normalized, and the scan never moves past the head.
+# The jq program prints only the word or the marker, never more of the input.
+# The single-quoted jq program must retain jq's own $ variables.
+# shellcheck disable=SC2016
+GUARD_LOG_WORD_FILTER='.command as $c
+| ([($c | length), 4096] | min) as $limit
+| ($c[0:$limit] | explode) as $p
+| (first(range(0; $limit) | select($p[.] != 32 and $p[.] != 9 and $p[.] != 10)) // $limit) as $start
+| (first(range($start; $limit) | select($p[.] as $x
+    | ($x >= 65 and $x <= 90) or ($x >= 97 and $x <= 122) or ($x >= 48 and $x <= 57)
+      or $x == 95 or $x == 46 or $x == 47 or $x == 43 or $x == 45 | not)) // $limit) as $end
+| if $end < ($c | length) and ($end == $limit
+      or ($p[$end] as $x | $x == 32 or $x == 9 or $x == 10 or $x == 59 or $x == 38 or $x == 124 | not))
+  then "<unrecorded>"
+  else ($c[$start:$end] | split("/") | last // "") as $base
+    | if ($base | length) > 128 then "<unrecorded>" else $base end
+  end'
+GUARD_LOG_WORD_RE='^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$'
+
+# Prints the word for GUARD_LOG_INPUT. guard_log_append runs it only in a
+# command substitution with stderr discarded, so a fault here (a failed or
+# missing jq, an unset variable) costs only the word, never the record, the
+# decision, the output or a stderr byte.
+guard_log_word() {
+  printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j "$GUARD_LOG_WORD_FILTER"
+}
+
+guard_log_append() { # EVENT CODE [DETAIL]
+  local cwd="" word="<unrecorded>" seat="" chain=""
   [ "${CLAUDE_SEAT_UNATTENDED:-}" = "1" ] && return 0
   [ -x /usr/bin/perl ] || return 0
-  # Armed only: an existing absolute SEAT_SCRATCH directory, read live at
-  # every append. There is no default location.
+  # The variables are read live at every append. An existing absolute
+  # SEAT_SCRATCH directory wins over the default log.
   case "${SEAT_SCRATCH:-}" in
-    /*) [ -d "$SEAT_SCRATCH" ] || return 0 ;;
-    *) return 0 ;;
+    /*) [ ! -d "$SEAT_SCRATCH" ] || seat="$SEAT_SCRATCH" ;;
   esac
-  guard_log_class "$2"
-  if [ -n "$GUARD_LOG_INPUT" ] && [ -n "$JQ_BIN" ]; then
-    cwd="$(printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j '.cwd' 2>/dev/null)" || cwd=""
+  if [ -z "$seat" ]; then
+    [ "${RAILS_GUARD_LOG:-}" != off ] || return 0
+    guard_default_log_base || return 0
   fi
-  /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$SEAT_SCRATCH" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" </dev/null >/dev/null 2>&1 || :
+  if [ -n "$GUARD_LOG_INPUT" ] && [ -n "$JQ_BIN" ]; then
+    [ -z "$seat" ] || cwd="$(printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j '.cwd' 2>/dev/null)" || cwd=""
+    word="$(guard_log_word 2>/dev/null)" || word="<unrecorded>"
+  fi
+  # The writer refuses any other value, so the marker replaces it here.
+  [[ "$word" =~ $GUARD_LOG_WORD_RE ]] || word="<unrecorded>"
+  case "$word" in
+    if|then|else|elif|fi|for|while|until|do|done|case|'esac'|in|select|function|time|coproc) word="<unrecorded>" ;;
+  esac
+  # Anything but yes or no is a computation that did not finish: no key.
+  [ "$2" != hidden_separator ] || chain="$(chain_read_verdict 2>/dev/null)" || chain=""
+  case "$chain" in yes|no) ;; *) chain="" ;; esac
+  if [ -n "$seat" ]; then
+    guard_log_class "$2"
+    /usr/bin/perl -e "$GUARD_LOG_WRITER" -- "$seat" guard.log "$1" "$2" "$GUARD_LOG_CLASS" "$cwd" "$word" "${3:-}" "$chain" </dev/null >/dev/null 2>&1 || :
+  else
+    /usr/bin/perl -e "$GUARD_DEFAULT_LOG_WRITER" -- "$GUARD_LOG_BASE" "$GUARD_LOG_SUB" "$2" "$word" "$GUARD_LOG_SESSION" "${3:-}" "$chain" </dev/null >/dev/null 2>&1 || :
+  fi
   return 0
 }
 
@@ -481,19 +697,48 @@ deny_hint() {
   esac
 }
 
-# Denies with a reason code: the fixed template, the code's hint and the fixed
+# Sets CHECK_SENTENCE to the one fixed sentence for a failed check of a
+# worktree removal; returns 1 for a name that is not in this closed list. A
+# sentence says only what its check establishes, for every cause that sets the
+# name, and holds no character that needs JSON escaping.
+CHECK_SENTENCE=""
+check_sentence() { # NAME
+  case "$1" in
+    not_whole_command) CHECK_SENTENCE='run the six-word removal as the whole command, with every word, paths included, spelled plainly' ;;
+    path_not_literal) CHECK_SENTENCE='spell both paths as the registry records them, with no symlink' ;;
+    registry_untrusted) CHECK_SENTENCE='the cleanup registry file could not be trusted or read' ;;
+    no_registry_row) CHECK_SENTENCE='no cleanup row is registered for this worktree' ;;
+    other_seat) CHECK_SENTENCE='the cleanup row for this worktree belongs to another seat' ;;
+    cwd_inside) CHECK_SENTENCE='the tree to remove is the repository itself, or the command runs inside it' ;;
+    locked) CHECK_SENTENCE='the worktree is locked' ;;
+    gitdir_mismatch) CHECK_SENTENCE="the worktree's git pointers do not match this repository" ;;
+    tracked_change) CHECK_SENTENCE='tracked files differ from HEAD or are hidden from status' ;;
+    nested_repository) CHECK_SENTENCE='the tree holds a repository-shaped marker: a .git below its top folder, a name such as HEAD or refs inside a Python cache, or the files of a repository inside a build folder' ;;
+    untracked_file) CHECK_SENTENCE='the tree holds an untracked file' ;;
+    head_not_on_a_branch) CHECK_SENTENCE='the checked-out commit is not the tip of a local branch and no remote branch keeps it, or the tree holds bisect or per-worktree refs' ;;
+    ignored_path) CHECK_SENTENCE='an ignored file that is not of a kind the guard counts as rebuildable is present; git status --ignored lists it' ;;
+    unnamed) CHECK_SENTENCE='no single check is named' ;;
+    *) return 1 ;;
+  esac
+}
+
+# Denies with a reason code: the fixed template, the code's hint (then, for a
+# refused worktree removal the engine gave a detail for, the check's name and
+# the CHECK_SENTENCE run_adapter set) and the fixed
 # no-bypass sentence, printed by one builtin printf between the two verdict
-# flags, then the audit record and the guard log, which fork. The hints hold
-# no characters that need JSON escaping.
-emit_claude_deny() {
-  local code="${1:-}"
+# flags, then the audit record and the guard log, which fork; the guard log
+# runs with stderr discarded, so no fault of it prints. The hints hold no
+# characters that need JSON escaping.
+emit_claude_deny() { # CODE [DETAIL]
+  local code="${1:-}" detail="${2:-}"
   case "$code" in ''|*[!a-z_]*) code=engine_output_invalid ;; esac
   deny_hint "$code"
+  [ -z "$detail" ] || DENY_HINT="$DENY_HINT. Refused by check $detail: $CHECK_SENTENCE"
   VERDICT_STARTED=1
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Destructive command guard denied the command (reason=%s): %s. This deny is final: never use or offer a ! command at the prompt, a sandbox override, or a settings, permission or allowlist change to get around it; tell the person the guard denied it, and that running the command themselves is their own call."}}\n' "$code" "$DENY_HINT" || exit 3
   VERDICT_DONE=1
   redacted_log "$code"
-  guard_log_append deny "$code"
+  guard_log_append deny "$code" "$detail" 2>/dev/null
   exit 0
 }
 
@@ -704,7 +949,9 @@ collect_heredocs() {
 # 2>&1 does not. A ; & | or newline inside a $( ) span (skip_paren) or a
 # heredoc body is not flagged: that is safe only because $(, backticks, <( or
 # >( and << are carriers that R2 finds in the raw text before any segment is
-# judged. run_policy reads the flag (G2).
+# judged. judge_reading reads the flag (G2). This function gives a ${ } no
+# reading of its own; run_policy hands it the text a second time with those
+# expansions masked (mask_expansions).
 HIDDEN_SEPARATOR=0
 split_command_segments() {
   local input="$1" length i=0 j k ch next state="plain" segment="" header="" line delimiter redirect_open=0 redirect_before=0
@@ -2460,13 +2707,14 @@ validate_cleanup_registry_file() {
   return 0
 }
 
+# Returns 1 when it refuses the spelling, 2 when the path does not resolve.
 literal_cleanup_dir() {
   local raw="$1" resolved
   case "$raw" in /*) ;; *) return 1 ;; esac
   case "$raw" in */|*[\*\?\[\]\{\}\$\`\\\~\!\;\&\|\<\>\(\)\#]*) return 1 ;; esac
   case "/$raw/" in */../*|*/./*) return 1 ;; esac
   has_symlink_component "$raw" && return 1
-  resolved="$(canonical_dir "$raw")" || return 1
+  resolved="$(canonical_dir "$raw")" || return 2
   [ "$resolved" = "$raw" ] || return 1
   printf '%s' "$resolved"
 }
@@ -2479,7 +2727,8 @@ literal_cleanup_dir() {
 # before anything is resolved. The directory is then resolved physically, as
 # git's own chdir does, so the operand may hold links; the caller compares the
 # registry row's stored repository with this result. The typed word is never
-# used again.
+# used again. Returns 1 when it refuses the spelling, 2 when the path does not
+# resolve.
 cleanup_repo_dir() { # WORD RAW-WORD
   local word="$1" raw="$2" home="${HOME:-}" path resolved
   case "$word" in
@@ -2493,8 +2742,8 @@ cleanup_repo_dir() { # WORD RAW-WORD
   esac
   case "$path" in */|*//*|*[\*\?\[\]\{\}\$\`\\\~\!\;\&\|\<\>\(\)\#]*) return 1 ;; esac
   case "/$path/" in */../*|*/./*) return 1 ;; esac
-  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 1
-  case "$resolved" in /*) ;; *) return 1 ;; esac
+  resolved="$(cd -P -- "$path" 2>/dev/null && pwd -P)" || return 2
+  case "$resolved" in /*) ;; *) return 2 ;; esac
   printf '%s' "$resolved"
 }
 
@@ -2513,28 +2762,30 @@ cleanup_git_raw_shape() {
 }
 
 # Reads every row before returning true. A malformed row anywhere cannot
-# authorize a removal.
+# authorize a removal. Returns 2 when the file is not trusted or not well
+# formed, 1 when no row matches.
 cleanup_registry_worktree_row() { # REPO PATH REQUIRE-SEAT(0|1)
   local want_repo="$1" want_path="$2" require_seat="$3"
   local seat="${CLEANUP_SEAT:-}" first=1 line matched=0
   [ "$require_seat" -eq 0 ] || [ -n "$seat" ] || return 1
-  trusted_cleanup_registry || return 1
+  trusted_cleanup_registry || return 2
   while IFS= read -r line || [ -n "$line" ]; do
     if [ "$first" -eq 1 ]; then
       first=0
-      [ "$line" = "$CLEANUP_REGISTRY_HEADER" ] || return 1
+      [ "$line" = "$CLEANUP_REGISTRY_HEADER" ] || return 2
       continue
     fi
-    split_tsv_line "$line" 6 || return 1
-    case "${TSV_FIELDS[0]}" in /*) ;; *) return 1 ;; esac
-    case "${TSV_FIELDS[1]}" in /*) ;; *) return 1 ;; esac
+    split_tsv_line "$line" 6 || return 2
+    case "${TSV_FIELDS[0]}" in /*) ;; *) return 2 ;; esac
+    case "${TSV_FIELDS[1]}" in /*) ;; *) return 2 ;; esac
     [ "${TSV_FIELDS[0]}" = "$want_repo" ] || continue
     [ "${TSV_FIELDS[1]}" = "$want_path" ] || continue
     [ "${TSV_FIELDS[2]}" = worktree ] || continue
     [ "$require_seat" -eq 0 ] || [ "${TSV_FIELDS[3]}" = "$seat" ] || continue
     matched=1
   done < "$CLEANUP_ITEMS_REGISTRY"
-  [ "$first" -eq 0 ] && [ "$matched" -eq 1 ]
+  [ "$first" -eq 0 ] || return 2
+  [ "$matched" -eq 1 ]
 }
 
 # Pre-emption needs only evidence that the configured registry names this
@@ -2552,6 +2803,18 @@ cleanup_registry_mentions_worktree() { # REPO PATH
     return 0
   done < "$reg"
   return 1
+}
+
+# Names the registry check that failed, from cleanup_registry_worktree_row's
+# status. Runs only after that refusal, and decides nothing.
+name_registry_refusal() { # STATUS REPO PATH
+  if [ "$1" -ne 1 ]; then
+    name_failed_check registry_untrusted
+  elif cleanup_registry_mentions_worktree "$2" "$3"; then
+    name_failed_check other_seat
+  else
+    name_failed_check no_registry_row
+  fi
 }
 
 CLEANUP_GIT_DIR=""
@@ -2613,6 +2876,7 @@ read_cleanup_pointer() { # FILE PREFIX
 # Binds TARGET's .git file in both directions to one direct child of the
 # repository's common-dir/worktrees directory. No Git process runs before this
 # succeeds, so a swapped gitfile cannot select executable repository config.
+# Only the lock is named here; the caller names every other failure.
 bind_cleanup_worktree_gitdir() { # TARGET REPO
   local target="$1" repo="$2" target_ref admin commondir_ref common
   local admin_gitdir repo_git candidate
@@ -2630,12 +2894,42 @@ bind_cleanup_worktree_gitdir() { # TARGET REPO
   [ "$candidate" = "$target/.git" ] || return 1
   repo_git="$(canonical_dir "$repo/.git")" || return 1
   [ "$repo_git" = "$common" ] || return 1
-  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || return 1
+  { [ ! -e "$admin/locked" ] && [ ! -L "$admin/locked" ]; } || { name_failed_check locked; return 1; }
   CLEANUP_GIT_DIR="$admin"
   CLEANUP_GIT_WORK_TREE="$target"
 }
 
-# Python caches are the only ignored paths a registered cleanup removal allows.
+# The one walk of the tree that the two repository checks below share: a large
+# node_modules makes each walk cost seconds of the engine's time budget. Sets
+# CLEANUP_MARKERS to the entries, below TARGET's own top level, that either check
+# reads: every .git; in a Python cache, every repository-shaped name; in one of
+# the four build folders, every HEAD and packed-refs. All in any letter case.
+# The check that runs first walks; a failed walk leaves nothing for the other to
+# reuse, so it walks, and fails, again.
+CLEANUP_MARKERS=""
+CLEANUP_MARKERS_TREE=""
+read_cleanup_markers() { # TARGET
+  local target="$1" found status=0
+  [ "$CLEANUP_MARKERS_TREE" != "$target" ] || return 0
+  local -a cache=(-path "$target/__pycache__/*" -o -path "$target/*/__pycache__/*"
+    -o -path "$target/.pytest_cache/*" -o -path "$target/*/.pytest_cache/*")
+  local -a build=(-path "$target/node_modules/*" -o -path "$target/*/node_modules/*"
+    -o -path "$target/dist/*" -o -path "$target/*/dist/*"
+    -o -path "$target/.astro/*" -o -path "$target/*/.astro/*"
+    -o -path "$target/.next/*" -o -path "$target/*/.next/*")
+  found="$(/usr/bin/find -P "$target" -mindepth 2 \
+    \( -iname .git -o -iname HEAD -o -iname objects -o -iname refs \
+      -o -iname commondir -o -iname gitdir -o -iname packed-refs \) \
+    \( -iname .git -o \( "${cache[@]}" \) \
+      -o \( \( -iname HEAD -o -iname packed-refs \) \( "${build[@]}" \) \) \) \
+    -print 2>/dev/null)" || status=$?
+  [ "$status" -eq 0 ] || return 1
+  CLEANUP_MARKERS="$found"
+  CLEANUP_MARKERS_TREE="$target"
+}
+
+# The Python-cache rule for one ignored path. It judges every path the kinds of
+# CLEANUP_KINDS_PROGRAM do not cover.
 cleanup_cache_path_allowed() { # TARGET PATH
   local target="$1" path="${2%/}"
   case "$path" in ""|/*|../*|*/../*) return 1 ;; esac
@@ -2649,25 +2943,46 @@ cleanup_cache_path_allowed() { # TARGET PATH
 }
 
 cleanup_nested_git_absent() {
-  local target="$1" found status=0
-  found="$(/usr/bin/find -P "$target" -mindepth 2 -iname .git \
-    -print -quit 2>/dev/null)" || status=$?
-  [ "$status" -eq 0 ] && [ -z "$found" ]
+  local entry
+  read_cleanup_markers "$1" || return 1
+  while IFS= read -r entry; do
+    case "$entry" in */.[Gg][Ii][Tt]) name_failed_check nested_repository; return 1 ;; esac
+  done < <(printf '%s\n' "$CLEANUP_MARKERS")
 }
 
-
-# Refuses a repository-shaped entry (a .git, HEAD, objects, refs, ...) inside
-# a directory the ignored-path allowance admits: the Python caches.
-cleanup_cache_markers_absent() { # TARGET
-  local target="$1" found status=0
-  local -a scope=(-path "$target/__pycache__/*" -o -path "$target/*/__pycache__/*"
-    -o -path "$target/.pytest_cache/*" -o -path "$target/*/.pytest_cache/*")
-  found="$(/usr/bin/find -P "$target" -mindepth 2 \
-    \( "${scope[@]}" \) \
-    \( -iname .git -o -iname HEAD -o -iname objects -o -iname refs \
-      -o -iname commondir -o -iname gitdir -o -iname packed-refs \) \
-    -print -quit 2>/dev/null)" || status=$?
-  [ "$status" -eq 0 ] && [ -z "$found" ]
+# Refuses a repository-shaped entry inside a directory the ignored-path
+# allowance admits. In a Python cache any one of the names (a .git, HEAD,
+# objects, refs, ...) refuses. In MODE build the four build folders are judged
+# too. Packages ship plain folders named refs or objects there, so only a real
+# repository refuses: a .git, a packed-refs, or a HEAD beside an objects, refs,
+# commondir or gitdir in one directory, each name in any letter case. A line
+# that is no such entry (part of a name that holds a newline) and a folder that
+# cannot be listed refuse unnamed.
+cleanup_cache_markers_absent() { # TARGET [MODE: cache|build]
+  local target="$1" mode="${2:-cache}" entry siblings
+  read_cleanup_markers "$target" || return 1
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    case "$entry" in
+      "$target"/__pycache__/*|"$target"/*/__pycache__/*|"$target"/.pytest_cache/*|"$target"/*/.pytest_cache/*)
+        name_failed_check nested_repository; return 1 ;;
+    esac
+    [ "$mode" = build ] || continue
+    case "$entry" in
+      "$target"/node_modules/*|"$target"/*/node_modules/*|"$target"/dist/*|"$target"/*/dist/*) ;;
+      "$target"/.astro/*|"$target"/*/.astro/*|"$target"/.next/*|"$target"/*/.next/*) ;;
+      "$target"/*/.[Gg][Ii][Tt]) continue ;;
+      *) return 1 ;;
+    esac
+    case "$entry" in
+      */[Hh][Ee][Aa][Dd]) ;;
+      *) name_failed_check nested_repository; return 1 ;;
+    esac
+    siblings="$(/usr/bin/find -P "${entry%/*}" -mindepth 1 -maxdepth 1 \
+      \( -iname objects -o -iname refs -o -iname commondir -o -iname gitdir \) \
+      -print 2>/dev/null)" || return 1
+    [ -z "$siblings" ] || { name_failed_check nested_repository; return 1; }
+  done < <(printf '%s\n' "$CLEANUP_MARKERS")
 }
 
 # A tracked symlink's index blob is its link text. Hashing the path would
@@ -2678,12 +2993,18 @@ cleanup_symlink_matches_index() { # PATH OID
   link_text="$(/usr/bin/readlink -- "$1" && printf x)" || return 1
   case "$link_text" in *$'\n'x) link_text="${link_text%$'\n'x}" ;; *) return 1 ;; esac
   cleanup_git hash-object --stdin < <(printf '%s' "$link_text") || return 1
-  [ "$CLEANUP_GIT_OUTPUT" = "$2" ]
+  [ "$CLEANUP_GIT_OUTPUT" = "$2" ] || { name_failed_check tracked_change; return 1; }
 }
 
+# diff-index --quiet exits 1 for a difference; any other failure, a path this
+# check cannot read (one git quotes) and an entry it does not know (a submodule)
+# stay unnamed.
 cleanup_tracked_files_match_index() {
   local line meta mode rest oid stage path hash_paths="" expected=""
-  cleanup_git diff-index --cached --quiet --no-ext-diff HEAD -- || return 1
+  if ! cleanup_git diff-index --cached --quiet --no-ext-diff HEAD --; then
+    [ "$CLEANUP_GIT_STATUS" -ne 1 ] || name_failed_check tracked_change
+    return 1
+  fi
   cleanup_git ls-files --stage || return 1
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -2693,14 +3014,14 @@ cleanup_tracked_files_match_index() {
     case "$path" in \"*|/*|../*|*/../*) return 1 ;; esac
     mode="${meta%% *}"; rest="${meta#* }"
     oid="${rest%% *}"; stage="${rest#* }"
-    [ "$stage" = 0 ] || return 1
+    [ "$stage" = 0 ] || { name_failed_check tracked_change; return 1; }
     case "$mode" in
       100644) [ -f "$CLEANUP_GIT_WORK_TREE/$path" ] && [ ! -L "$CLEANUP_GIT_WORK_TREE/$path" ] \
-        && [ ! -x "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1 ;;
+        && [ ! -x "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; } ;;
       100755) [ -f "$CLEANUP_GIT_WORK_TREE/$path" ] && [ ! -L "$CLEANUP_GIT_WORK_TREE/$path" ] \
-        && [ -x "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1 ;;
+        && [ -x "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; } ;;
       120000)
-        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || return 1
+        [ -L "$CLEANUP_GIT_WORK_TREE/$path" ] || { name_failed_check tracked_change; return 1; }
         cleanup_symlink_matches_index "$CLEANUP_GIT_WORK_TREE/$path" "$oid" || return 1
         continue
         ;;
@@ -2711,21 +3032,118 @@ cleanup_tracked_files_match_index() {
   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
   [ -n "$hash_paths" ] || return 0
   cleanup_git -C "$CLEANUP_GIT_WORK_TREE" hash-object --no-filters --stdin-paths <<< "$hash_paths" || return 1
-  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ]
+  [ "$CLEANUP_GIT_OUTPUT" = "$expected" ] || { name_failed_check tracked_change; return 1; }
+}
+
+# The rebuildable kinds a registered cleanup removal allows beside the Python
+# caches. The program reads git's ignored listing on stdin and drops each path
+# it proves to be one of these; every name is case-sensitive:
+#   * below a .ruff_cache whose CACHEDIR.TAG starts with the cache-folder
+#     signature: that tag, that folder's .gitignore, or VERSION/DIGITS;
+#   * .mut/.gitignore at the top of the tree, holding only a * line;
+#   * anything below a folder named node_modules, dist, .astro or .next (a file
+#     or link of that name is not a folder);
+#   * a file named next-env.d.ts or ending in .tsbuildinfo.
+# A path of the other three kinds must be a regular file, not a link, and the
+# program has to read it: a file it has to read and cannot refuses. An ignored
+# file below the four folders is allowed by its name and is not read, so one
+# there that cannot be read is allowed too. The program exits 3, a refusal, on a
+# path no kind may hold, a Python cache included: one with an empty, . or ..
+# component, one with a component that starts with .env, any other path with a
+# .mut component (a mutation copy), or a database by these file endings: .db,
+# .db3, .sqlite, .sqlite3 and .duckdb, each also followed by -wal, -shm,
+# -journal or .wal (DuckDB names its log x.duckdb.wal); the last three in any
+# letter case. A .wal with none of those endings before it is no database here.
+# It prints every other path, a name git quotes included, for the Python-cache
+# rule to judge. The four folder names and the two file names are the whole
+# proof there: no content is judged.
+# The listing is read to its end before any answer; the program runs nothing and
+# writes no file.
+# The single-quoted Perl program must retain Perl's own $ variables.
+# shellcheck disable=SC2016
+CLEANUP_KINDS_PROGRAM='
+use strict;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK);
+my $tree = shift @ARGV;
+my $signature = "Signature: 8a477f597d28d172789f06886806bc55";
+sub regular { return lstat("$tree/$_[0]") && -f _ }
+sub first_bytes {
+  my ($path, $length) = @_;
+  sysopen(my $file, "$tree/$path", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
+  my $text = "";
+  return undef unless -f $file && defined sysread($file, $text, $length);
+  return $text;
+}
+sub readable { return regular($_[0]) && defined first_bytes($_[0], 1) }
+my (%tagged, @rest);
+my @paths = <STDIN>;
+for my $path (@paths) {
+  chomp $path;
+  next if $path eq "";
+  if ($path =~ /\A"/) { push @rest, $path; next }
+  my $parts = "/$path/";
+  exit 3 if $parts =~ m{/\.{0,2}/};
+  exit 3 if $parts =~ m{/\.env}i;
+  exit 3 if $path =~ /\.(?:db3?|sqlite3?|duckdb)(?:-(?:wal|shm|journal)|\.wal)?\z/i;
+  if ($parts =~ m{/\.mut/}i) {
+    exit 3 unless $path eq ".mut/.gitignore" && regular($path) && first_bytes($path, 3) eq "*\n";
+    next;
+  }
+  next if $parts =~ m{/(?:node_modules|dist|\.astro|\.next)/[^/]};
+  next if $path =~ m{(?:(?:\A|/)next-env\.d\.ts|\.tsbuildinfo)\z} && readable($path);
+  if ($path =~ m{\A((?:.*/)?\.ruff_cache)/(?:CACHEDIR\.TAG|\.gitignore|[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)\z}) {
+    my $folder = $1;
+    $tagged{$folder} = first_bytes("$folder/CACHEDIR.TAG", length $signature) eq $signature
+      unless exists $tagged{$folder};
+    next if $tagged{$folder} && readable($path);
+  }
+  push @rest, $path;
+}
+print map { "$_\n" } @rest;
+close(STDOUT) or exit 1;
+exit 0;
+'
+
+# Sets CLEANUP_IGNORED_REST to the paths of CLEANUP_GIT_OUTPUT, an ignored
+# listing, that are of none of the kinds above. Only exit 3 names its check.
+CLEANUP_IGNORED_REST=""
+cleanup_other_ignored() {
+  local status=0
+  CLEANUP_IGNORED_REST="$(/usr/bin/perl -e "$CLEANUP_KINDS_PROGRAM" -- "$CLEANUP_GIT_WORK_TREE" \
+    < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT") 2>/dev/null)" || status=$?
+  [ "$status" -ne 3 ] || name_failed_check ignored_path
+  [ "$status" -eq 0 ]
 }
 
 # Every ignored path must be a Python cache (cleanup_cache_path_allowed), and
-# no allowed directory may hold a repository-shaped entry.
-cleanup_ignored_paths_allowed() {
-  local path
+# no allowed directory may hold a repository-shaped entry. MODE build, which
+# only the registered cleanup removal passes, first drops the other rebuildable
+# kinds (cleanup_other_ignored). A name git quotes is refused unread, even below
+# an allowed folder. git's escapes never stand for a slash or a plain letter, so
+# that folder still shows in the quoted form; the refusal then stays unnamed,
+# because ignored_path says the file is of no rebuildable kind.
+cleanup_ignored_paths_allowed() { # [MODE: cache|build]
+  local mode="${1:-cache}" path
   cleanup_git ls-files --others --ignored --exclude-standard || return 1
+  CLEANUP_IGNORED_REST="$CLEANUP_GIT_OUTPUT"
+  if [ "$mode" = build ]; then
+    cleanup_other_ignored || return 1
+  fi
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    case "$path" in \"*) return 1 ;; esac
-    case "/$path/" in *//*|*/./*|*/../*) return 1 ;; esac
-    cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || return 1
-  done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
-  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" || return 1
+    case "$path" in
+      \"*)
+        case "/${path#?}" in
+          */__pycache__/*|*/.pytest_cache/*|*.pyc\") ;;
+          */node_modules/*|*/dist/*|*/.astro/*|*/.next/*|*.tsbuildinfo\") ;;
+          *) name_failed_check ignored_path ;;
+        esac
+        return 1 ;;
+    esac
+    case "/$path/" in *//*|*/./*|*/../*) name_failed_check ignored_path; return 1 ;; esac
+    cleanup_cache_path_allowed "$CLEANUP_GIT_WORK_TREE" "$path" || { name_failed_check ignored_path; return 1; }
+  done < <(printf '%s\n' "$CLEANUP_IGNORED_REST")
+  cleanup_cache_markers_absent "$CLEANUP_GIT_WORK_TREE" "$mode" || return 1
 }
 
 # Tracked files equal the index, no untracked file, no nested repository, no
@@ -2738,7 +3156,7 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
   cleanup_tracked_files_match_index || return 1
   cleanup_nested_git_absent "$CLEANUP_GIT_WORK_TREE" || return 1
   cleanup_git ls-files --others --exclude-standard || return 1
-  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
+  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check untracked_file; return 1; }
   if [ "$mode" != any ]; then
     cleanup_ignored_paths_allowed || return 1
   fi
@@ -2746,14 +3164,14 @@ cleanup_worktree_is_clean() { # [MODE: cache|any]
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     tag="${line:0:1}"
-    case "$tag" in [a-z]|S) return 1 ;; esac
+    case "$tag" in [a-z]|S) name_failed_check tracked_change; return 1 ;; esac
   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
 }
 
 cleanup_worktree_head_is_safe() {
   local head line
   cleanup_git for-each-ref --format='%(refname)' refs/worktree refs/bisect || return 1
-  [ -z "$CLEANUP_GIT_OUTPUT" ] || return 1
+  [ -z "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
   cleanup_git rev-parse --verify 'HEAD^{commit}' || return 1
   head="$CLEANUP_GIT_OUTPUT"
   case "$head" in ""|*$'\n'*) return 1 ;; esac
@@ -2762,31 +3180,33 @@ cleanup_worktree_head_is_safe() {
     [ "$line" = "$head" ] && return 0
   done < <(printf '%s\n' "$CLEANUP_GIT_OUTPUT")
   cleanup_git for-each-ref --contains="$head" --format='%(refname)' refs/remotes || return 1
-  [ -n "$CLEANUP_GIT_OUTPUT" ]
+  [ -n "$CLEANUP_GIT_OUTPUT" ] || { name_failed_check head_not_on_a_branch; return 1; }
 }
 
 CLEANUP_COMMAND_IS_WHOLE=0
 
 validate_registered_cleanup_worktree_remove() {
   local raw_segment="$1" repo target
-  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] || return 1
-  cleanup_git_raw_shape "$raw_segment" || return 1
+  [ "$CLEANUP_COMMAND_IS_WHOLE" -eq 1 ] || { name_failed_check not_whole_command; return 1; }
+  cleanup_git_raw_shape "$raw_segment" || { name_failed_check not_whole_command; return 1; }
   [ "${#WORDS[@]}" -eq 6 ] && [ "${WORDS[0]}" = git ] && [ "${WORDS[1]}" = -C ] \
-    && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || return 1
-  repo="$(cleanup_repo_dir "${WORDS[2]}" "${SPLIT_RAW[2]}")" || return 1
-  target="$(literal_cleanup_dir "${WORDS[5]}")" || return 1
-  cleanup_registry_worktree_row "$repo" "$target" 1 || return 1
-  [ "$target" != "$repo" ] || return 1
-  [ "$target" != "$WORKTREE_ROOT" ] && [ "$target" != "$CWD_CANON" ] || return 1
-  strict_descendant "$CWD_CANON" "$target" && return 1
-  bind_cleanup_worktree_gitdir "$target" "$repo" || return 1
+    && [ "${WORDS[3]}" = worktree ] && [ "${WORDS[4]}" = remove ] || { name_failed_check not_whole_command; return 1; }
+  repo="$(cleanup_repo_dir "${WORDS[2]}" "${SPLIT_RAW[2]}")" || { [ "$?" -ne 1 ] || name_failed_check path_not_literal; return 1; }
+  target="$(literal_cleanup_dir "${WORDS[5]}")" || { [ "$?" -ne 1 ] || name_failed_check path_not_literal; return 1; }
+  cleanup_registry_worktree_row "$repo" "$target" 1 || { name_registry_refusal "$?" "$repo" "$target"; return 1; }
+  [ "$target" != "$repo" ] || { name_failed_check cwd_inside; return 1; }
+  [ "$target" != "$WORKTREE_ROOT" ] && [ "$target" != "$CWD_CANON" ] || { name_failed_check cwd_inside; return 1; }
+  strict_descendant "$CWD_CANON" "$target" && { name_failed_check cwd_inside; return 1; }
+  # A lock has already named itself, and the first name stands.
+  bind_cleanup_worktree_gitdir "$target" "$repo" || { name_failed_check gitdir_mismatch; return 1; }
   # Tracked state, untracked files, nested repositories and HEAD refuse first.
   cleanup_worktree_is_clean any || return 1
   cleanup_worktree_head_is_safe || return 1
-  # Ignored Python caches are the only ignored paths allowed. Any other
-  # ignored path (build output, .env, a local note) refuses: the removal is
-  # then the person's to run by hand.
-  cleanup_ignored_paths_allowed
+  # Python caches and the kinds of CLEANUP_KINDS_PROGRAM are the only ignored
+  # paths allowed. Any other ignored path (.env, a database by the file endings
+  # listed there, a mutation copy, a virtual environment, a local note) refuses:
+  # the removal is then the person's to run by hand.
+  cleanup_ignored_paths_allowed build
 }
 
 validate_registered_lane_remove() {
@@ -3585,6 +4005,7 @@ parse_cleanup_home_repo_command() { # SEGMENT RAW-SEGMENT
 judge_worktree_segment() {
   local segment="$1" raw_segment="${2:-$1}" detect
   TEMP_ONLY_REMOVE=0
+  REMOVE_DETAIL=""
   # The two patterns below find the git word on the segment with its
   # redirections removed; the validators parse the untouched segment, so a
   # removal that carries a redirection is denied by the patterns.
@@ -3610,7 +4031,7 @@ judge_worktree_segment() {
     # Prefixes and Git global options remain valid only for the existing
     # authorizations. The cleanup path checks the untouched raw segment and
     # therefore refuses every spelling except the exact six-word form.
-    [ "$NORMALIZE_UNSAFE" -eq 0 ] || policy_deny unsafe_worktree_remove
+    [ "$NORMALIZE_UNSAFE" -eq 0 ] || { name_failed_check not_whole_command; policy_deny unsafe_worktree_remove; }
     initialize_context
     validate_git_worktree_remove "$raw_segment" || policy_deny unsafe_worktree_remove
     return 0
@@ -3621,11 +4042,13 @@ judge_worktree_segment() {
   elif [[ "$detect" =~ $GIT_WORKTREE_REMOVE_RE ]]; then
     # A worktree removal that cannot be parsed as a simple command (globs,
     # substitutions, repeated -C) is never left without a decision.
+    name_failed_check not_whole_command
     policy_deny unsafe_worktree_remove
   elif ! parse_simple_command "$segment" && is_forced_remove_when_stripped "$detect" any; then
     # Quoting or escapes hide the words, but with them removed this is a
     # worktree removal that no validator could read: deny rather than leave it
     # without a decision.
+    name_failed_check not_whole_command
     policy_deny unsafe_worktree_remove
   fi
   return 1
@@ -4630,12 +5053,519 @@ deny_unsafe_redirections() {
   done
 }
 
+# Expansions read whole. In bash and zsh the text between ${ and its }, or
+# between $[ and its ], belongs to one word: a quote in it does not end a
+# double quote around the expansion, and a blank or a separator in it ends
+# nothing. mask_expansions gives the command with each such expansion replaced
+# by ${_}, which is still an expansion to every later check (no validator
+# accepts a word that holds one) but holds nothing to split at. A $'...' string
+# with an escaped ' in it is replaced the same way: it is part of one word too.
+#
+# The two shells differ in two places, so each has its reading: inside double
+# quotes a ' in an expansion quotes in bash and is text in zsh; and outside
+# them a { in a ${ } nests in zsh and is text in bash. An expansion that never
+# closes is left as text: neither shell runs a command that holds one.
+EXPANSION_END=0
+expansion_end() { # STR INDEX_AFTER_OPEN CLOSE QUOTED(0|1) READING(bash|zsh)
+  local s="$1" i="$2" n="${#1}" close="$3" quoted="$4" reading="$5" depth=1 c apostrophe=1
+  [ "$quoted" -eq 0 ] || [ "$reading" = bash ] || apostrophe=0
+  while [ "$i" -lt "$n" ]; do
+    c="${s:i:1}"
+    case "$c" in
+      \\) i=$((i + 2)); continue ;;
+      \') if [ "$apostrophe" -eq 1 ]; then
+            i=$((i + 1))
+            while [ "$i" -lt "$n" ] && [ "${s:i:1}" != "'" ]; do i=$((i + 1)); done
+          fi ;;
+      \") quoted_end "$s" $((i + 1)) "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+      '$')
+        case "${s:i+1:1}" in
+          '{') expansion_end "$s" $((i + 2)) '}' "$quoted" "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          '[') expansion_end "$s" $((i + 2)) ']' "$quoted" "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          "'") if [ "$apostrophe" -eq 1 ]; then
+                 i=$((i + 2))
+                 while [ "$i" -lt "$n" ] && [ "${s:i:1}" != "'" ]; do
+                   [ "${s:i:1}" != "\\" ] || i=$((i + 1))
+                   i=$((i + 1))
+                 done
+               fi ;;
+        esac ;;
+      '[') [ "$close" != ']' ] || depth=$((depth + 1)) ;;
+      '{') if [ "$close" = '}' ] && [ "$quoted" -eq 0 ] && [ "$reading" = zsh ]; then depth=$((depth + 1)); fi ;;
+      "$close")
+        depth=$((depth - 1))
+        if [ "$depth" -eq 0 ]; then EXPANSION_END=$((i + 1)); return 0; fi ;;
+    esac
+    i=$((i + 1))
+  done
+  return 1
+}
+quoted_end() { # STR INDEX_AFTER_OPEN READING: EXPANSION_END past the closing "
+  local s="$1" i="$2" n="${#1}" reading="$3"
+  while [ "$i" -lt "$n" ]; do
+    case "${s:i:1}" in
+      \\) i=$((i + 2)); continue ;;
+      \") EXPANSION_END=$((i + 1)); return 0 ;;
+      '$')
+        case "${s:i+1:1}" in
+          '{') expansion_end "$s" $((i + 2)) '}' 1 "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+          '[') expansion_end "$s" $((i + 2)) ']' 1 "$reading" || return 1; i="$EXPANSION_END"; continue ;;
+        esac ;;
+    esac
+    i=$((i + 1))
+  done
+  return 1
+}
+# Sets MASKED_TEXT and returns 0 when TEXT holds an expansion whose text has a
+# quote, a blank, a newline or one of ; & |, or a $'...' with an escaped ';
+# returns 1 when it holds neither, and the command then has no second reading.
+# Every other expansion and string stays as it is.
+MASKED_TEXT=""
+mask_expansions() { # TEXT READING(bash|zsh)
+  local s="$1" reading="$2" n="${#1}" i=0 end state=plain out="" c next close quoted span found=1
+  case "$s" in *'${'*|*'$['*|*"\$'"*) ;; *) return 1 ;; esac
+  while [ "$i" -lt "$n" ]; do
+    c="${s:i:1}"
+    next="${s:i+1:1}"
+    case "$state:$c" in
+      double:\\|plain:\\) out="$out$c$next"; i=$((i + 2)); continue ;;
+      single:\'|double:\") state=plain ;;
+      plain:\') state=single ;;
+      plain:\") state=double ;;
+      plain:'$'|double:'$')
+        quoted=0
+        [ "$state" = plain ] || quoted=1
+        close=""
+        case "$next" in
+          '{') close='}' ;;
+          '[') close=']' ;;
+          "'")
+            end=$((i + 2))
+            while [ "$end" -lt "$n" ] && [ "${s:end:1}" != "'" ]; do
+              [ "${s:end:1}" != "\\" ] || end=$((end + 1))
+              end=$((end + 1))
+            done
+            if [ "$quoted" -eq 0 ] && [ "$end" -lt "$n" ]; then
+              span="${s:i:end-i+1}"
+              case "$span" in
+                *"\\'"?*) out="$out\${_}"; found=0 ;;
+                *) out="$out$span" ;;
+              esac
+              i=$((end + 1))
+              continue
+            fi ;;
+        esac
+        if [ -n "$close" ] && expansion_end "$s" $((i + 2)) "$close" "$quoted" "$reading"; then
+          span="${s:i:EXPANSION_END-i}"
+          case "$span" in
+            *[\"\'\;\&\|[:space:]]*) out="$out\${_}"; found=0 ;;
+            *) out="$out$span" ;;
+          esac
+          i="$EXPANSION_END"
+          continue
+        fi ;;
+    esac
+    out="$out$c"
+    i=$((i + 1))
+  done
+  MASKED_TEXT="$out"
+  return "$found"
+}
+
 MAX_COMMAND_CHARS=6000
 
+# The plain read list: the one exception to rule G. A search pattern or a jq
+# filter often holds a | inside quotes beside text that reads as a removal word
+# (rm, or a brace list such as {number,name}). A command whose whole text is one
+# plain read from this exact list gets no opinion instead of hidden_separator,
+# never an allow:
+#   grep
+#   git [-C DIR] grep, git [-C DIR] log
+#   gh pr view, gh pr list, gh run view, gh run list, gh release view, each
+#   with --json
+#   gh api with exactly one repos/ endpoint
+# plain_read_command certifies it: read_plain_words must read the whole text as
+# the words of one simple command, and those words must match one entry. Every
+# table below names what is accepted. A byte, an option or a value that is not
+# named is not certified, and the command denies as before. Only the command's
+# text is read: no file, environment, git setting, PATH or working folder.
+#
+# read_plain_words sets PLAIN_WORDS to the decoded words and PLAIN_KINDS to bare
+# or quoted (any part of the word was quoted). It has its own small grammar,
+# in which bash and zsh split a text into the same words, and it takes nothing
+# from the segmenter's quote state. Every byte is 0x20 to 0x7E, and words are
+# separated by spaces:
+#   unquoted  A-Z a-z 0-9 _ . / , : @ % + - and = (= only after another
+#             character of the word); any other byte is refused
+#   '...'     every byte
+#   "..."     every byte but $, ` and !; a backslash before ", \ or $ gives that
+#             character, before ` or ! it is refused, and before anything else
+#             both characters stay
+PLAIN_WORDS=()
+PLAIN_KINDS=()
+read_plain_words() { # TEXT
+  local text="$1" length i=0 ch next word="" kind="" quote=""
+  PLAIN_WORDS=()
+  PLAIN_KINDS=()
+  length=${#text}
+  [ "$length" -ge 1 ] && [ "$length" -le "$MAX_COMMAND_CHARS" ] || return 1
+  case "$text" in *[!\ -~]*) return 1 ;; esac
+  # kind is empty between words.
+  while [ "$i" -lt "$length" ]; do
+    ch="${text:$i:1}"
+    i=$((i + 1))
+    case "$quote" in
+      single)
+        if [ "$ch" = "'" ]; then quote=""; else word="$word$ch"; fi
+        continue
+        ;;
+      double)
+        case "$ch" in
+          '"') quote="" ;;
+          '$'|'`'|'!') return 1 ;;
+          "\\")
+            next="${text:$i:1}"
+            i=$((i + 1))
+            case "$next" in
+              '"'|"\\"|'$') word="$word$next" ;;
+              ''|'`'|'!') return 1 ;;
+              *) word="$word$ch$next" ;;
+            esac
+            ;;
+          *) word="$word$ch" ;;
+        esac
+        continue
+        ;;
+    esac
+    case "$ch" in
+      ' ')
+        if [ -n "$kind" ]; then
+          PLAIN_WORDS[${#PLAIN_WORDS[@]}]="$word"
+          PLAIN_KINDS[${#PLAIN_KINDS[@]}]="$kind"
+          word=""
+          kind=""
+        fi
+        ;;
+      "'") quote=single; kind=quoted ;;
+      '"') quote=double; kind=quoted ;;
+      '=') [ -n "$word" ] || return 1; word="$word$ch" ;;
+      [A-Za-z0-9_./,:@%+-]) word="$word$ch"; kind="${kind:-bare}" ;;
+      *) return 1 ;;
+    esac
+  done
+  [ -z "$quote" ] || return 1
+  if [ -n "$kind" ]; then
+    PLAIN_WORDS[${#PLAIN_WORDS[@]}]="$word"
+    PLAIN_KINDS[${#PLAIN_KINDS[@]}]="$kind"
+  fi
+  [ "${#PLAIN_WORDS[@]}" -ge 1 ]
+}
+
+# True when word INDEX is NAME and wholly unquoted.
+plain_bare_word_is() { # INDEX NAME
+  [ "$1" -lt "${#PLAIN_WORDS[@]}" ] || return 1
+  [ "${PLAIN_KINDS[$1]}" = bare ] && [ "${PLAIN_WORDS[$1]}" = "$2" ]
+}
+
+# True when word INDEX exists and can be an option's separate value.
+plain_value_at() { # INDEX
+  [ "$1" -lt "${#PLAIN_WORDS[@]}" ] || return 1
+  case "${PLAIN_WORDS[$1]}" in -*) return 1 ;; esac
+}
+
+# True for one to six digits.
+plain_number() { # TEXT
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 6 ]
+}
+
+plain_number_at() { # INDEX
+  plain_value_at "$1" && plain_number "${PLAIN_WORDS[$1]}"
+}
+
+# The words of grep and git grep from START on. LETTERS are the options with no
+# value, alone or in a bundle. e, A, B, C and m take a value and may end a
+# bundle: e takes the next word, the others the next word or the digits right
+# after the letter. FILTERS is 1 where --include=, --exclude= and --exclude-dir=
+# are accepted. After -- every word is an operand.
+plain_search_words() { # START LETTERS FILTERS
+  local i="$1" letters="$2" filters="$3" word rest
+  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$i]}"
+    i=$((i + 1))
+    case "$word" in
+      --) return 0 ;;
+      --include=*|--exclude=*|--exclude-dir=*) [ "$filters" -eq 1 ] || return 1 ;;
+      -|--*) return 1 ;;
+      -*)
+        rest="${word#-}"
+        while [ -n "$rest" ]; do
+          case "$rest" in
+            e) plain_value_at "$i" || return 1; i=$((i + 1)); break ;;
+            [ABCm]) plain_number_at "$i" || return 1; i=$((i + 1)); break ;;
+            [ABCm]*) plain_number "${rest#?}" || return 1; break ;;
+          esac
+          case "$letters" in *"${rest:0:1}"*) ;; *) return 1 ;; esac
+          rest="${rest#?}"
+        done
+        ;;
+    esac
+  done
+}
+
+# The words of git log from START on. PLAIN_FORMAT_RE lists every placeholder a
+# format may hold; any other % is refused.
+PLAIN_FORMAT_RE='^(format:|tformat:)?([^%]|%[HhTtPpsbBfdDSn%]|%[ac][nNeEdDrtiIsh]|%x[0-9A-Fa-f]{2}|%C\([a-z ]+\))*$'
+plain_log_words() { # START
+  local i="$1" word
+  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$i]}"
+    i=$((i + 1))
+    case "$word" in
+      --) return 0 ;;
+      --oneline|--no-merges|--merges|--first-parent|--reverse|--all|-i|-E|-F) ;;
+      -n|--max-count) plain_number_at "$i" || return 1; i=$((i + 1)) ;;
+      --max-count=*) plain_number "${word#*=}" || return 1 ;;
+      --format=*|--pretty=*) [[ "${word#*=}" =~ $PLAIN_FORMAT_RE ]] || return 1 ;;
+      --date=*|--since=*|--until=*|--author=*|--grep=*) ;;
+      -*) plain_number "${word#-}" || return 1 ;;
+    esac
+  done
+}
+
+# The words of one gh entry from START on. A long option takes its value after =
+# or as the next word, a short one only as the next word.
+PLAIN_REPO_RE='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+PLAIN_ENDPOINT_RE='^/?repos/[A-Za-z0-9_.{}/:-]+(\?[A-Za-z0-9_.=&%/:+-]*)?$'
+plain_gh_words() { # START ENTRY
+  local i="$1" entry="$2" word name value takes json=0 endpoints=0
+  while [ "$i" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$i]}"
+    i=$((i + 1))
+    case "$word" in
+      --*) name="${word%%=*}" ;;
+      -*) name="$word" ;;
+      *)
+        if [ "$entry" = api ]; then
+          [[ "$word" =~ $PLAIN_ENDPOINT_RE ]] || return 1
+          case "${word%%\?*}/" in */../*) return 1 ;; esac
+          endpoints=$((endpoints + 1))
+        else
+          case "$word" in *://*) return 1 ;; esac
+        fi
+        continue
+        ;;
+    esac
+    takes=""
+    case "$name" in
+      --jq|-q) takes=text ;;
+      --paginate|--slurp) [ "$entry" != api ] || takes=nothing ;;
+      --json) [ "$entry" = api ] || { takes=text; json=1; } ;;
+      --repo|-R) [ "$entry" = api ] || takes=repo ;;
+      --limit|-L) case "$entry" in 'pr list'|'run list') takes=number ;; esac ;;
+      --state|--author|--app|--base|--head|--label|--search) [ "$entry" != 'pr list' ] || takes=text ;;
+      --attempt) [ "$entry" != 'run view' ] || takes=number ;;
+      --job) [ "$entry" != 'run view' ] || takes=text ;;
+      --branch|--commit|--event|--status|--workflow|--created) [ "$entry" != 'run list' ] || takes=text ;;
+    esac
+    [ -n "$takes" ] || return 1
+    if [ "$takes" = nothing ]; then
+      [ "$word" = "$name" ] || return 1
+      continue
+    fi
+    if [ "$word" = "$name" ]; then
+      plain_value_at "$i" || return 1
+      value="${PLAIN_WORDS[$i]}"
+      i=$((i + 1))
+    else
+      value="${word#*=}"
+    fi
+    case "$takes" in
+      text) ;;
+      number) plain_number "$value" || return 1 ;;
+      repo) [[ "$value" =~ $PLAIN_REPO_RE ]] || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  if [ "$entry" = api ]; then
+    [ "$endpoints" -eq 1 ]
+  else
+    [ "$json" -eq 1 ]
+  fi
+}
+
+# Sets PLAIN_READ to 1 only when TEXT is certified; anything else leaves 0. The
+# command and subcommand words must be wholly unquoted.
+PLAIN_READ=0
+plain_read_command() { # TEXT
+  local at=1
+  PLAIN_READ=0
+  # Other checks switch nocasematch on; here -O and -o are different options.
+  shopt -u nocasematch
+  read_plain_words "$1" || return 1
+  if plain_bare_word_is 0 grep; then
+    plain_search_words 1 EFGPacnHhiIlLorRsqvwx 1 || return 1
+  elif plain_bare_word_is 0 git; then
+    if [ "${#PLAIN_WORDS[@]}" -gt 1 ] && [ "${PLAIN_WORDS[1]}" = -C ]; then
+      plain_value_at 2 || return 1
+      at=3
+    fi
+    if plain_bare_word_is "$at" grep; then
+      plain_search_words $((at + 1)) EFGPacnHhiIlLorwvqz 0 || return 1
+    elif plain_bare_word_is "$at" log; then
+      plain_log_words $((at + 1)) || return 1
+    else
+      return 1
+    fi
+  elif plain_bare_word_is 0 gh; then
+    if plain_bare_word_is 1 api; then
+      plain_gh_words 2 api || return 1
+    elif plain_bare_word_is 1 pr && plain_bare_word_is 2 view; then
+      plain_gh_words 3 'pr view' || return 1
+    elif plain_bare_word_is 1 pr && plain_bare_word_is 2 list; then
+      plain_gh_words 3 'pr list' || return 1
+    elif plain_bare_word_is 1 run && plain_bare_word_is 2 view; then
+      plain_gh_words 3 'run view' || return 1
+    elif plain_bare_word_is 1 run && plain_bare_word_is 2 list; then
+      plain_gh_words 3 'run list' || return 1
+    elif plain_bare_word_is 1 release && plain_bare_word_is 2 view; then
+      plain_gh_words 3 'release view' || return 1
+    else
+      return 1
+    fi
+  else
+    return 1
+  fi
+  PLAIN_READ=1
+}
+
+# The guard log's chain_read, on hidden_separator lines only: yes when the
+# command is a chain of plain reads, else no. It is computed after the denial is
+# printed and only the log writer reads it; nothing that decides calls these
+# functions. The grammar:
+#   a chain is one element, then any number of a connector and an element, with
+#   only spaces around the connector; a connector is an unquoted |, && or ;
+#   an element is one entry of the plain read list, or
+#     head  with -n NUM, -c NUM, -NUM
+#     tail  with the same and -n +NUM
+#     wc    with -l, -w, -c, -m, alone or in a bundle
+#   and any number of files, none after a |. The options stand before the
+#   files, wholly unquoted, each at most once; NUM is one to six digits.
+# Anything else is no. A yes judges the text only: it is not a verdict, and it
+# does not say that the command is safe. Past either limit, or on any fault,
+# nothing is printed and the line is written without the key.
+CHAIN_MAX_CHARS=4096
+CHAIN_LATEST_SECOND=5
+
+# Prints yes or no for GUARD_LOG_INPUT's command, less its trailing newlines.
+# guard_log_append runs it only in a command substitution.
+chain_read_verdict() {
+  local command
+  [ "$SECONDS" -lt "$CHAIN_LATEST_SECOND" ] || return 1
+  command="$(printf '%s' "$GUARD_LOG_INPUT" | HOME=/dev/null "$JQ_BIN" -j '.command')" || return 1
+  [ -n "$command" ] && [ "${#command}" -le "$CHAIN_MAX_CHARS" ] || return 1
+  if chain_read_command "$command"; then printf yes; else printf no; fi
+}
+
+# True when TEXT is a chain. Only quotes are tracked here. Each piece is read
+# again from its start by read_plain_words, so a cut in the wrong place leaves
+# an open quote or an empty piece, which is no element.
+chain_read_command() { # TEXT
+  local text="$1" length="${#1}" at=0 start=0 open="" piped=0 ch
+  while [ "$at" -lt "$length" ]; do
+    ch="${text:$at:1}"
+    case "$open" in
+      '')
+        case "$ch" in
+          \'|\") open="$ch" ;;
+          '|'|'&'|';')
+            [ "$ch" != '&' ] || [ "${text:$((at + 1)):1}" = '&' ] || return 1
+            chain_element "${text:$start:$((at - start))}" "$piped" || return 1
+            piped=0
+            [ "$ch" != '|' ] || piped=1
+            [ "$ch" != '&' ] || at=$((at + 1))
+            start=$((at + 1))
+            ;;
+        esac
+        ;;
+      "$ch") open="" ;;
+      \") [ "$ch" != \\ ] || at=$((at + 1)) ;;
+    esac
+    at=$((at + 1))
+  done
+  chain_element "${text:$start}" "$piped"
+}
+
+# True when TEXT is one element. PIPED is 1 after a |.
+chain_element() { # TEXT PIPED
+  plain_read_command "$1" && return 0
+  read_plain_words "$1" || return 1
+  # Not on the plain read list: the three commands of a chain only.
+  if plain_bare_word_is 0 head; then
+    chain_count_words head "$2"
+  elif plain_bare_word_is 0 tail; then
+    chain_count_words tail "$2"
+  elif plain_bare_word_is 0 wc; then
+    chain_wc_words "$2"
+  else
+    return 1
+  fi
+}
+
+# The words of head or tail. A leading + is an option to some tails.
+chain_count_words() { # NAME PIPED
+  local at=1 seen="" word option value
+  while [ "$at" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$at]}"
+    case "$word" in [-+]*) ;; *) break ;; esac
+    [ "${PLAIN_KINDS[$at]}" = bare ] || return 1
+    case "$word" in
+      -n|-c)
+        option="$word"
+        at=$((at + 1))
+        [ "$at" -lt "${#PLAIN_WORDS[@]}" ] && [ "${PLAIN_KINDS[$at]}" = bare ] || return 1
+        value="${PLAIN_WORDS[$at]}"
+        [ "$1$option" != tail-n ] || value="${value#+}"
+        ;;
+      *) option=-NUM; value="${word#-}" ;;
+    esac
+    plain_number "$value" || return 1
+    case "$seen" in *"$option"*) return 1 ;; esac
+    seen="$seen$option"
+    at=$((at + 1))
+  done
+  chain_files "$at" "$2"
+}
+
+# The words of wc. left holds the letters not used yet.
+chain_wc_words() { # PIPED
+  local at=1 left=lwcm word rest
+  while [ "$at" -lt "${#PLAIN_WORDS[@]}" ]; do
+    word="${PLAIN_WORDS[$at]}"
+    case "$word" in -*) ;; *) break ;; esac
+    [ "${PLAIN_KINDS[$at]}" = bare ] && [ "$word" != - ] || return 1
+    rest="${word#-}"
+    while [ -n "$rest" ]; do
+      case "$left" in *"${rest:0:1}"*) left="${left/${rest:0:1}/}" ;; *) return 1 ;; esac
+      rest="${rest#?}"
+    done
+    at=$((at + 1))
+  done
+  chain_files "$at" "$1"
+}
+
+# True when every word from START on is a file, and there is none after a |.
+chain_files() { # START PIPED
+  local at="$1"
+  [ "$2" -eq 0 ] || [ "$at" -ge "${#PLAIN_WORDS[@]}" ] || return 1
+  while [ "$at" -lt "${#PLAIN_WORDS[@]}" ]; do
+    plain_value_at "$at" || return 1
+    at=$((at + 1))
+  done
+}
+
 run_policy() {
-  local normalized command_raw command_len segment raw_segment saw_explicit=0 saw_worktree=0 saw_rm=0 saw_temp_only=0 all_accepted=1 command_has_rm=0 index detect_segment stripped segment_index hidden_separator
-  local rm_segments=()
-  local -a judged
+  local normalized command_raw command_len accepted=0 reading judged_text
   [ "$ARG_ERROR" -eq 0 ] || policy_deny invalid_configuration
   # The engine tier: jq, wc and tr, from the trusted roots.
   check_tools "${ENGINE_TOOLS[@]}" || policy_deny_dependency
@@ -4670,9 +5600,31 @@ run_policy() {
     deny_unsafe_redirections
     policy_no_opinion
   fi
+  # The command as it stands, then with its expansions read whole. Every
+  # reading can deny (policy_deny exits); the first alone names a verdict that
+  # is not a deny, so a further reading only ever adds denials.
+  judge_reading "$command_raw" && accepted=1
+  judged_text="$command_raw"
+  for reading in bash zsh; do
+    mask_expansions "$command_raw" "$reading" || continue
+    [ "$MASKED_TEXT" != "$judged_text" ] || continue
+    judged_text="$MASKED_TEXT"
+    judge_reading "$judged_text" || :
+  done
+  [ "$accepted" -eq 1 ] || policy_no_opinion
+  policy_accepted
+}
+
+# Judges one reading of a command that holds a removal word. Denies by exiting;
+# returns 0 when every segment is an accepted removal and 1 when the reading
+# calls for no opinion.
+judge_reading() { # TEXT
+  local text="$1" segment raw_segment saw_explicit=0 saw_worktree=0 saw_rm=0 saw_temp_only=0 all_accepted=1 command_has_rm=0 index detect_segment stripped segment_index hidden_separator
+  local rm_segments=()
+  local -a judged
   # A removal word beside any code-carrying construct denies, without the
   # guard reading inside the construct.
-  if find_carrier "$command_raw"; then
+  if find_carrier "$text"; then
     policy_deny "removal_beside_$CARRIER_CLASS"
   fi
 
@@ -4680,7 +5632,7 @@ run_policy() {
   # plain command. Only explicit rm and git worktree remove segments are in
   # scope; find -delete, rsync --delete and git clean remain outside this
   # policy's charter.
-  split_command_segments "$command_raw"
+  split_command_segments "$text"
   # Judging splits other text, so the top-level split's rule G flag is kept
   # here.
   hidden_separator="$HIDDEN_SEPARATOR"
@@ -4745,7 +5697,7 @@ run_policy() {
     [ -n "$segment" ] || { all_accepted=0; continue; }
     raw_segment="$segment"
     CLEANUP_COMMAND_IS_WHOLE=0
-    if [ "${#judged[@]}" -eq 1 ] && [ "$command_raw" = "$raw_segment" ]; then
+    if [ "${#judged[@]}" -eq 1 ] && [ "$text" = "$raw_segment" ]; then
       CLEANUP_COMMAND_IS_WHOLE=1
     fi
     # A segment holding a removal word whose words cannot be read denies.
@@ -4798,18 +5750,24 @@ run_policy() {
   # Main denies a removal accepted solely by the temp-root rule. Keep that
   # denial if any other segment prevents the whole command from being allowed.
   if [ "$saw_temp_only" -eq 1 ] && { [ "$all_accepted" -eq 0 ] || [ "$saw_rm" -eq 1 ]; }; then
+    name_failed_check not_whole_command
     policy_deny unsafe_worktree_remove
   fi
   # Rule G (G2): a removal word, and a ; & | or newline that the top-level
   # split consumed other than as a delimiter (split_command_segments): bash
   # may end a command there that the guard did not judge, so deny. unsafe_rm
-  # and the path_repointing_ codes keep precedence where they fire first.
-  [ "$hidden_separator" -eq 0 ] || policy_deny hidden_separator
-  [ "$saw_explicit" -eq 1 ] || policy_no_opinion
-  [ "$all_accepted" -eq 1 ] || policy_no_opinion
+  # and the path_repointing_ codes keep precedence where they fire first. The
+  # one exception is a command plain_read_command certifies as one plain read,
+  # with no removal judged in it; every check above has already run on it.
+  if [ "$hidden_separator" -ne 0 ]; then
+    plain_read_command "$text"
+    [ "$saw_explicit" -eq 0 ] && [ "$PLAIN_READ" -eq 1 ] || policy_deny hidden_separator
+  fi
+  [ "$saw_explicit" -eq 1 ] || return 1
+  [ "$all_accepted" -eq 1 ] || return 1
   # A worktree removal can accept only worktree removals, never an rm.
-  [ "$saw_worktree" -eq 0 ] || [ "$saw_rm" -eq 0 ] || policy_no_opinion
-  policy_accepted
+  [ "$saw_worktree" -eq 0 ] || [ "$saw_rm" -eq 0 ] || return 1
+  return 0
 }
 
 # The runner the adapter puts around the engine (core Perl only). The engine
@@ -4912,6 +5870,7 @@ exit 0;
 run_adapter() {
   local normalized response body framing parsed decision reason status timed_out stderr_lines
   local runner_rc=0
+  local detail
   local framing_re='^__GUARD_RUNNER__ status=([0-9]+) timed_out=([01]) stderr_lines=([0-9]+) stderr_other=([0-9]+) nul=([01])$'
   local policy_args=()
   [ "$ARG_ERROR" -eq 0 ] || emit_claude_deny invalid_configuration
@@ -4920,6 +5879,9 @@ run_adapter() {
   check_tools "${ADAPTER_TOOLS[@]}" || emit_claude_deny_dependency
   [ -x "$TIMEOUT_RUNNER" ] && [ ! -d "$TIMEOUT_RUNNER" ] || emit_claude_deny dependency_missing_perl
   [ -f "$POLICY_PATH" ] || emit_claude_deny dependency_missing_engine
+  # Two output lines: the session id, only for the guard log, then the
+  # normalized input. An absent session id, or one outside its grammar, is an
+  # empty line and never a fault.
   normalized="$(HOME=/dev/null "$JQ_BIN" -cers '
     select(
       length == 1 and
@@ -4928,8 +5890,12 @@ run_adapter() {
         (.tool_input | type == "object") and
         (.tool_input.command | type == "string" and length > 0 and (test("[\u0000-\u0008\u000b-\u001f\u007f]") | not)) and
         (.cwd | type == "string" and length > 0 and (test("[\u0000-\u0008\u000b-\u001f\u007f]") | not)))
-    ) | .[0] | {cwd:.cwd,command:.tool_input.command}
+    ) | .[0]
+    | ((.session_id | select(type == "string" and test("\\A[A-Za-z0-9._-]{1,64}\\z")))? // ""),
+      {cwd:.cwd,command:.tool_input.command}
   ' 2>/dev/null)" || emit_claude_deny adapter_input_invalid
+  GUARD_LOG_SESSION="${normalized%%$'\n'*}"
+  normalized="${normalized#*$'\n'}"
   [ -n "$normalized" ] || emit_claude_deny adapter_input_invalid
   GUARD_LOG_INPUT="$normalized"
   policy_args=(--policy)
@@ -4957,18 +5923,27 @@ run_adapter() {
   case "$body" in ''|*$'\n'*) emit_claude_deny engine_output_invalid ;; esac
   # Exactly two decisions are read: deny, and no_opinion with the reason
   # not_explicit_operation or accepted. Anything else, an allow included, is
-  # invalid output and denies.
+  # invalid output and denies. Only a deny for unsafe_worktree_remove may hold
+  # a third key, detail, naming the failed check; no other key is read.
   parsed="$(printf '%s' "$body" | HOME=/dev/null "$JQ_BIN" -ers '
     select(
       length == 1 and
-      (.[0] | type == "object" and keys == ["decision","reason"] and
+      (.[0] | type == "object" and
         (.decision == "deny" or .decision == "no_opinion") and
-        (.reason | type == "string" and test("^[a-z_]+$")))
-    ) | .[0] | [.decision,.reason] | @tsv
+        (.reason | type == "string" and test("^[a-z_]+$")) and
+        (keys == ["decision","reason"] or
+          (.decision == "deny" and .reason == "unsafe_worktree_remove" and
+            keys == ["decision","detail","reason"] and
+            (.detail | type == "string" and test("\\A[a-z_]+\\z")))))
+    ) | .[0] | [.decision,.reason,(.detail // "")] | @tsv
   ' 2>/dev/null)" || emit_claude_deny engine_output_invalid
   [ -n "$parsed" ] || emit_claude_deny engine_output_invalid
   decision="${parsed%%$'\t'*}"
-  reason="${parsed#*$'\t'}"
+  parsed="${parsed#*$'\t'}"
+  reason="${parsed%%$'\t'*}"
+  detail="${parsed#*$'\t'}"
+  # A name outside the closed list is invalid output, like any other.
+  [ -z "$detail" ] || check_sentence "$detail" || emit_claude_deny engine_output_invalid
   case "$decision/$reason" in
     no_opinion/accepted)
       [ "$stderr_lines" = 0 ] || emit_claude_deny engine_stderr_on_accept
@@ -4980,7 +5955,7 @@ run_adapter() {
       VERDICT_STARTED=1
       VERDICT_DONE=1
       exit 0 ;;
-    deny/*) emit_claude_deny "$reason" ;;
+    deny/*) emit_claude_deny "$reason" "$detail" ;;
   esac
   emit_claude_deny engine_output_invalid
 }

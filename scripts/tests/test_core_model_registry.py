@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT / "skills" / "_lib"
 MODEL_WINDOWS = LIB / "model-windows.tsv"
@@ -62,6 +64,12 @@ def test_shipped_windows_give_fable_52_a_million_token_window():
     assert rows[FABLE_52] == FABLE_52_WINDOW, (
         "%s window is %s, not %s" % (FABLE_52, rows[FABLE_52], FABLE_52_WINDOW)
     )
+
+
+@pytest.mark.parametrize("model_id", ["claude-opus-5-6", "claude-sonnet-5-6"])
+def test_shipped_windows_give_56_models_a_million_token_window(model_id):
+    window = _model_rows().get(model_id)
+    assert window == 1000000, f"{model_id} window is {window}, not 1000000"
 
 
 def test_shipped_windows_give_sonnet_55_a_million_token_window():

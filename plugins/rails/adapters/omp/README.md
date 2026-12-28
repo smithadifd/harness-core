@@ -76,6 +76,32 @@ The hook path goes back to the default above. A review or blind lane then
 refuses `lane_launch_review_guard_missing` unless a regular file is there, and
 passes that file if one is.
 
+## Pinned two-file install
+
+For a standalone copy, resolve a trusted harness-core release to its full
+commit ID (`<provider-commit>`). Pin that ID and both rows of the
+[install manifest](PROVENANCE.md#install-manifest) from the same commit.
+Use a fresh directory under a root you control:
+
+```text
+<root>/<provider-commit>/plugins/rails/
+  hooks/destructive-command-guard.sh             0755
+  adapters/omp/destructive-command-guard.mjs     0644
+```
+
+Copy the two blobs from that commit at their repository-relative paths.
+Set the installed modes explicitly: Git stores both files as 100644.
+Before importing the module, verify both regular files, their modes and
+their SHA-256 values against the pin. Reject the entire install on any
+difference. If interrupted, start in a fresh directory; do not update a
+live pair in place or allow concurrent writers.
+
+Copying does not activate the guard. Import alone does not check the shell
+file: the first guarded Bash call resolves it relative to the module.
+The adapter checks the shell digest, not its execute bit or the module's
+own digest. `test_omp_guard_install_layout.py` checks the installed pair
+and exercises that lookup from outside the install.
+
 ## Contract
 
 The default export registers a `tool_call` callback. Only exact lowercase
@@ -98,8 +124,9 @@ Missing or unreadable files block `dependency_missing`; nonregular entries and
 digest mismatches block `dependency_incompatible`. There is no alternate engine,
 configuration override, home lookup or PATH fallback. Keep the rails layout.
 
-The adapter invokes `/bin/bash --noprofile --norc -p` with the non-executable
-policy and `--policy`. Inherited environment is preserved, including registry
+The adapter invokes `/bin/bash --noprofile --norc -p` with the
+policy and `--policy`; it does not require the execute bit. Inherited
+environment is preserved, including registry
 and repository selectors. The stdin object contains exactly `command` and
 physical judged `cwd`; the child starts in the physical process directory.
 Reviewed command text is never executed by the adapter.
@@ -109,9 +136,13 @@ Reviewed command text is never executed by the adapter.
 Engine stdout is one ASCII object line, optionally followed by one LF, with
 horizontal whitespace permitted around punctuation. Exactly two literal,
 unescaped keys, `decision` and `reason`, occur once each, in either order.
-Values are unescaped; reasons match `[a-z_]{1,64}`. Extra keys, duplicate keys,
-multiple values, multiline output, CR, NUL, escapes, unknown decisions and
-missing fields block `engine_output_invalid`.
+Values are unescaped; reasons match `[a-z_]{1,64}`. One longer form is read: a
+`deny` for `unsafe_worktree_remove` may add `detail`, the name of the check
+that refused the removal, from the closed list in the module's `CHECKS` table.
+Its keys stand in the policy's own order: `decision`, `reason`, `detail`. An
+unknown name, a `detail` on any other verdict, any other key (a `path`
+included), duplicate keys, multiple values, multiline output, CR, NUL, escapes,
+unknown decisions and missing fields block `engine_output_invalid`.
 
 | Engine result | Callback |
 |---|---|
@@ -120,10 +151,12 @@ missing fields block `engine_output_invalid`.
 | `no_opinion/accepted`, any stderr | block `engine_stderr_on_accept` |
 | `no_opinion/not_explicit_operation`, any stderr | block `engine_failed` |
 | `deny` with a valid reason | block with that code; bounded stderr is not echoed |
+| `deny/unsafe_worktree_remove` with a valid `detail` | block with that code, its hint, then `Refused by check <name>: <sentence>.` |
 | `allow`, unknown reason pairing or malformed framing | block `engine_output_invalid` |
 
 A block is exactly `{block:true,reason:<fixed template with validated code and
-fixed hint>}`. Unknown valid denial codes receive a generic hint. No command,
+fixed hint>}`, with the failed check's fixed sentence after the hint when the
+policy named one. Unknown valid denial codes receive a generic hint. No command,
 ID, cwd, stderr, caught message or stack is included in the outward reason.
 `undefined` means no objection, not permission or proof that another guard ran.
 The adapter never returns explicit allow or `block:false`.
@@ -140,14 +173,35 @@ cannot settle or append twice.
 
 ## Logging and residuals
 
-- **Logging:** attended denials only, with an existing absolute `SEAT_SCRATCH`
-  directory; `CLAUDE_SEAT_UNATTENDED=1` disables appends. No home fallback or raw
-  capture. `guard.log` records exactly timestamp, deny event, code, class and
-  cwd. Cwd is identifying local write authority. Absolute Perl runs with an
+- **Logging:** attended denials only, never raw capture;
+  `CLAUDE_SEAT_UNATTENDED=1` disables appends. With `SEAT_SCRATCH` an existing
+  absolute directory, `guard.log` there records exactly timestamp, deny event,
+  code, class, cwd and word, in that order. Otherwise the default log,
+  `harness-rails/guard-denials.jsonl` below an absolute `XDG_STATE_HOME`, else
+  below `.local/state` in an absolute `HOME`, records exactly timestamp, code,
+  word and session; `RAILS_GUARD_LOG` set to exactly `off` disables it. In
+  either log, a refused worktree removal whose failed check the policy named
+  adds that name as a last field, `detail`. The shell adapter's
+  `hidden_separator` lines may also end with `chain_read`, `yes` or `no`; this
+  adapter never computes it, so its lines never hold that field. The
+  session is always empty here: an OMP tool call names none. The default log's
+  writer is the shell adapter's own program, with its checks (a private folder
+  and file owned by the effective uid, one link, no symlink at either), its
+  1 MiB limit with one older file, and its lock; it reads the environment at
+  each append. The word is the basename of the command's first
+  complete unquoted literal word (`[A-Za-z0-9_./+-]` ended by a space, tab,
+  LF, `;`, `&` or `|`, read from at most the first 4096 characters), 1–128
+  characters starting with `[A-Za-z0-9_]`, or `<unrecorded>` for anything else:
+  a quoted, escaped, assigned, redirected or reserved head, a non-ASCII or
+  other character, or a block before the command is read. It is the outer
+  word, never a later argument: `env A=x rm` records `env`. The word comes from
+  the one command snapshot the policy judges; the writer refuses any other
+  value. Older records in `guard.log` may lack the field. Cwd is identifying
+  local write authority. Absolute Perl runs with an
   empty environment, no-follow/nonblocking regular-file open and new-file
   mode 0600. After opening, the descriptor must have exactly one link and be
-  owned by the effective uid; otherwise no append occurs. Existing modes
-  persist. Internal 0.45/0.5-second bounds and a 500-ms caller/group bound limit
+  owned by the effective uid; otherwise no append occurs. Existing modes of
+  `guard.log` persist. Internal 0.45/0.5-second bounds and a 500-ms caller/group bound limit
   the writer. Writer faults never change a denial; parent symlinks and
   filesystem races remain.
 - **Cleanup:** only the existing public policy decides. Removed merged/pushed
@@ -164,7 +218,7 @@ cannot settle or append twice.
   wrappers, other deleters and independent eval tools remain outside coverage.
   This is not historical source-policy parity.
 - **Races/bounds:** cwd and payload can change after checks. The engine digest
-  check at adapter line 198 precedes Bash reopening its pathname at line 246;
+  check at adapter line 340 precedes Bash reopening its pathname at line 400;
   a replacement between hash and run can execute unchecked bytes. No fd-bound
   engine execution or control over OMP's eventual spawn is provided. New
   sessions/groups can escape group kills; the policy has a separate cleanup

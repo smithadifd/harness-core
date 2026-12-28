@@ -16,6 +16,7 @@ Working agreements for every Claude Code session on this machine and every agent
 - A test counts once it has been seen red under a targeted mutation (production made wrong at the line the test guards) and green after the restore. Running the suite is not enough. Docs-only changes are exempt.
 - Reproduce a CI-only failure locally before reasoning about it.
 - A handed-down diagnosis is a claim: re-read the file and line before it drives a decision.
+- Never list environment variables by name or by value. To check one variable, test whether it is set and print only yes or no.
 
 ## Merge
 
@@ -23,12 +24,13 @@ Working agreements for every Claude Code session on this machine and every agent
 - CI is green on the final head, on a run created after the pull request was marked ready. Read each job's conclusion (`gh run view --json jobs`): a skipped job shows green. Every gating job's conclusion must be success; a skipped, cancelled or neutral gating job does not count as green.
 - Pin the merge to the reviewed head (`gh pr merge --match-head-commit <sha>`), so a commit pushed after the review cannot land with it.
 - Ask before anything with live reach, and wait for the answer: deploys, live hooks and wrappers, scheduled jobs, secrets, settings files, and any edit that changes who may approve or merge. This holds even where merging is otherwise granted.
+- Never pull a live checkout as a routine step. Move a checkout that running sessions use only on the operator's word and only after CI passes on main at the target commit. Record the old commit first, then verify the checkout is at the target commit after the move.
 - Never bypass a safety check (`--no-verify`, skipped hooks). Ask before a destructive operation: a force-push, a history rewrite, a hard reset, a dropped table.
-- A guard's deny is final. Never use or offer a way around it: a `!` command at the prompt, a sandbox override, or a settings, permission or allowlist change. Tell the person the guard denied it; running the command themselves is their own call.
+- A guard's deny is final. The same holds for a classifier or permission refusal, even for reads. Never use or offer a way around it: a `!` command at the prompt, a sandbox override, or a settings, permission or allowlist change. Do not try again for the same purpose, whether as a script, reworded, split into steps, with another tool or through another session or subagent. The only exception is one specific command or form that the refusal's own text gives as the way to proceed, and never a `!` command, a sandbox override, or a settings, permission or allowlist change; a command or form it names only to forbid, and general advice to use other tools, are no exception. Evidence gathered for the refused purpose after a refusal, other than through that exception, does not count. Report the refusal to the person and continue with the rest of the work; running the command themselves is their own call. A permission prompt a person can still answer is not a refusal; their no is.
 
 ## Delegated work
 
-- Subagents and background jobs run sandboxed by default. A sandbox block is a signal to the session that delegated the work: it widens the sandbox for that one task, with a one-line reason it records, or takes the step itself. It is never a reason to drop the task.
+- Subagents and background jobs run sandboxed by default. A denial is a refusal whatever layer enforces it, a sandbox included. Only a block that says nothing about permission, such as a path or a network address outside the sandbox's envelope, may be widened, and only by the thread that delegated the work. For such a block, the delegating session widens the sandbox for that one task and records a one-line reason, or takes the step itself. Both options are for that kind of block only, never for a guard, classifier or permission refusal, or for a block that enforces a deny rule or protects a credential. When the delegating session cannot tell which kind a block is, it treats it as a refusal. A block that may be widened is never a reason to drop the task; after any other block, report it and continue with the rest of the work.
 
 ## Command shapes
 

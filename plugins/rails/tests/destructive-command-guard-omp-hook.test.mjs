@@ -50,6 +50,12 @@ function engine(name, body, mode = 0o700) {
   fs.writeFileSync(file, `#!/bin/bash\n${body}\n`, { mode });
   return file;
 }
+// The hook writes the call to an engine's stdin. An engine that exits before
+// reading it can make that write fail with EPIPE, which the hook reports as
+// engine_failed whatever the engine answered. So a stand-in that answers or
+// exits reads its input to the end first; one that hangs or never starts, or
+// that records its input itself, is written with engine() alone.
+const readingEngine = (name, body, mode) => engine(name, `/bin/cat >/dev/null\n${body}`, mode);
 const line = (decision, reason) => `printf '%s\\n' '${JSON.stringify({ decision, reason })}'`;
 const ALLOW = line("allow", "accepted");
 const NO_OPINION = line("no_opinion", "not_explicit_operation");
@@ -163,7 +169,7 @@ await parity("M2 own cwd keeps allow", event("rm -rf ./build", { cwd }), "allow"
 await parity("M2 foreign no_opinion passes", event("printf safe", { cwd: foreign }), "no_opinion");
 await parity("M2 foreign deny stays deny", event("rm -rf .", { cwd: foreign }), "deny", "unsafe_rm");
 // Isolate the allow downgrade even when the colocated policy cannot allow.
-const allowing = callbackFor(engine("allow.sh", ALLOW));
+const allowing = callbackFor(readingEngine("allow.sh", ALLOW));
 await denied(allowing, event("rm -rf ./build", { cwd: foreign }), "cwd_mismatch", "M2 explicit foreign allow is blocked");
 same(await allowing(event("rm -rf ./build", { cwd })), { block: false, reason: "Destructive command guard accepted the literal command." }, "explicit own-cwd allow preserves its text");
 
@@ -218,8 +224,9 @@ const faults = [
   ...["{}", "[]", "null", '{"decision":"allow","reason":"accepted","extra":true}', '{"decision":"ask","reason":"accepted"}', '{"decision":"deny","reason":7}'].map((output) => ["invalid verdict shape", `printf '%s' '${output}'`, 0o700, 1000, "engine_output_invalid"]),
 ];
 await denied(callbackFor(path.join(root, "missing.sh")), event(), "dependency_missing", "missing policy fails closed");
-for (const [index, [label, body, mode, timeout, code]] of faults.entries()) await denied(callbackFor(engine(`fault-${index}.sh`, body, mode), timeout), event("rm -rf ./build"), code, `${label} fails closed`);
-for (const [label, warnings] of [["F6 prefixed retry warnings", `${WARN}\nprintf '%s\\n' 'fork: retry: Resource temporarily unavailable' '/bin/bash: line 3: fork: retry: Resource temporarily unavailable' >&2\nprintf '%s' 'bash: fork: retry: no newline' >&2`], ["F19 unterminated retry", "printf '%s' 'bash: fork: retry: no newline' >&2"]]) same(await callbackFor(engine(`${label.split(" ")[0]}.sh`, `${warnings}\n${NO_OPINION}`))(event("cat file")), undefined, `${label} leaves no_opinion runnable`);
+const neverReads = ["non-executable", "F4 timeout"];
+for (const [index, [label, body, mode, timeout, code]] of faults.entries()) await denied(callbackFor((neverReads.includes(label) ? engine : readingEngine)(`fault-${index}.sh`, body, mode), timeout), event("rm -rf ./build"), code, `${label} fails closed`);
+for (const [label, warnings] of [["F6 prefixed retry warnings", `${WARN}\nprintf '%s\\n' 'fork: retry: Resource temporarily unavailable' '/bin/bash: line 3: fork: retry: Resource temporarily unavailable' >&2\nprintf '%s' 'bash: fork: retry: no newline' >&2`], ["F19 unterminated retry", "printf '%s' 'bash: fork: retry: no newline' >&2"]]) same(await callbackFor(readingEngine(`${label.split(" ")[0]}.sh`, `${warnings}\n${NO_OPINION}`))(event("cat file")), undefined, `${label} leaves no_opinion runnable`);
 // A real policy check fault, using only a scratch policy copy.
 fs.mkdirSync(path.join(worktree, "redir")); fs.symlinkSync(outside, path.join(worktree, "redir/escape")); fs.writeFileSync(path.join(outside, "file"), "existing");
 const policyText = fs.readFileSync(path.join(hooks, "destructive-command-guard.sh"), "utf8");
@@ -275,7 +282,25 @@ const codes = new Set(["some_future_code"]);
 for (const match of policyText.matchAll(/policy_deny ([a-z_]+)/g)) codes.add(match[1]);
 for (const match of policyText.matchAll(/REPOINT_CLASS="?([a-z_]+)"?/g)) codes.add(`path_repointing_${match[1]}`);
 for (const match of policyText.matchAll(/LANE_REGISTRY_FAILURE=([a-z_]+)/g)) codes.add(match[1]);
-for (const code of codes) await denied(callbackFor(engine(`code-${code}.sh`, line("deny", code))), event(), code, `F8 denial code ${code} crosses callback`);
+for (const code of codes) await denied(callbackFor(readingEngine(`code-${code}.sh`, line("deny", code))), event(), code, `F8 denial code ${code} crosses callback`);
+// A refused worktree removal may name its failed check; any near miss of that
+// shape is invalid engine output.
+const raw = (value) => `printf '%s\\n' '${typeof value === "string" ? value : JSON.stringify(value)}'`;
+const refusedRemoval = (rest) => ({ decision: "deny", reason: "unsafe_worktree_remove", ...rest });
+for (const [index, [rest, ending]] of [
+  [{ detail: "locked" }, "Refused by check locked: the worktree is locked."],
+  [{ detail: "unnamed" }, "Refused by check unnamed: no single check is named."],
+  [{ detail: "ignored_path" }, "Refused by check ignored_path: an ignored file that is not of a kind the guard counts as rebuildable is present; git status --ignored lists it."],
+].entries()) {
+  const result = await callbackFor(readingEngine(`detail-${index}.sh`, raw(refusedRemoval(rest))))(event());
+  check(result?.block === true && result.reason.includes("(reason=unsafe_worktree_remove): ") && result.reason.endsWith(`. ${ending}`), `detail ${rest.detail} ends the message with its sentence`, JSON.stringify(result));
+}
+for (const [index, value] of [
+  refusedRemoval({ detail: "future_check" }), refusedRemoval({ detail: "" }), refusedRemoval({ detail: "constructor" }), refusedRemoval({ detail: 7 }),
+  refusedRemoval({ detail: "ignored_path", path: "x" }), refusedRemoval({ detail: "locked", path: "x" }), refusedRemoval({ detail: "ignored_path", path: null }),
+  refusedRemoval({ path: "x" }), refusedRemoval({ detail: "locked", extra: 1 }),
+  { decision: "deny", reason: "unsafe_rm", detail: "locked" }, { decision: "allow", reason: "accepted", detail: "unnamed" },
+].entries()) await denied(callbackFor(readingEngine(`detail-bad-${index}.sh`, raw(value))), event(), "engine_output_invalid", `detail near miss ${index} is invalid output`);
 // Composition uses the same first-truthy-block rule as the source suite.
 const gitCallback = instantiate(gitGuardHook)[0].callback;
 for (const input of [{ type: "tool_call", toolName: "read", toolCallId: "read", input: {} }, event('git commit -m "not conventional"')]) {
@@ -291,7 +316,7 @@ for (const callbacks of [[production, gitCallback], [gitCallback, production]]) 
 }
 
 // Guard log callback cases: fresh directories, no live home or settings.
-const denyEngine = engine("deny.sh", line("deny", "unsafe_rm"));
+const denyEngine = readingEngine("deny.sh", line("deny", "unsafe_rm"));
 const malformed = { ...event(), input: {} };
 const token = "private-command-token";
 function dirs(name) {
@@ -300,11 +325,14 @@ function dirs(name) {
   return { scratch, home, log: path.join(scratch, "guard.log"), homeLog: path.join(home, ".local/state/guard/guard.jsonl") };
 }
 const logCallback = (d, extra = {}) => callbackFor(denyEngine, 4000, { env: { SEAT_SCRATCH: d.scratch, HOME: d["home"] }, ...extra });
+// Each expected row is [code, class, cwd, word]; the word defaults to the
+// marker for the malformed input and to rm for the rm commands below.
 function records(file, expected, label) {
   const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   let rows = []; try { rows = text.trim().split("\n").map(JSON.parse); } catch {}
   same(rows.map(({ event, code, class: kind, cwd }) => [event, code, kind, cwd]), expected.map(([code, kind, cwd]) => ["deny", code, kind, cwd]), `${label} records`);
-  check(rows.every((row) => JSON.stringify(Object.keys(row)) === JSON.stringify(["timestamp", "event", "code", "class", "cwd"]) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(row.timestamp)), `${label} record grammar`);
+  same(rows.map(({ word }) => word), expected.map(([code, , , word = code === "adapter_input_invalid" ? "<unrecorded>" : "rm"]) => word), `${label} records: word missing or incorrect in deny record`);
+  check(rows.every((row) => JSON.stringify(Object.keys(row)) === JSON.stringify(["timestamp", "event", "code", "class", "cwd", "word"]) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(row.timestamp)), `${label} record grammar`);
   check(text.endsWith("\n") && !text.includes(token) && !text.includes("rm -rf"), `${label} excludes command text`);
 }
 const scratchCase = dirs("scratch-log"); const scratchCb = logCallback(scratchCase);
@@ -313,18 +341,18 @@ await denied(scratchCb, malformed, "adapter_input_invalid", "scratch log input d
 records(scratchCase.log, [["unsafe_rm", "rm", cwd], ["adapter_input_invalid", "other", ""]], "scratch");
 check(!fs.existsSync(path.join(scratchCase["home"], ".local")), "scratch log leaves HOME untouched");
 const judged = dirs("judged");
-await denied(logCallback(judged), event(token, { cwd: foreign }), "unsafe_rm", "judged engine denial");
-await denied(logCallback(judged, { enginePath: engine("judged-allow.sh", ALLOW) }), event(token, { cwd: foreign }), "cwd_mismatch", "judged allow downgraded");
-await denied(logCallback(judged), event(token, { cwd: "relative" }), "invalid_cwd", "judged grammar denial");
+await denied(logCallback(judged), event(`rm ${token}`, { cwd: foreign }), "unsafe_rm", "judged engine denial");
+await denied(logCallback(judged, { enginePath: readingEngine("judged-allow.sh", ALLOW) }), event(`rm ${token}`, { cwd: foreign }), "cwd_mismatch", "judged allow downgraded");
+await denied(logCallback(judged), event(`rm ${token}`, { cwd: "relative" }), "invalid_cwd", "judged grammar denial");
 records(judged.log, [["unsafe_rm", "rm", fs.realpathSync(foreign)], ["cwd_mismatch", "other", fs.realpathSync(foreign)], ["invalid_cwd", "other", cwd]], "judged");
 const fallback = dirs("fallback"); const homeCb = logCallback(fallback, { env: { SEAT_SCRATCH: path.join(fallback.scratch, "missing"), HOME: fallback["home"] } });
-await denied(homeCb, event(token), "unsafe_rm", "HOME log engine denial"); await denied(homeCb, malformed, "adapter_input_invalid", "HOME log input denial");
+await denied(homeCb, event(`rm ${token}`), "unsafe_rm", "HOME log engine denial"); await denied(homeCb, malformed, "adapter_input_invalid", "HOME log input denial");
 records(fallback.homeLog, [["unsafe_rm", "rm", cwd], ["adapter_input_invalid", "other", ""]], "HOME");
 check((fs.statSync(fallback.homeLog).mode & 0o777) === 0o600, "HOME log file mode");
 check([".local", ".local/state", ".local/state/guard"].every((dir) => (fs.statSync(path.join(fallback["home"], dir)).mode & 0o777) === 0o700), "HOME log directory modes");
 check(!fs.existsSync(path.join(fallback.scratch, "missing")), "missing scratch is not created");
 const unattended = dirs("unattended"); const unattendedCb = logCallback(unattended, { env: { HOME: unattended["home"], SEAT_SCRATCH: unattended.scratch, CLAUDE_SEAT_UNATTENDED: "1" } });
-await denied(unattendedCb, event(token), "unsafe_rm", "unattended engine denial stands"); await denied(unattendedCb, malformed, "adapter_input_invalid", "unattended input denial stands");
+await denied(unattendedCb, event(`rm ${token}`), "unsafe_rm", "unattended engine denial stands"); await denied(unattendedCb, malformed, "adapter_input_invalid", "unattended input denial stands");
 check(!fs.existsSync(unattended.log) && !fs.existsSync(unattended.homeLog), "unattended writes no log");
 const stalled = dirs("stalled"); const stalledCb = logCallback(stalled);
 const names = ["statSync", "mkdirSync", "openSync", "fstatSync", "writeSync", "closeSync", "appendFileSync", "writeFileSync"];
@@ -332,17 +360,21 @@ const originals = Object.fromEntries(names.map((name) => [name, fs[name]])); con
 for (const name of names) fs[name] = (...args) => { calls.push(name); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); return originals[name](...args); };
 syncBuiltinESMExports();
 try {
-  for (const [input, code] of [[event(token), "unsafe_rm"], [malformed, "adapter_input_invalid"]]) {
+  for (const [input, code] of [[event(`rm ${token}`), "unsafe_rm"], [malformed, "adapter_input_invalid"]]) {
     const start = performance.now(); await denied(stalledCb, input, code, "stalled filesystem decision stands"); check(performance.now() - start < 1000, "stalled filesystem returns within 1s");
   }
 } finally { Object.assign(fs, originals); syncBuiltinESMExports(); }
 same(calls, [], "log append has no filesystem calls on hook thread");
 records(stalled.log, [["unsafe_rm", "rm", cwd], ["adapter_input_invalid", "other", ""]], "stalled");
+const detailLog = dirs("detail-log");
+await denied(logCallback(detailLog, { enginePath: readingEngine("detail-log.sh", raw(refusedRemoval({ detail: "ignored_path" }))) }), event(`git ${token}`), "unsafe_worktree_remove", "detail log denial stands");
+const detailRow = JSON.parse(fs.readFileSync(detailLog.log, "utf8"));
+same([Object.keys(detailRow), detailRow.detail], [["timestamp", "event", "code", "class", "cwd", "word", "detail"], "ignored_path"], "the record names the failed check");
 const hanging = dirs("hanging");
 const started = path.join(root, "writer.started"); const wrote = path.join(root, "writer.wrote");
 const writer = path.join(root, "hanging.pl");
 fs.writeFileSync(writer, `#!/usr/bin/perl\n$SIG{ALRM}='IGNORE'; $SIG{TERM}='IGNORE'; my $p=fork(); if (defined $p && $p==0) { open(my $s,'>','${started}'); close $s; select(undef,undef,undef,1); open(my $w,'>','${wrote}'); close $w; open(my $l,'>>','${hanging.log}'); print $l "{}\\n"; close $l; exit 0; } sleep 3;\n`, { mode: 0o700 });
-for (const [input, code] of [[event(token), "unsafe_rm"], [malformed, "adapter_input_invalid"]]) {
+for (const [input, code] of [[event(`rm ${token}`), "unsafe_rm"], [malformed, "adapter_input_invalid"]]) {
   const start = performance.now(); await denied(logCallback(hanging, { guardLogPerl: writer }), input, code, "hanging writer decision stands"); check(performance.now() - start < 1000, "hanging writer returns within 1s");
 }
 await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -350,17 +382,48 @@ check(fs.existsSync(started) && !fs.existsSync(wrote) && !fs.existsSync(hanging.
 const argvFile = path.join(root, "writer.argv"); const recordingWriter = path.join(root, "record-writer.pl");
 fs.writeFileSync(recordingWriter, `#!/usr/bin/perl\nopen(my $o,'>','${argvFile}') or exit 1; print $o join("\\0",@ARGV); close $o;\n`, { mode: 0o700 });
 const recordedWriter = dirs("recorded-writer");
-await denied(logCallback(recordedWriter, { guardLogPerl: recordingWriter }), event(token), "unsafe_rm", "recorded writer decision stands");
+await denied(logCallback(recordedWriter, { guardLogPerl: recordingWriter }), event(`rm ${token}`), "unsafe_rm", "recorded writer decision stands");
 const argv = fs.readFileSync(argvFile, "utf8").split("\0");
-same([argv[0], ...argv.slice(2)], ["-e", "--", recordedWriter.scratch, recordedWriter["home"], "deny", "unsafe_rm", "rm", cwd], "writer receives script and six arguments");
+same([argv[0], ...argv.slice(2)], ["-e", "--", recordedWriter.scratch, recordedWriter["home"], "deny", "unsafe_rm", "rm", cwd, "rm"], "writer receives script and seven arguments");
 const lib = path.join(root, "lib"); fs.mkdirSync(lib); const childHung = path.join(root, "child.hung");
 fs.writeFileSync(path.join(lib, "HangChild.pm"), `package HangChild; use Time::HiRes (); no warnings 'redefine'; *Time::HiRes::alarm=sub { $SIG{ALRM}='IGNORE'; open(my $f,'>','${childHung}'); close $f; CORE::sleep(3); }; 1;\n`);
 const hung = dirs("hung-child"); const start = performance.now();
-const run = spawnSync("/usr/bin/perl", ["-I", lib, "-MHangChild", "-e", argv[1], "--", hung.scratch, hung["home"], "deny", "unsafe_rm", "rm", cwd], { cwd: "/", env: {}, stdio: "ignore", timeout: 5000, killSignal: "SIGKILL", detached: true });
+const run = spawnSync("/usr/bin/perl", ["-I", lib, "-MHangChild", "-e", argv[1], "--", hung.scratch, hung["home"], "deny", "unsafe_rm", "rm", cwd, "rm"], { cwd: "/", env: {}, stdio: "ignore", timeout: 5000, killSignal: "SIGKILL", detached: true });
 check(performance.now() - start < 1000 && run.status === 1 && !run.error && !run.signal, "writer parent deadline returns 1 within 1s without external timeout");
 check(fs.existsSync(childHung), "writer child reached hanging alarm");
 await new Promise((resolve) => setTimeout(resolve, 3500));
 check(!fs.existsSync(hung.log), "writer child killed before record");
+
+// The word: an arbitrary executable name is logged as the outer word (the
+// field is positional minimization, not a secrecy guarantee); a wrapper stays
+// the outer word; a quoted head logs the marker; only the basename of a path
+// is kept.
+const words = dirs("words"); const wordsCb = logCallback(words);
+for (const command of [`${token} -x`, `env A=${token} rm -rf ./x`, `"rm" ./${token}`, `/opt/${token}/bin/rm ./x`]) await denied(wordsCb, event(command), "unsafe_rm", "word case decision stands");
+const wordRows = fs.readFileSync(words.log, "utf8").trim().split("\n").map(JSON.parse);
+same(wordRows.map((row) => row.word), [token, "env", "<unrecorded>", "rm"], "word is the outer literal head's basename or the marker");
+check(!wordRows.slice(1).some((row) => JSON.stringify(row).includes(token)), "no argument, assignment, quoted or path text reaches the record");
+// Getter reads: three reads of input.command, as before this field existed
+// (the classification read, the metadata walk and the engine argument read).
+// An earlier record takes the classification read; the engine-result record
+// takes the exact value the engine received.
+const getterCase = dirs("getter");
+const getterEvent = (values, input = {}) => {
+  let reads = 0;
+  const value = { type: "tool_call", toolName: "bash", toolCallId: "fixture", input: { ...input } };
+  Object.defineProperty(value.input, "command", { enumerable: true, get() { const next = values[Math.min(reads, values.length - 1)]; reads++; return next; } });
+  return { value, reads: () => reads };
+};
+const engineArg = path.join(root, "engine-argument.json");
+const engineRecorder = engine("record-deny.sh", `/bin/cat >${JSON.stringify(engineArg)}\n${line("deny", "unsafe_rm")}`);
+const changing = getterEvent([`jq ${token}`, `sed ${token}`, `grep ${token}`]);
+await denied(logCallback(getterCase, { enginePath: engineRecorder }), changing.value, "unsafe_rm", "getter engine denial stands");
+same(changing.reads(), 3, "input.command is read three times, as before the word field");
+same(JSON.parse(fs.readFileSync(engineArg, "utf8")).command, `grep ${token}`, "the engine receives the third read");
+const early = getterEvent([`jq ${token}`, `grep ${token}`], { cwd: "relative" });
+await denied(logCallback(getterCase), early.value, "invalid_cwd", "getter early denial stands");
+same(early.reads(), 1, "an early denial reads input.command once");
+same(fs.readFileSync(getterCase.log, "utf8").trim().split("\n").map((row) => JSON.parse(row).word), ["grep", "jq"], "engine record takes the engine argument; an earlier record takes the classification read");
 process.chdir(originalCwd);
 fs.rmSync(root, { recursive: true });
 console.log(`RESULT: ${passes} passed, ${failures} failed`);

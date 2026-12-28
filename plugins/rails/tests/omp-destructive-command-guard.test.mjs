@@ -33,7 +33,9 @@ async function load(options = {}) {
   const calls = [];
   const children = [];
   const consoleOutput = [];
-  const env = { ...process.env, ...options.env };
+  // The default log is off, and its folder is this suite's own if a row turns
+  // it on; test_destructive_guard_default_log.py covers it.
+  const env = { ...process.env, XDG_STATE_HOME: path.join(storage, 'state'), RAILS_GUARD_LOG: 'off', ...options.env };
   // No parent arming variables: only the wrapper's minimal environment plus explicit fixtures.
   const fsView = { ...fs, ...options.fs };
   const fakeProcess = { env, cwd: options.cwd ?? (() => session), kill: options.kill ?? (() => true) };
@@ -207,7 +209,8 @@ row('C21', [['privileged startup and preserved environment', null]], async () =>
   const host = await load({ env: { BASH_ENV: startup, LANE_ROOTS_REGISTRY: 'fixture-registry', GIT_DIR: 'fixture-git' },
     spawn(exe, args, launch) {
       assert.equal(launch.env.LANE_ROOTS_REGISTRY, 'fixture-registry'); assert.equal(launch.env.GIT_DIR, 'fixture-git');
-      return cp.spawn(exe, [...args.slice(0, -2), '-c', `printf '%s' '${frame()}'`], launch);
+      // Reads its input before it answers: an exit first can fail the adapter's write.
+      return cp.spawn(exe, [...args.slice(0, -2), '-c', `/bin/cat >/dev/null; printf '%s' '${frame()}'`], launch);
     }, kill: process.kill.bind(process) });
   assert.equal(await host.invoke(event()), undefined); assert.equal(fs.existsSync(marker), false, 'BASH_ENV startup executed');
 });
@@ -222,8 +225,11 @@ row('C22', ['exit1', 'exit124', 'signal', 'stdin', 'stdout', 'stderr'].map(kind 
   block(await host.invoke(event()), 'engine_failed');
 });
 
+// The mode that exits reads its input first: an exit before that can fail the
+// adapter's write. The modes that hang never read it.
 function groupFixture(mode, identity) {
   return `const fs=require('node:fs'),cp=require('node:child_process');
+    ${mode === 'exit' ? 'fs.readFileSync(0);' : ''}
     const member=cp.spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore',1,2]});
     fs.writeFileSync(${JSON.stringify(identity)},JSON.stringify([process.pid,member.pid]));
     ${mode === 'empty' ? '' : `process.stdout.write(${JSON.stringify(frame())});`}
@@ -311,6 +317,31 @@ row('C30', ['accepted', 'not_explicit_operation', 'unsafe_rm'].flatMap(reason =>
   const result = await (await load({ stdout })).invoke(event());
   if (decision === 'deny') block(result, reason); else assert.equal(result, undefined);
 });
+// The longer verdict: a refused worktree removal that names its failed check.
+const detailed = (detail, extra = {}) => JSON.stringify({ decision: 'deny', reason: 'unsafe_worktree_remove', detail, ...extra });
+row('C46', [
+  ['a name', [detailed('locked'), 'locked: the worktree is locked.']],
+  ['horizontal space and LF', ['{ "decision" : "deny",\t"reason":"unsafe_worktree_remove", "detail":"unnamed" } \n', 'unnamed: no single check is named.']],
+  ['an ignored file', [detailed('ignored_path'), 'ignored_path: an ignored file that is not of a kind the guard counts as rebuildable is present; git status --ignored lists it.']],
+], async ([stdout, ending]) => {
+  const scratch = fs.mkdtempSync(path.join(storage, 'detail-'));
+  const result = await (await load({ stdout, env: { SEAT_SCRATCH: scratch } })).invoke(event());
+  block(result, 'unsafe_worktree_remove');
+  assert.ok(result.reason.includes('. Refused by check ') && result.reason.endsWith(ending), `the message does not end with the check's sentence: ${result.reason}`);
+  const [line] = records(scratch);
+  assert.deepEqual(Object.keys(line), ['timestamp', 'event', 'code', 'class', 'cwd', 'word', 'detail']);
+  assert.equal(line.detail, JSON.parse(stdout).detail, 'the record does not name the failed check');
+});
+row('C47', [
+  ['unknown name', detailed('future_check')], ['empty name', detailed('')], ['upper-case name', detailed('Locked')],
+  ['inherited name', detailed('constructor')], ['numeric name', '{"decision":"deny","reason":"unsafe_worktree_remove","detail":7}'],
+  ['path beside ignored_path', detailed('ignored_path', { path: 'x' })], ['path beside another name', detailed('locked', { path: 'x' })],
+  ['null path', detailed('ignored_path', { path: null })],
+  ['path alone', '{"decision":"deny","reason":"unsafe_worktree_remove","path":"x"}'], ['extra key', detailed('locked', { extra: 1 })],
+  ['another order', '{"detail":"locked","decision":"deny","reason":"unsafe_worktree_remove"}'],
+  ['another reason', '{"decision":"deny","reason":"unsafe_rm","detail":"locked"}'],
+  ['another decision', '{"decision":"no_opinion","reason":"accepted","detail":"unnamed"}'],
+], async stdout => block(await (await load({ stdout })).invoke(event()), 'engine_output_invalid'));
 for (const [id, reason] of [['C31', 'accepted'], ['C32', 'not_explicit_operation']]) row(id, [['session', session], ['other', other]], async cwd => {
   const scratch = fs.mkdtempSync(path.join(storage, 'success-log-'));
   const result = await (await load({ stdout: frame('no_opinion', reason), env: { SEAT_SCRATCH: scratch } })).invoke(event({ cwd }));
@@ -328,6 +359,7 @@ row('C38', [['bad output', { stdout: 'output-marker' }], ['spawn fault', { spawn
   const scratch = fs.mkdtempSync(path.join(storage, 'privacy-'));
   const host = await load({ ...options, env: { SEAT_SCRATCH: scratch } });
   block(await host.invoke(event()), options.stdout ? 'engine_output_invalid' : 'engine_failed');
+  assert.equal(records(scratch)[0].word, 'printf', 'adapter fault lost the command word');
   const text = host.consoleOutput.join('') + fs.readFileSync(path.join(scratch, 'guard.log'), 'utf8');
   for (const marker of ['command-marker', 'call-marker', 'error-marker', 'output-marker']) assert.ok(!text.includes(marker), `private marker logged: ${marker}`);
 });
@@ -338,8 +370,9 @@ row('C39', [['schema and per-call cwd', null]], async () => {
   for (const cwd of [session, other]) block(await host.invoke(event({ cwd })), 'unsafe_rm');
   const lines = records(scratch); assert.equal(lines.length, 2);
   assert.deepEqual(lines.map(line => line.cwd), [session, other]);
+  assert.deepEqual(lines.map(line => line.word), ['printf', 'printf'], 'word missing from deny record');
   for (const line of lines) {
-    assert.deepEqual(Object.keys(line).sort(), ['class', 'code', 'cwd', 'event', 'timestamp']);
+    assert.deepEqual(Object.keys(line), ['timestamp', 'event', 'code', 'class', 'cwd', 'word']);
     assert.match(line.timestamp, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/); assert.equal(line.event, 'deny'); assert.equal(line.code, 'unsafe_rm'); assert.equal(line.class, 'rm');
   }
   assert.equal(fs.statSync(path.join(scratch, 'guard.log')).mode & 0o777, 0o600);
@@ -395,4 +428,38 @@ row('C43', [['rm roots', ['rm_roots_invalid', 'rm']], ['cleanup', ['cleanup_inva
   fs.writeFileSync(log, '', { mode: 0o664 }); fs.chmodSync(log, 0o664);
   block(await (await load({ stdout: frame('deny', code), env: { SEAT_SCRATCH: scratch } })).invoke(event()), code);
   assert.equal(records(scratch)[0].class, cls); assert.equal(fs.statSync(log).mode & 0o777, 0o664);
+});
+// Every deny branch carries the word of the one command snapshot, or the
+// marker when the block comes before that snapshot.
+row('C44', [
+  ['not an object', { value: null, word: '<unrecorded>', code: 'adapter_input_invalid' }],
+  ['missing command', { value: { ...event(), input: {} }, word: '<unrecorded>', code: 'adapter_input_invalid' }],
+  ['throwing command', { value: { ...event(), input: { get command() { throw error(); } } }, word: '<unrecorded>', code: 'adapter_input_invalid' }],
+  ['invalid input cwd', { value: event({ command: 'rm private-argument', cwd: 'relative' }), word: 'rm', code: 'invalid_cwd' }],
+  ['process cwd fault', { options: { cwd() { throw error(); } }, word: 'rm', code: 'invalid_cwd' }],
+  ['metadata mismatch', { context: { cwd: other }, word: 'rm', code: 'cwd_mismatch' }],
+  ['metadata fault', { context: { get cwd() { throw error(); } }, word: 'rm', code: 'adapter_input_invalid' }],
+  ['dependency fault', { options: { fs: { lstatSync() { throw error('ENOENT'); } } }, word: 'rm', code: 'dependency_missing' }],
+  ['engine denial', { options: { stdout: frame('deny', 'unsafe_rm') }, word: 'rm', code: 'unsafe_rm' }],
+  ['engine fault', { options: { exit: 1 }, word: 'rm', code: 'engine_failed' }],
+  ['quoted head', { value: event({ command: '"rm" private-argument' }), options: { stdout: frame('deny', 'unsafe_rm') }, word: '<unrecorded>', code: 'unsafe_rm' }],
+], async ({ value = event({ command: 'rm private-argument' }), options = {}, context, word, code }) => {
+  const scratch = fs.mkdtempSync(path.join(storage, 'word-'));
+  const host = await load({ ...options, env: { SEAT_SCRATCH: scratch } });
+  block(await host.invoke(value, context), code);
+  const text = fs.readFileSync(path.join(scratch, 'guard.log'), 'utf8');
+  assert.deepEqual(records(scratch).map(line => line.word), [word], 'deny record word missing or incorrect');
+  assert.ok(!text.includes('private-argument'), 'argument text reached the record');
+});
+// One snapshot: the word is the first read, the value the engine judged; a
+// known word followed by a malformed call does not carry the word over.
+row('C45', [['snapshot and per-call state', null]], async () => {
+  const scratch = fs.mkdtempSync(path.join(storage, 'word-state-'));
+  let reads = 0;
+  const value = { ...event(), input: { get command() { reads++; return reads === 1 ? 'jq first' : 'grep second'; } } };
+  const host = await load({ stdout: frame('deny', 'unsafe_rm'), env: { SEAT_SCRATCH: scratch } });
+  block(await host.invoke(value), 'unsafe_rm');
+  assert.equal(reads, 1); assert.equal(host.calls.find(call => call.payload).payload.command, 'jq first');
+  block(await host.invoke(null), 'adapter_input_invalid');
+  assert.deepEqual(records(scratch).map(line => line.word), ['jq', '<unrecorded>'], 'a word carried over between callbacks');
 });

@@ -127,8 +127,32 @@ def _display_field(
     return clean[:end].rstrip() + suffix
 
 
+def _owner_call(record: dict) -> bool | None:
+    """Owner-call bool, or None when the deciding field is not a bool.
+
+    A record is well-formed when this is a bool. `needs_owner` decides when
+    that key is present, including when it is not a bool. `needs_andrew` is
+    read only when `needs_owner` is absent, for a log written before the rename.
+    """
+    if "needs_owner" in record:
+        value = record["needs_owner"]
+    elif "needs_andrew" in record:
+        value = record["needs_andrew"]
+    else:
+        return None
+    if isinstance(value, bool):
+        return value
+    return None
+
+
 def digest(root: Path | str) -> str:
-    """Summarize logged obstacles in at most one screen of terminal lines."""
+    """Summarize logged obstacles in at most one screen of terminal lines.
+
+    Each line is one JSON object. It is kept when `obstacle` and
+    `proposed_change` are strings and the owner call is a bool (`needs_owner`,
+    or `needs_andrew` only when `needs_owner` is absent). Anything else is
+    named malformed. The log file is not rewritten.
+    """
     records: list[dict] = []
     malformed: list[int] = []
     with _directory_fd(root) as root_fd:
@@ -158,14 +182,23 @@ def digest(root: Path | str) -> str:
                         except (UnicodeDecodeError, json.JSONDecodeError):
                             malformed.append(line_number)
                             continue
+                        if not isinstance(record, dict):
+                            malformed.append(line_number)
+                            continue
+                        owner_call = _owner_call(record)
                         if (
-                            not isinstance(record, dict)
-                            or not isinstance(record.get("obstacle"), str)
+                            not isinstance(record.get("obstacle"), str)
                             or not isinstance(record.get("proposed_change"), str)
-                            or not isinstance(record.get("needs_owner"), bool)
+                            or owner_call is None
                         ):
                             malformed.append(line_number)
                             continue
+                        # Copy before filling the current field. A present
+                        # needs_owner already equals owner_call, so it is kept.
+                        # The log is append-only; this dict is never written back.
+                        if record.get("needs_owner") is not owner_call:
+                            record = dict(record)
+                            record["needs_owner"] = owner_call
                         records.append(record)
         except FileNotFoundError:
             return "No onboarding friction logged."

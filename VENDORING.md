@@ -49,7 +49,8 @@ listed in neither `.core-manifest` nor this table fails
 `scripts/check-core-manifest.py`. None of these files is copied into a
 consumer. `scripts/no-person-allowance.tsv` holds the few deny-list matches
 allowed in place, each by its path and the sha256 of the matched text, never
-the text itself.
+the text itself. The work-email term is the only hard person term; a name or
+handle is not denied and has no row there.
 
 | Path | What it is |
 |---|---|
@@ -79,7 +80,7 @@ the text itself.
 | `plugins/rails/.claude-plugin/plugin.json` | the rails plugin's manifest: name, version, description, license and the git guard's three options |
 | `plugins/rails/adapters/README.md` | the OMP adapter index: inert copies, source pins, update rule and parity boundary; separate optional deny-only adapter availability |
 | `plugins/rails/adapters/omp.json` | declares the pinned OMP modules, their digests and colocated policies |
-| `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | an inert byte-exact copy of the pinned destructive-command OMP adapter |
+| `plugins/rails/hooks/destructive-command-guard.omp-hook.mjs` | an inert copy of the pinned destructive-command OMP adapter, ahead of its private source by the failed-check detail of a refused worktree removal |
 | `plugins/rails/hooks/git-guard.omp-hook.mjs` | an inert byte-exact copy of the pinned git OMP adapter |
 | `plugins/rails/tests/test_omp_adapter.py` | rejects declaration drift and OMP registration in Claude hooks, and runs the Node callback suites under pytest |
 | `plugins/rails/tests/destructive-command-guard-omp-hook.test.mjs` | the copied destructive adapter's callback and failure fixtures against colocated policies, with source verdict parity reporting |
@@ -90,6 +91,14 @@ the text itself.
 | `plugins/rails/tests/omp-destructive-command-guard.test.mjs` | callback, cwd, process, protocol and logging tests for the optional OMP adapter |
 | `plugins/rails/tests/omp-destructive-command-guard-package.test.mjs` | relocated-package callback tests for the optional OMP adapter |
 | `plugins/rails/tests/test_omp_destructive_guard.py` | focused pytest wrappers for the optional OMP callback and relocated-package suites |
+| `plugins/rails/tests/test_destructive_guard_log_equivalence.py` | the guard log's command word: one vector table through the three deny-record writers, writer refusal, static derivation checks, mixed old and new records, and per-fixture decision equivalence against the pre-word baseline |
+| `plugins/rails/tests/test_destructive_guard_default_log.py` | the guard's default denial log in both adapters: location, switches, line grammar, refused targets, rotation, concurrent writers, the same decision for every deny reason in every state of the log, and that no suite writes its caller's state folder |
+| `plugins/rails/tests/test_destructive_guard_removal_detail.py` | the detail of a refused worktree removal: one fixture per check with its mutation, the causes a name or sentence must not misreport, that no file name is printed, the dormant and reset rules, the two logs, and the same sentences and verdict grammar in the three adapters |
+| `plugins/rails/tests/test_destructive_guard_cleanup_kinds.py` | the kinds of ignored file a registered cleanup removal allows, each refused neighbour, the checks that fail closed, and that no other removal reads the kinds, each with its mutation |
+| `plugins/rails/tests/test_destructive_guard_plain_reads.py` | the plain read list: the commands it makes silent, the commands that stay denied, one mutation per check with the rows it changes, and the reader's words against the words bash and zsh give |
+| `plugins/rails/tests/test_destructive_guard_chain_read.py` | the guard log's chain_read field: the chains it calls yes, one fault per command it calls no, the lines and writers that refuse it, a fault or a limit that leaves it out, and the same decisions, messages and stderr as rails 0.4.1 |
+| `plugins/rails/tests/test_destructive_guard_expansions.py` | how the guard reads a parameter or arithmetic expansion: whole, as bash and as zsh read it, with denials only ever added, and the ordinary commands that stay silent |
+| `plugins/rails/tests/test_omp_guard_install_layout.py` | verifies the two-file OMP guard install, modes, digests and policy lookup |
 | `plugins/rails/hooks/hooks.json` | the rails plugin's hook registration: the destructive-command guard and the git guard on every Bash call, exec form, onFailure block |
 | `plugins/rails/hooks/destructive-command-guard.sh` | the destructive-command guard: denies an unsafe rm, git worktree remove or symlinked redirect, or stays silent; never allows |
 | `plugins/rails/hooks/git-guard.sh` | the git guard: asks before a push to main or a force-push, checks commit style when that option is on, denies by name when it cannot judge, or stays silent; never allows |
@@ -117,7 +126,7 @@ the text itself.
 | `plugins/rails/tests/destructive-command-guard-cleanup-home-repo.test.sh` | tests of a cleanup-registry removal whose -C operand is a link or an unquoted leading ~/, what stays denied, and its mutation audit |
 | `plugins/rails/tests/destructive-command-guard-compound.test.sh` | tests, through the real hook form, of a redirection before the command word and of an rm in a compound command or delegated shell |
 | `plugins/rails/tests/destructive-command-guard-dependencies.test.sh` | tests that a missing program denies by name, that programs are found only in the trusted roots, the crash and signal traps, the hook entry, inherited git variables and interpreter startup state |
-| `plugins/rails/tests/destructive-command-guard-dormant.test.sh` | tests that the lane-registry layer and the guard log are dormant unarmed and deny by name when armed and broken |
+| `plugins/rails/tests/destructive-command-guard-dormant.test.sh` | tests that the lane-registry layer is dormant unarmed and denies by name when armed and broken, and of the guard log's two places |
 | `plugins/rails/tests/destructive-command-guard-git-forms.test.sh` | tests of git worktree remove spelled through git options and prefixes, and of the stat flavours |
 | `plugins/rails/tests/destructive-command-guard-home-spelling.test.sh` | tests, through the real hook form, that an rm holding a home-folder spelling (~, $HOME, ${HOME}, quoted or not) denies as unsafe_rm with its hint, and that every other parse failure keeps unsupported_syntax |
 | `plugins/rails/tests/destructive-command-guard-lane-remove.test.sh` | tests of the lane-registry removal and its identity binding |
@@ -174,7 +183,6 @@ This repository was carved, without history, from an unpublished source reposito
   scripts and their test, and the commit identity workflow and script) were
   copied from the same commit; this file, `README.md`, `SECURITY.md` and
   `CHANGELOG.md` were written from templates at that commit.
-- Allowed by the scan: the public ledger repository's owner/name slug, in `ledger-vendor.pin`, `scripts/ledger-vendor-bump.py` and `scripts/tests/test_check_ledger_vendor.py` only.
 - Allowed by the scan: the person and system words under `skills/_lib/ledger/`, the public ledger tree vendored unchanged.
 - Allowed by the scan: two no-person shapes in files under `skills/_lib/ledger/`, "private home folder" (a home-folder path to a dot folder or a user folder) and "decision number"; every other path, token and private-key pattern still applies there.
 - Allowed by the scan: the one tokenized os.open of the document-root home attribute in skills/_lib/ledger/verbs/doc.py, exactly once, only when the detected source encoding is UTF-8 or UTF-8-SIG and the hostname match is exactly the root dot home token pair; another encoding, a decode or tokenize error, or ERRORTOKEN gives no allowance.

@@ -4,10 +4,14 @@
 #   L1 unarmed, no registry function runs: a copy whose registry functions
 #      each begin with `exit 97` gives the real guard's verdict on every
 #      worktree-removal case of the temp-root and unregistered rules.
-#   L2 the guard log: unarmed, nothing is written below HOME; armed with
-#      SEAT_SCRATCH, one record with exactly timestamp, event, code, class and
-#      cwd; a FIFO at the log path is never waited on or written; an
-#      unattended session writes nothing.
+#   L2 the guard log: with no SEAT_SCRATCH, one line in the default file below
+#      HOME and nothing else there, and nothing at all with RAILS_GUARD_LOG=off;
+#      armed with SEAT_SCRATCH, one record with exactly timestamp, event, code,
+#      class, cwd and word, no default file, and the same stdout as unarmed;
+#      the word is
+#      the outer command's basename or <unrecorded>, never an argument; a FIFO
+#      at the log path is never waited on or written; an unattended session
+#      writes nothing.
 #   L3 armed and broken: each broken registry denies by its code for every
 #      judged removal; a command that is not a removal stays silent.
 # Command strings are inert JSON data and are never executed.
@@ -20,6 +24,8 @@ JQ="$(command -v jq)" || { printf 'FAIL: jq is not on PATH\n'; exit 1; }
 T="$(mktemp -d "$(cd /tmp && pwd -P)/destructive-guard-dormant.XXXXXX")" || exit 1
 PRIMARY="$T/primary"
 GITHOME="$T/githome"
+# The guard's default log goes below this suite's own folder.
+export XDG_STATE_HOME="$T/state"
 
 FAILURES=0
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -44,12 +50,13 @@ policy() {
   [ "$rc" -eq 0 ] || { printf 'exit %s' "$rc"; return; }
   printf '%s' "$out" | "$JQ" -er '.decision + "/" + .reason' 2>/dev/null || printf 'invalid'
 }
-# hook CWD COMMAND [ENV=VAL...]: the adapter; sets OUT, RC, ERR.
+# hook CWD COMMAND [ENV=VAL...]: the adapter ($HOOK_GUARD, else the guard);
+# sets OUT, RC, ERR.
 hook() {
   local cwd="$1" command_data="$2" input
   shift 2
   input="$("$JQ" -cn --arg cwd "$cwd" --arg command "$command_data" '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$command},cwd:$cwd}')"
-  OUT="$(cd "$cwd" && printf '%s' "$input" | /usr/bin/env "${UNSET[@]}" HOME="$GITHOME" "$@" /usr/bin/perl -e 'alarm 30; exec @ARGV' /bin/bash --noprofile --norc -p "$GUARD" 2>"$T/hook.err")"
+  OUT="$(cd "$cwd" && printf '%s' "$input" | /usr/bin/env "${UNSET[@]}" HOME="$GITHOME" "$@" /usr/bin/perl -e 'alarm 30; exec @ARGV' /bin/bash --noprofile --norc -p "${HOOK_GUARD:-$GUARD}" 2>"$T/hook.err")"
   RC=$?
   ERR="$(cat "$T/hook.err")"
 }
@@ -98,14 +105,21 @@ l1 "unregistered, no temp roots, plain form" "$T/copies/real-no-temp.sh" "$T/cop
 l1 "unregistered, no temp roots, -C form" "$T/copies/real-no-temp.sh" "$T/copies/stubbed-no-temp.sh" "$T" "git -C $PRIMARY worktree remove $T/wt-d" deny/unsafe_worktree_remove
 l1 "an ordinary rm" "$GUARD" "$T/copies/stubbed.sh" "$PRIMARY" "rm -rf build" no_opinion/accepted
 
-printf '%s\n' '== L2 the guard log is armed only =='
+printf '%s\n' '== L2 the guard log: the default file, and SEAT_SCRATCH =='
 L2_HOME="$T/l2-home"
+L2_DEFAULT=./.local/state/harness-rails/guard-denials.jsonl
 mkdir -p "$L2_HOME"
-L2_BEFORE="$(cd "$L2_HOME" && find . | sort)"
-hook "$PRIMARY" "rm -rf /" HOME="$L2_HOME"
+hook "$PRIMARY" "rm -rf $T/outside-ZZMARKERZZ" HOME="$L2_HOME" XDG_STATE_HOME= RAILS_GUARD_LOG=off
 expect_hook "L2 unarmed deny" unsafe_rm
-L2_AFTER="$(cd "$L2_HOME" && find . | sort)"
-if [ "$L2_BEFORE" = "$L2_AFTER" ]; then pass "L2 unarmed: no file is written below HOME"; else fail "L2 unarmed: files appeared below HOME: $L2_AFTER"; fi
+L2_UNARMED_OUT="$OUT"
+if [ -z "$(ls -A "$L2_HOME")" ]; then pass "L2 off: nothing is written below HOME"; else fail "L2 off: files appeared below HOME"; fi
+hook "$PRIMARY" "rm -rf $T/outside-ZZMARKERZZ" HOME="$L2_HOME" XDG_STATE_HOME=
+expect_hook "L2 default log deny" unsafe_rm
+L2_FILES="$(cd "$L2_HOME" && find . -type f)"
+if [ "$L2_FILES" = "$L2_DEFAULT" ]; then pass "L2 unarmed: the default file is the only file below HOME"; else fail "L2 unarmed: files below HOME: $L2_FILES"; fi
+L2_LINE="$("$JQ" -c '[keys_unsorted, .code, .word]' "$L2_HOME/$L2_DEFAULT" 2>/dev/null)"
+if [ "$L2_LINE" = '[["timestamp","code","word","session"],"unsafe_rm","rm"]' ]; then pass "L2 unarmed: one line, timestamp, code, word and session"; else fail "L2 unarmed: the default file holds $L2_LINE"; fi
+if [ "$OUT" = "$L2_UNARMED_OUT" ]; then pass "L2 unarmed: stdout is the same with the default log on and off"; else fail "L2 unarmed: stdout differs with the default log off"; fi
 SEAT="$T/seat-scratch"
 mkdir -p "$SEAT"
 hook "$PRIMARY" "rm -rf $T/outside-ZZMARKERZZ" "SEAT_SCRATCH=$SEAT"
@@ -115,11 +129,44 @@ if [ -f "$SEAT/guard.log" ] && [ "$(wc -l <"$SEAT/guard.log" | tr -d ' ')" = 1 ]
 else
   fail "L2 armed: expected one record in $SEAT/guard.log"
 fi
-L2_KEYS="$("$JQ" -c 'keys' "$SEAT/guard.log" 2>/dev/null)"
-if [ "$L2_KEYS" = '["class","code","cwd","event","timestamp"]' ]; then pass "L2 the record has exactly timestamp, event, code, class and cwd"; else fail "L2 the record keys are $L2_KEYS"; fi
+if [ "$OUT" = "$L2_UNARMED_OUT" ]; then pass "L2 armed: stdout is byte-identical to the unarmed deny"; else fail "L2 armed: stdout differs from the unarmed deny"; fi
+if [[ "$ERR" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\ event=destructive-command-deny\ reason=unsafe_rm$ ]]; then pass "L2 armed: stderr is the one audit line"; else fail "L2 armed: stderr is not the one audit line: ${ERR:0:200}"; fi
+L2_KEYS="$("$JQ" -c 'keys_unsorted' "$SEAT/guard.log" 2>/dev/null)"
+if [ "$L2_KEYS" = '["timestamp","event","code","class","cwd","word"]' ]; then pass "L2 the record has exactly timestamp, event, code, class, cwd and word, in order"; else fail "L2 the record keys are $L2_KEYS"; fi
 L2_REC="$("$JQ" -r '[.event, .code, .class, .cwd] | join(" ")' "$SEAT/guard.log" 2>/dev/null)"
 if [ "$L2_REC" = "deny unsafe_rm rm $PRIMARY" ]; then pass "L2 the record is deny, unsafe_rm, rm and the cwd"; else fail "L2 the record is: $L2_REC"; fi
+L2_WORD="$("$JQ" -r '.word' "$SEAT/guard.log" 2>/dev/null)"
+if [ "$L2_WORD" = rm ]; then pass "L2 the record's word is rm"; else fail "L2 word missing or incorrect in deny record: $L2_WORD"; fi
 if grep -q 'ZZMARKERZZ\|rm -rf' "$SEAT/guard.log"; then fail "L2 the record holds command text"; else pass "L2 the record holds no command text"; fi
+# l2_word LABEL WANT_CODE WANT_WORD COMMAND [ENV...]: one armed deny into a
+# fresh scratch folder; its one record's code and word.
+l2_word() {
+  local label="$1" want_code="$2" want_word="$3" command_data="$4" seat got
+  shift 4
+  seat="$(mktemp -d "$T/word-seat.XXXXXX")"
+  hook "$PRIMARY" "$command_data" "SEAT_SCRATCH=$seat" "$@"
+  expect_hook "L2 $label deny" "$want_code"
+  got="$("$JQ" -sr 'map(.code + " " + .word) | join(",")' "$seat/guard.log" 2>/dev/null)"
+  if [ "$got" = "$want_code $want_word" ]; then pass "L2 $label: one record, word $want_word"; else fail "L2 $label: word missing or incorrect in deny record: $got"; fi
+  if grep -q ZZMARKERZZ "$seat/guard.log"; then fail "L2 $label: the record holds argument text"; else pass "L2 $label: no argument text"; fi
+}
+# The S34 carrier shape: a hidden_separator deny is attributed to the outer
+# word, jq, never to the rm the command mentions.
+l2_word "hidden separator (S34 shape)" hidden_separator jq "jq '.ZZMARKERZZ | .b' f.json > out.json && rm -rf build"
+l2_word "env wrapper" unsafe_rm env "env A=ZZMARKERZZ rm -rf /"
+l2_word "absolute executable path" unsafe_rm rm "/bin/rm -rf $T/ZZMARKERZZ"
+l2_word "quoted head" unsafe_rm '<unrecorded>' "\"rm\" -rf $T/ZZMARKERZZ"
+l2_word "assignment prefix" unsafe_rm '<unrecorded>' "X=ZZMARKERZZ rm -rf /"
+# Input the adapter cannot read: no normalized input, so the marker, and cwd "".
+l2_word "unreadable input (adapter_input_invalid)" adapter_input_invalid '<unrecorded>' "rm -rf /ZZMARKERZZ"$'\001'
+# No jq in a trusted root: the marker without running jq.
+NO_JQ="$T/copies/no-jq.sh"
+sed 's|^TRUSTED_ROOTS=(.*|TRUSTED_ROOTS=("'"$T"'/no-trusted-root")|' "$GUARD" >"$NO_JQ"
+if grep -q '^TRUSTED_ROOTS=("'"$T"'/no-trusted-root")$' "$NO_JQ"; then
+  HOOK_GUARD="$NO_JQ" l2_word "jq missing (dependency_missing_jq)" dependency_missing_jq '<unrecorded>' "rm -rf /ZZMARKERZZ"
+else
+  fail "L2 fixture: no TRUSTED_ROOTS line to rewrite"
+fi
 FIFO_SEAT="$T/fifo-seat"
 mkdir -p "$FIFO_SEAT"
 mkfifo "$FIFO_SEAT/guard.log"
@@ -131,6 +178,7 @@ mkdir -p "$UNATT_SEAT"
 hook "$PRIMARY" "rm -rf /" "SEAT_SCRATCH=$UNATT_SEAT" CLAUDE_SEAT_UNATTENDED=1
 expect_hook "L2 unattended deny" unsafe_rm
 if [ -z "$(ls -A "$UNATT_SEAT")" ]; then pass "L2 unattended: nothing is written"; else fail "L2 unattended: a file was written"; fi
+if [ ! -e "$XDG_STATE_HOME" ]; then pass "L2 armed or unattended: no default file"; else fail "L2 armed or unattended: the default file was written"; fi
 
 printf '%s\n' '== L3 armed and broken: deny by name =='
 L3_DIR="$T/l3"

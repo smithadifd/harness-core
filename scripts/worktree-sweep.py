@@ -16,10 +16,16 @@ cleanliness, recoverability and approval of the prospective registry row.
 ``transfer`` copies predecessor claims regardless of location, preserving
 conflicts and recording successor provenance. Exit 1 means committed with
 conflicts; 2 means incomplete. ``--reclaim-predecessor`` asserts the caller
-has independently confirmed retirement. ``reconcile-gone`` and transfer
+has independently confirmed retirement. With ``--accepted``, transfer first
+requires the predecessor's lifecycle to record its handoff to exactly that
+successor (see ``require_acceptance``) and refuses before opening either
+registry otherwise. ``reconcile-gone`` and transfer
 with ``--volume-proof`` discharge only verified absent, unregistered paths.
 These are metadata transitions, never authority to remove a tree. ``plan``
 prints commands for separate execution and never changes ownership.
+``record-lane-scratch`` writes only the seat's own ``lane-scratches.tsv``
+beside its registry (see ``record_lane_scratch``); it never writes the
+registry.
 Each worktree ``plan`` keeps is also appended, with its reason, as one
 timestamped line to ``cleanup.log`` beside the registry (or at
 ``--cleanup-log``); a line that cannot be written
@@ -41,7 +47,9 @@ interrupted result means the owner has stopped the attempt; age never
 cancels it. Exit 1 retains obligations, 2 means accounting is incomplete.
 
 ``report`` inventories both volumes' lane directories without contacting a
-remote or changing any files. Exit 1 means unowned trees or artifacts, 2
+remote or changing any files. A removals record and a removal reservation
+beside a registry are metadata, not artifacts, and the reservation does not
+make the inventory incomplete. Exit 1 means unowned trees or artifacts, 2
 means incomplete. Byte totals exclude unknown sizes and symbolic links.
 """
 from __future__ import annotations
@@ -77,6 +85,7 @@ REGISTRY_BASENAME = "cleanup-items.tsv"
 LANE_ROOTS_BASENAME = "lane-roots.tsv"
 LANE_ROOTS_HEADER = "path\trepo\tbranch\tcreated_at"
 LIFECYCLE_BASENAME = "seat-lifecycle.tsv"
+LIFECYCLE_FIELDS = 13
 JOURNAL = "cleanup-registry-txn.json"
 OUTCOMES = "cleanup-transitions.jsonl"
 CREATIONS = "cleanup-creations.jsonl"
@@ -92,6 +101,8 @@ persistence_failed recovery_required
 """.split())
 INHERITED_ROOTS_BASENAME = "inherited-roots.tsv"
 INHERITED_ROOTS_HEADER = "path\tfrom\trow\tcreated_at"
+LANE_SCRATCHES_BASENAME = "lane-scratches.tsv"
+LANE_SCRATCHES_HEADER = "path\tcreated_at"
 GH_TIMEOUT_SECONDS = 2.0
 GUARD_TIMEOUT_SECONDS = 10.0
 GIT_REMOTE_TIMEOUT_SECONDS = 15.0
@@ -159,13 +170,17 @@ def check_reader(registry, fd):
     reject_pending(registry)
 
 
-def reject_pending(registry):
-    reject_reservation(registry)
+def reject_journal(registry):
     try:
         os.lstat(Path(registry).with_name(JOURNAL))
     except FileNotFoundError:
         return
     raise Refused("recovery_required: pending registry transaction")
+
+
+def reject_pending(registry):
+    reject_reservation(registry)
+    reject_journal(registry)
 
 
 def plan_snapshot(registry):
@@ -1430,6 +1445,51 @@ def parse_inherited_roots(text: str) -> list[tuple[str, str, str, str]] | None:
     return entries
 
 
+def parse_lane_scratches(text: str) -> list[tuple[str, str]] | None:
+    """The entries of a lane-scratch record, or ``None`` when malformed.
+
+    ``lane-scratches.tsv`` sits beside a seat's registry
+    (``<scratch>/watch-<label>/``); only ``record-lane-scratch`` writes it,
+    under its own exclusive lock. Its grammar is exactly:
+
+    - an empty file (created, never written): no entries; otherwise
+    - the line ``path<TAB>created_at``, then one line per recorded lane
+      scratch: ``<path>\t<created_at>``, where ``path`` is an absolute,
+      normalised path (non-empty, no tab, CR or newline) and ``created_at``
+      is a UTC ``YYYY-MM-DDTHH:MM:SSZ`` stamp;
+    - every line, the last included, ends in a newline.
+
+    Any other text (a torn last line, a wrong header, a line with another
+    field count, a relative or unnormalised path, a bad stamp, a blank
+    line) is malformed as a whole: ``None``.
+    """
+    if text == "":
+        return []
+    if not text.endswith("\n"):
+        return None
+    lines = text[:-1].split("\n")
+    if lines[0] != LANE_SCRATCHES_HEADER:
+        return None
+    entries = []
+    for line in lines[1:]:
+        parts = line.split("\t")
+        if len(parts) != 2:
+            return None
+        path, created = parts
+        try:
+            field(path, "path")
+        except Refused:
+            return None
+        if (
+            not os.path.isabs(path)
+            or os.path.normpath(path) != path
+            or STAMP.fullmatch(created) is None
+        ):
+            return None
+        entries.append((path, created))
+    return entries
+
+
 def open_metadata(path: str, name: str) -> int:
     """Create or open a private sidecar beside a locked registry."""
     try:
@@ -2219,6 +2279,51 @@ def reconcile(args):
     return int(any(i["state"] != "gone" for i in outcomes))
 
 
+def require_acceptance(scratch_root: str, predecessor: str, successor: str) -> None:
+    """Refuse unless the lifecycle records the handoff to exactly ``successor``.
+
+    ``<scratch_root>/seat-lifecycle.tsv`` (a regular file reached without a
+    final symlink, UTF-8) must hold exactly one ``ack`` row for
+    ``predecessor``, in the form the seat launcher writes it: 13
+    tab-separated fields, a UTC stamp, ``ack``, the predecessor, seven ``-``
+    fields, the successor, then two ``-`` fields. Any other ``ack`` row for
+    the predecessor (another successor, another width, a field that is not
+    ``-``) makes the acceptance ambiguous. Rows of other events and of
+    other seats are not read.
+    """
+    lifecycle = os.path.join(scratch_root, LIFECYCLE_BASENAME)
+    text = read_private_text(lifecycle)
+    if text is None:
+        raise Refused(f"acceptance not recorded: {lifecycle} unreadable")
+    matches = 0
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3 or parts[1] != "ack" or parts[2] != predecessor:
+            continue
+        if (
+            len(parts) == LIFECYCLE_FIELDS
+            and STAMP.fullmatch(parts[0]) is not None
+            and all(value == "-" for value in parts[3:10])
+            and parts[10] == successor
+            and parts[11] == "-"
+            and parts[12] == "-"
+        ):
+            matches += 1
+            continue
+        raise Refused(
+            f"acceptance ambiguous: an ack row for {predecessor} in {lifecycle} "
+            f"does not record the handoff to {successor}"
+        )
+    if matches == 0:
+        raise Refused(
+            f"acceptance not recorded: no ack row hands {predecessor} to {successor} in {lifecycle}"
+        )
+    if matches > 1:
+        raise Refused(
+            f"acceptance ambiguous: {matches} ack rows hand {predecessor} to {successor} in {lifecycle}"
+        )
+
+
 def transfer_rows(args: argparse.Namespace) -> int:
     predecessor = seat_label(args.from_label, "predecessor")
     successor = seat_label(args.to_label, "successor")
@@ -2235,6 +2340,10 @@ def transfer_rows(args: argparse.Namespace) -> int:
             raise Refused("caller registry does not rebuild from its scratch and seat (canonical path required)")
     if source == target:
         raise Refused("predecessor and successor share one registry")
+    if args.accepted:
+        # No row moves before the handoff is recorded: checked before either
+        # registry is opened, against the lifecycle the acceptance wrote.
+        require_acceptance(os.path.realpath(args.scratch), predecessor, successor)
     volumes = volume_manifest(args.volume_proof)
     with locked_registries(source, target) as (src, dst):
         owned = [item for item in src.rows if item[2] == "worktree" and item[3] == predecessor]
@@ -2258,6 +2367,66 @@ def transfer(args: argparse.Namespace) -> int:
         return transfer_rows(args)
     except Refused as exc:
         raise Refused(f"cleanup_transfer refused: {exc}") from exc
+
+
+def record_lane_scratch(args: argparse.Namespace) -> int:
+    """Record a lane scratch under the seat's own name, beside its registry.
+
+    A dispatcher that creates a worktree for a seat under a lane scratch
+    names that scratch here, so a consumer that derives a seat's roots from
+    each recorded scratch's ``lane-roots.tsv`` can find it. ``transfer``
+    here does not read the record: it carries every worktree row the
+    predecessor holds, wherever the row's path lies. ``report`` counts the
+    record as seat metadata, not an artifact.
+
+    ``--registry`` must name the seat's own registry,
+    ``<L>/watch-<seat>/cleanup-items.tsv`` (its directory resolved with
+    realpath), and pass the guard's trust checks; ``--scratch`` must be an
+    absolute path that is its own realpath and a directory. The record
+    (``lane-scratches.tsv`` in the registry's directory, grammar in
+    ``parse_lane_scratches``) is created 0600 when missing, held under an
+    exclusive lock, and gains one line unless the scratch is already listed
+    ("added" or "exists" on stdout). A malformed record is refused and
+    nothing is written. The registry itself is never written.
+    """
+    seat = seat_label(args.seat, "seat")
+    registry = registry_path(args.registry)
+    if (
+        os.path.basename(registry) != REGISTRY_BASENAME
+        or os.path.basename(os.path.dirname(registry)) != f"watch-{seat}"
+    ):
+        raise Refused(
+            f"registry {registry} is not the seat's own watch-{seat}/{REGISTRY_BASENAME}"
+        )
+    scratch = field(args.scratch, "lane scratch")
+    if (
+        not os.path.isabs(scratch)
+        or os.path.realpath(scratch) != scratch
+        or not os.path.isdir(scratch)
+    ):
+        raise Refused(f"lane scratch must be an absolute real directory: {scratch}")
+    os.close(open_trusted_registry(registry, "seat", os.O_RDONLY))
+    record = os.path.join(os.path.dirname(registry), LANE_SCRATCHES_BASENAME)
+    name = f"lane-scratch record {record}"
+    descriptor = open_metadata(record, name)
+    try:
+        lock_registry(descriptor, fcntl.LOCK_EX, name)
+        text = read_descriptor(descriptor, name)
+        entries = parse_lane_scratches(text)
+        if entries is None:
+            raise Refused(f"{name}: malformed record")
+        if any(entry[0] == scratch for entry in entries):
+            print("exists", flush=True)
+            return 0
+        created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        header = LANE_SCRATCHES_HEADER + "\n" if text == "" else ""
+        append_block(
+            descriptor, (header + f"{scratch}\t{created}\n").encode("utf-8"), name
+        )
+    finally:
+        os.close(descriptor)
+    print("added", flush=True)
+    return 0
 
 
 def cleanup_log(path: str, text: str) -> None:
@@ -2463,7 +2632,8 @@ def report_size(path, boundaries):
 def report_inputs(roots, errors):
     """Keep maximal artifact subtrees, not every file in a handback."""
     metadata = {REGISTRY_BASENAME, INHERITED_ROOTS_BASENAME, "cleanup.log",
-                LANE_ROOTS_BASENAME, LIFECYCLE_BASENAME, JOURNAL, OUTCOMES}
+                LANE_ROOTS_BASENAME, LIFECYCLE_BASENAME, JOURNAL, OUTCOMES,
+                REMOVALS, RESERVATION, LANE_SCRATCHES_BASENAME}
     records, trees, children = set(), set(), {}
     pending = list(roots)
     while pending:
@@ -2502,7 +2672,8 @@ def report_records(records, errors):
     repos = set()
     complete = True
     for file in sorted(records):
-        if file.name in (LIFECYCLE_BASENAME, JOURNAL, OUTCOMES):
+        if file.name in (LIFECYCLE_BASENAME, JOURNAL, OUTCOMES, REMOVALS,
+                         RESERVATION, LANE_SCRATCHES_BASENAME):
             continue
         before = len(errors)
         registry_rows = []
@@ -2512,7 +2683,15 @@ def report_records(records, errors):
                 fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, "rb") as stream:
                     lock_registry(stream.fileno(), fcntl.LOCK_SH, str(registry))
-                    check_reader(registry, stream.fileno())
+                    try:
+                        check_reader(registry, stream.fileno())
+                    except Refused as exc:
+                        # The reservation is metadata this report owns.
+                        # reject_pending raises it before the journal, so a
+                        # swallowed reservation must not hide that check.
+                        if str(exc) != "recovery_required: pending removal":
+                            raise
+                        reject_journal(registry)
                     text = read_private_text(str(file))
             else:
                 text = read_private_text(str(file))
@@ -3456,6 +3635,12 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     move.add_argument("--to", dest="to_label", required=True)
     move.add_argument("--caller-registry", help="require the rebuilt target to equal this canonical caller registry")
     move.add_argument("--report-paths", action="store_true", help="report every carried path, including already-present rows")
+    move.add_argument("--accepted", action="store_true",
+                      help="require the lifecycle to record the handoff to the successor first")
+    lanes = commands.add_parser("record-lane-scratch", allow_abbrev=False)
+    lanes.add_argument("--registry", required=True)
+    lanes.add_argument("--seat", required=True)
+    lanes.add_argument("--scratch", required=True)
     for verb, options in (
         ("record-context", "registry seat path input"),
         ("lifecycle", "owner-file event-id"),
@@ -3495,6 +3680,8 @@ def main(argv: list[str] | None = None) -> int:
             return transfer(args)
         if args.command == "reconcile-gone":
             return reconcile(args)
+        if args.command == "record-lane-scratch":
+            return record_lane_scratch(args)
         if args.command == "plan":
             return plan(args)
         raise Refused("unknown command")

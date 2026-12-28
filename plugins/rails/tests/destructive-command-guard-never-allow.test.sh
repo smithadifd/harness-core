@@ -20,6 +20,8 @@ GUARD="$HERE/../hooks/destructive-command-guard.sh"
 HOOKS="$HERE/../hooks/hooks.json"
 JQ="$(command -v jq)" || { printf 'FAIL: jq is not on PATH\n'; exit 1; }
 TEST_ROOT="$(mktemp -d "$(cd /tmp && pwd -P)/destructive-guard-never-allow.XXXXXX")" || exit 1
+# The guard's default log goes below this suite's own folder.
+export XDG_STATE_HOME="$TEST_ROOT/state"
 WORKTREE="$TEST_ROOT/worktree"
 SCRATCHPAD="$TEST_ROOT/session-scratchpad"
 DISPOSABLE="$TEST_ROOT/disposable-worktree"
@@ -114,7 +116,7 @@ esac
 
 printf '%s\n' '== N3: an allow from the engine is never passed through =='
 STANDIN="$TEST_ROOT/allow-policy.sh"
-printf '%s\n' '#!/bin/bash' "printf '%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}'" >"$STANDIN"
+printf '%s\n' '#!/bin/bash' '/bin/cat >/dev/null' "printf '%s\\n' '{\"decision\":\"allow\",\"reason\":\"accepted\"}'" >"$STANDIN"
 out="$(payload 'printf safe' | /bin/bash --noprofile --norc -p "$GUARD" --adapter-policy "$STANDIN" 2>/dev/null)"
 rc=$?
 decision="$(printf '%s' "$out" | "$JQ" -er '.hookSpecificOutput.permissionDecision' 2>/dev/null || printf none)"

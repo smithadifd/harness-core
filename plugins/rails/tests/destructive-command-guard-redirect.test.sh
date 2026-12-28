@@ -18,6 +18,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD="$HERE/../hooks/destructive-command-guard.sh"
 JQ="$(command -v jq)" || { printf 'FAIL: jq is not on PATH\n'; exit 1; }
 TEST_ROOT="$(mktemp -d)" || exit 1
+# The guard's default log goes below this suite's own folder.
+export XDG_STATE_HOME="$TEST_ROOT/state"
 TEST_ROOT_PHYSICAL="$(cd -- "$TEST_ROOT" && pwd -P)" || exit 1
 WORKTREE="$TEST_ROOT/worktree"
 SCRATCHPAD="$TEST_ROOT/session-scratchpad"

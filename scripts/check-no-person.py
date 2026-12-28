@@ -29,10 +29,11 @@ Two kinds of rule run over every line of every tracked file:
   and hostname matches use the same decoded text. Any other encoding, a decode
   or tokenize error, a second occurrence, another shape on the line, or any
   other path gives no carve.
-- The deny list: person, owner and private-system words come only from the
-  environment variable NO_PERSON_DENY, a case-insensitive regular expression
-  of terms joined by ``|`` (CI fills it from the repository secret of that
-  name).
+- The deny list: the work-email term, the one hard person term, and the
+  private-system words come only from the environment variable
+  NO_PERSON_DENY, a case-insensitive regular expression of terms joined by
+  ``|`` (CI fills it from the repository secret of that name). A name or
+  handle is not a hard term and carries no allowance row.
   No word is spelled in a tracked file. The deny list does not run under
   ``skills/_lib/ledger/``. A match is allowed only when the pair (the file's
   path, the sha256 of the lowercased matched text) is a row of
