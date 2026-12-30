@@ -14,6 +14,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 A = "plugins/rails/adapters/omp/destructive-command-guard.mjs"
 E = "plugins/rails/hooks/destructive-command-guard.sh"
+V = "plugins/rails/adapters/omp/verify_release.py"
+M = "plugins/rails/adapters/omp/release-manifest.json"
 
 
 def run(args, *, env, cwd, timeout=10):
@@ -66,7 +68,7 @@ def committed_package(tmp_path, env):
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         candidate_failure(A)
     blobs = {}
-    for relative in (A, E):
+    for relative in (A, E, V, M):
         try:
             entry = ROOT / relative
             if not stat.S_ISREG(entry.lstat().st_mode):
@@ -87,7 +89,8 @@ def committed_package(tmp_path, env):
     assert extraction.returncode == 0, "package extraction failed"
     for relative, data in blobs.items():
         assert (package / relative).read_bytes() == data, f"package blob mismatch: {relative}"
-    print(f"source=committed-head commit={sha} adapter_sha256={digest(blobs[A])} engine_sha256={digest(blobs[E])}")
+    print(f"source=committed-head commit={sha} " +
+          " ".join(f"{path}_sha256={digest(data)}" for path, data in blobs.items()))
     return package
 
 

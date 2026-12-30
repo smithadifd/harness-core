@@ -88,6 +88,9 @@ handle is not denied and has no row there.
 | `plugins/rails/adapters/omp/destructive-command-guard.mjs` | optional deny-only OMP adapter for the existing rails destructive-command guard |
 | `plugins/rails/adapters/omp/README.md` | optional OMP adapter availability, opt-in activation and removal, contract and limits |
 | `plugins/rails/adapters/omp/PROVENANCE.md` | public harness-core source identity, adaptation map and engine and adapter digests |
+| `plugins/rails/adapters/omp/verify_release.py` | offline verifier of an externally approved OMP guard release; no activation |
+| `plugins/rails/adapters/omp/release-manifest.json` | closed two-payload release manifest with installed modes and digests |
+| `plugins/rails/tests/test_omp_guard_release.py` | strict release grammar, object provenance, metadata and installed consistency tests |
 | `plugins/rails/tests/omp-destructive-command-guard.test.mjs` | callback, cwd, process, protocol and logging tests for the optional OMP adapter |
 | `plugins/rails/tests/omp-destructive-command-guard-package.test.mjs` | relocated-package callback tests for the optional OMP adapter |
 | `plugins/rails/tests/test_omp_destructive_guard.py` | focused pytest wrappers for the optional OMP callback and relocated-package suites |
