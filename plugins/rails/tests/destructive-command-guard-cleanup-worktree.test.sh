@@ -219,6 +219,68 @@ expect_policy() { # LABEL DECISION REASON GUARD CWD COMMAND [SEAT] [REGISTRY]
 
 cmd() { printf 'git -C %s worktree remove %s' "$PRIMARY" "$1"; }
 
+# Extract only the helper and its real tokenizer, never the guard's main.
+# Exactly one verdict is valid; execution/extraction faults are always error.
+run_raw_shape() { # GUARD COMMAND
+  LAST_HELPER="$(python3 -I - "$1" "$2" <<'PY'
+import pathlib
+import re
+import subprocess
+import sys
+
+def extract(lines, name):
+    opener = re.compile(r"^" + re.escape(name) + r"\(\) \{")
+    for i, line in enumerate(lines):
+        if opener.match(line):
+            for j in range(i + 1, len(lines)):
+                if lines[j] == "}":
+                    return "\n".join(lines[i:j + 1])
+            break
+    raise ValueError(f"missing function {name}")
+
+try:
+    lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+    names = ("skip_paren", "skip_backtick", "skip_brace", "skip_dquote",
+             "split_shell_words", "cleanup_raw_path_word_matches", "cleanup_git_raw_shape")
+    program = "set -u\nLC_ALL=C\n" + "\n".join(extract(lines, name) for name in names)
+    program += '''
+cleanup_git_raw_shape "$1"
+result=$?
+case "$result" in
+  0) printf 'accept\\n' ;;
+  1) printf 'refuse\\n' ;;
+  *) printf 'error\\n' ;;
+esac
+'''
+    done = subprocess.run(["/bin/bash", "-p", "-c", program, "raw-shape", sys.argv[2]],
+                          capture_output=True, timeout=10)
+    verdict = (done.stdout.decode("ascii") if done.returncode == 0 and not done.stderr else "")
+    print(verdict.rstrip("\n") if verdict in ("accept\n", "refuse\n", "error\n") else "error")
+except (OSError, ValueError, subprocess.SubprocessError):
+    print("error")
+PY
+)" || LAST_HELPER=error
+  case "$LAST_HELPER" in accept|refuse|error) ;; *) LAST_HELPER=error ;; esac
+}
+
+expect_raw_shape() { # LABEL WANT GUARD COMMAND
+  run_raw_shape "$3" "$4"
+  if [ "$LAST_HELPER" = "$2" ] && [ "$LAST_HELPER" != error ]; then
+    pass "$1 -> $LAST_HELPER"
+  else
+    fail "$1: got '$LAST_HELPER', want '$2'"
+  fi
+}
+
+RAW_PLAIN='git -C /repo worktree remove /tree'
+RAW_SINGLE="git -C '/repo with spaces' worktree remove '/tree with spaces'"
+RAW_DOUBLE='git -C "/repo with spaces" worktree remove "/tree with spaces"'
+printf '%s\n' '== isolated raw six-word shape =='
+expect_raw_shape "raw helper accepts six words" accept "$GUARD" "$RAW_PLAIN"
+expect_raw_shape "raw helper accepts single-quoted paths" accept "$GUARD" "$RAW_SINGLE"
+expect_raw_shape "raw helper accepts double-quoted paths" accept "$GUARD" "$RAW_DOUBLE"
+expect_raw_shape "raw helper refuses a seventh word" refuse "$GUARD" "$RAW_PLAIN extra"
+
 printf '%s\n' '== exact shape, seat binding, and force refusal =='
 expect_policy "registered worktree for this seat" no_opinion accepted "$GUARD" "$NONREPO" "$(cmd "$WT_CLEAN")"
 expect_policy "end-to-end removal fixture" no_opinion accepted "$GUARD" "$NONREPO" "$(cmd "$WT_REMOVE")"
@@ -257,6 +319,8 @@ expect_policy "absolute Git executable is not the exact shape" deny unsafe_workt
   "/usr/bin/git -C $PRIMARY worktree remove $WT_CLEAN"
 expect_policy "compound command is not the exact whole command" deny unsafe_worktree_remove "$GUARD" "$NONREPO" \
   "$(cmd "$WT_CLEAN") && echo done"
+expect_policy "negated absolute-repository command denied" deny unsafe_worktree_remove "$GUARD" "$NONREPO" \
+  "! $(cmd "$WT_CLEAN")"
 
 printf '%s\n' '== A1 gitdir binding and isolated Git =='
 SWAP_ORIGINAL="$(cat "$WT_SWAP/.git")"
@@ -386,6 +450,15 @@ wrong_order = '''  # mutation: cleanup fallback runs before the workspace-only b
   return
 '''
 emit('a5-swap-branch-order', source.replace(workspace, wrong_order, 1))
+raw_count = '  [ "${#SPLIT_WORDS[@]}" -eq 6 ] || return 1\n'
+raw_segment = '    elif judge_worktree_segment "$segment" "$raw_segment"; then\n'
+for target in (raw_count, raw_segment):
+    if source.count(target) != 1:
+        raise SystemExit(f"shape mutation target occurs {source.count(target)} times")
+emit('raw-count-seven', source.replace(raw_count, raw_count.replace('-eq 6', '-eq 7'), 1))
+emit('raw-count-dropped', source.replace(raw_count, '', 1))
+emit('raw-segment-dropped', source.replace(raw_segment,
+     '    elif judge_worktree_segment "$segment" "$segment"; then\n', 1))
 PY
 if [ "$?" -ne 0 ]; then
   fail "mutation generation"
@@ -409,6 +482,21 @@ expect_mutant() { # LABEL MUTANT CWD COMMAND WANT
     fail "$label mutant did not return '$want' (got '$LAST_OUTPUT')"
   fi
 }
+
+expect_raw_mutant() { # LABEL MUTANT COMMAND WANT
+  run_raw_shape "$MUT_DIR/$2.sh" "$3"
+  if [ "$LAST_HELPER" = "$4" ] && [ "$LAST_HELPER" != error ]; then
+    mutation_red "$1"
+  else
+    fail "$1 mutant did not return '$4' (got '$LAST_HELPER')"
+  fi
+}
+expect_raw_mutant "raw count seven refuses six words" raw-count-seven "$RAW_PLAIN" refuse
+expect_raw_mutant "raw count seven refuses single-quoted paths" raw-count-seven "$RAW_SINGLE" refuse
+expect_raw_mutant "raw count seven refuses double-quoted paths" raw-count-seven "$RAW_DOUBLE" refuse
+expect_raw_mutant "raw count dropped accepts a seventh word" raw-count-dropped "$RAW_PLAIN extra" accept
+expect_mutant "raw segment dropped accepts negated absolute-repository command" raw-segment-dropped \
+  "$NONREPO" "! $(cmd "$WT_CLEAN")" "$ALLOW_JSON"
 
 # A1 isolation mutation: the verdict can still be accepted, but executable
 # config running is itself the contract failure.

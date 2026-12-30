@@ -306,6 +306,9 @@ emit('home-absolute-check-dropped',
 emit('seat-compare-dropped',
      '    [ "$require_seat" -eq 0 ] || [ "${TSV_FIELDS[3]}" = "$seat" ] || continue\n',
      '')
+emit('raw-segment-dropped',
+     '    elif judge_worktree_segment "$segment" "$raw_segment"; then\n',
+     '    elif judge_worktree_segment "$segment" "$segment"; then\n')
 PY
 GENERATION_STATUS=$?
 MUTANTS_READY=1
@@ -332,6 +335,8 @@ expect_mutant() { # LABEL MUTANT WANT CWD COMMAND [SEAT] [HOME]
 # Without every mutant the audit is not run; the failure above is counted and
 # the summary line still prints.
 if [ "$MUTANTS_READY" -eq 1 ]; then
+expect_mutant "raw segment dropped accepts negated primary-link command" raw-segment-dropped "$ALLOW_JSON" "$NONREPO" \
+  "! git -C ~/primary-link worktree remove $WT_CLEAN"
 expect_mutant "REPO resolution removed" repo-resolution-removed "$DENY_JSON" "$NONREPO" \
   "git -C $TMP/alias worktree remove $WT_CLEAN"
 expect_mutant "~/ expansion removed" tilde-expansion-removed "$DENY_JSON" "$NONREPO" \
