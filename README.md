@@ -154,7 +154,7 @@ This repository is what ties them into one install.
 
 ## The parts, bottom to top
 
-Eight public parts, each in its own repository, listed from the bottom rung up.
+Eight public repositories, listed from the bottom rung up.
 A part needs only what is beneath it, and the table says what that is. The
 install line in each row is the one that part's own README gives, which is the
 source if this page has fallen behind. Where that README gives no working
@@ -172,9 +172,14 @@ copy a version from this page, because a version written here would age.
 | [review-gate](https://github.com/smithadifd/review-gate) | Default | Python 3.11 or newer, the `ledger-hooks` plugin's root on `PYTHONPATH` (the accepted versions are listed in its README), `LEDGER_DB`, `gh` and PyYAML | `pipx install 'review-gate @ git+https://github.com/smithadifd/review-gate.git@vX.Y.Z'`, then in the shell that runs it `export PYTHONPATH=<ledger-hooks plugin root>` and `export LEDGER_DB=<file>`, each placeholder an absolute path; the plugin root is the installed plugin's folder under `$HOME/.claude/plugins/cache` (these are the lines its README gives) | [Install](https://github.com/smithadifd/review-gate#install) |
 | [workspace](https://github.com/smithadifd/workspace) | Default | Python 3.11 or newer and PyYAML | `pipx install git+https://github.com/smithadifd/workspace@vX.Y.Z` | [Install](https://github.com/smithadifd/workspace#install) |
 | [mods](https://github.com/smithadifd/mods) | Default | The `ledger` command, 0.1.5 or newer | `claude plugin marketplace add https://github.com/smithadifd/mods.git#ledger--vX.Y.Z`, then `claude plugin install ledger@mods`. Its tags are per mod, and this one is the ledger mod's | [Install](https://github.com/smithadifd/mods#install) |
-| [lanes](https://github.com/smithadifd/delegation) | Default | Reads `second-family-engine.json` and `lane-protected-paths.json` from the `harness-core` folder under `${XDG_CONFIG_HOME:-$HOME/.config}`. The offline tests do not need harness-core installed | No working install line. Its README says `install.sh` does not work yet: it copies the files, then its ownership check of the installed folder fails with `install: installed ownership verification failed`, because that check needs a git checkout and an installed folder has none | [Offline install and uninstall](https://github.com/smithadifd/delegation#offline-install-and-uninstall) |
+| [delegation](https://github.com/smithadifd/delegation) | Default | For the loop: Git, Python 3 and network access, and for its merge entry the `ledger-hooks` plugin, `LEDGER_DB` and PyYAML. For the seats, also `claude` and cmux on `PATH`. The lanes read `second-family-engine.json` and `lane-protected-paths.json` from the `harness-core` folder under `${XDG_CONFIG_HOME:-$HOME/.config}`. The offline tests do not need harness-core installed | `git clone https://github.com/smithadifd/delegation.git`, `cd delegation`, `git checkout vX.Y.Z`, `python3 -B scripts/check-lanes-core.py`, then `bash install.sh --loop`; for the seats, then `bash install.sh --seats`. Keep the checkout, because the code runs from there. Then follow [Before you use the loop](https://github.com/smithadifd/delegation#before-you-use-the-loop). `install.sh DEST`, the copy into a folder, does not work yet | [Install the loop](https://github.com/smithadifd/delegation#install-the-loop) and [Install the seats](https://github.com/smithadifd/delegation#install-the-seats) |
 
-Loop, seats and jobs are not public parts yet and have no install line.
+The last row's repository is called `delegation`, and its README calls itself
+"Lanes". The delegation loop and the seats are public in it, beside the lanes.
+Its README says their skills were written for one development setup, so read
+them as a worked example rather than a product. It also holds files of a jobs
+part, and that README gives no install line for them.
+
 Optional [OMP adapter artifacts](plugins/rails/adapters/README.md) are public,
 but the Claude plugin does not install them. The deny-only adapter's opt-in
 line, copied from [its README](plugins/rails/adapters/omp/README.md):
@@ -260,9 +265,9 @@ reading shell and Python, because the code is the last word on what it does.
 
 - **Not a way to run many agents at once.** The harness this came from also has
   a delegation loop, which plans sprints and runs many agents in parallel. It
-  is a heavier setup that sits on top of the core, and it is not what someone
-  else installs. A few standards here mention it, but its machinery is not in
-  this repository.
+  is a heavier setup that sits on top of the core, and installing this
+  repository does not install it. A few standards here mention it, but its
+  machinery is not in this repository.
 - **Not one person's setup.** Nothing here may name a person, a machine or a
   home folder, and a CI check fails the build if it does. Each person's own
   accounts and settings go in an override layer on top of the core, which this
