@@ -265,9 +265,9 @@ reading shell and Python, because the code is the last word on what it does.
 
 - **Not a way to run many agents at once.** The harness this came from also has
   a delegation loop, which plans sprints and runs many agents in parallel. It
-  is a heavier setup that sits on top of the core, and it is not what someone
-  else installs. A few standards here mention it, but its machinery is not in
-  this repository.
+  is a heavier setup that sits on top of the core, and installing this
+  repository does not install it. A few standards here mention it, but its
+  machinery is not in this repository.
 - **Not one person's setup.** Nothing here may name a person, a machine or a
   home folder, and a CI check fails the build if it does. Each person's own
   accounts and settings go in an override layer on top of the core, which this
