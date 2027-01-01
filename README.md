@@ -247,12 +247,12 @@ selected path and SHA-256 of the exact bytes parsed. Missing optional files
 retain their candidate path with no digest; unselected layers have neither.
 Direct validation has no file provenance.
 
-This is a breaking consumer API and inventory change. At landing, the release
-owner assigns the version and writes its versioned CHANGELOG entry. Hold the
-switching tag until consumer callers and the real policy/identity/selector
-producer are ready together, including proof under the reduced environment.
-Vendor exact tagged bytes, never hand-edit a mirror. This source change does
-not install or activate a guard or live hook.
+If you copy the pool inventory files into your repository, take them only when
+your callers and your model-selection guard are ready together, and check that
+the guard works in the reduced environment above. Copy them byte for byte from
+a tag and never edit the copy (see
+[Vendored, byte for byte](#vendored-byte-for-byte)). Copying them installs no
+guard and activates no hook: you supply the guard yourself.
 
 ## Who it is for
 
@@ -631,8 +631,8 @@ permission mode: press shift+tab in a session to cycle to it, and the prompts
 appear.
 
 The built-in Explore and Plan agents do not read the rules folder, so the rules
-default does not reach them. They are read-only, and the guard hooks will apply
-inside them when `rails` arrives.
+default does not reach them. They are read-only. With `rails` installed, its
+guard hooks run on every Bash call (see [The rails plugin](#the-rails-plugin)).
 
 ### Check the setup
 
@@ -756,8 +756,9 @@ claude plugin install harness@harness-core
 Removing a marketplace uninstalls every plugin installed from it (`harness`,
 `sdlc`, `ledger-hooks` and `rails`, when you installed it). The command says it
 also deletes their saved options, secrets and data where it can, so check any
-option you had set afterwards. Whether an option survives the remove was not tested: the ledger
-hooks declare no option at this tag. `claude plugin configure` takes the full
+option you had set afterwards. Whether an option survives the remove was not
+tested, and that includes the three ledger options setup stored;
+`/harness:setup doctor` reports them. `claude plugin configure` takes the full
 plugin id, for example `ledger-hooks@harness-core`. Start a new session, or run
 `/reload-plugins`, to load the new set.
 
